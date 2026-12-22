@@ -152,14 +152,30 @@ pub(super) enum StaticOp {
     },
 }
 
-/// Initialized, target-encoded elements. Length counts elements. The addresses in `bytes` are
-/// zero, and `links` says where each belongs: offset, width and the object it is of.
+/// A relocation of a frozen address. Only an owner points at the backing
+/// allocation of a collection. A shared reference or slice can point elsewhere.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, witchy_library_image::Image)]
+pub(super) struct FrozenLink {
+    pub offset: u64,
+    pub width: u64,
+    pub target: std::sync::Arc<Frozen>,
+    pub owner: bool,
+}
+
+/// Target-encoded elements. Length counts elements. Addresses are zero
+/// until the backend fills in the links.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, witchy_library_image::Image)]
 pub(super) struct Frozen {
     pub bytes: Vec<u8>,
     pub length: u64,
+    /// The original extent. An empty range may start in the unused tail
+    /// of an allocation, even though that tail has no published bytes.
+    pub capacity: u64,
     pub name: String,
-    pub links: Vec<(u64, u64, std::sync::Arc<Frozen>)>,
+    pub links: Vec<FrozenLink>,
+    /// Empty for dense data. Otherwise one bit for each uninitialized
+    /// element, low bit first. Zero bytes alone cannot distinguish a hole.
+    pub vacant: Vec<u8>,
     /// Bytes and links met by following every link, an object reached twice counted twice. The
     /// evaluator bounds it, so whatever walks or compares objects is bounded too.
     pub reach: u64,

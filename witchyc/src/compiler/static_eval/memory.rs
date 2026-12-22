@@ -278,6 +278,16 @@ impl Machine<'_> {
         let value = value.unwrap_or(Data::Unit);
         let size = self.buffer(id)?.elements.len();
         if index > size {
+            // A previously published allocation omits its trailing
+            // vacant cells. A zero-width read can still name a position
+            // up to its original capacity. No element is materialized.
+            if self.sealed.get(&id).is_some_and(|object| index as u64 <= object.capacity) {
+                match op {
+                    SliceUnchecked if value.index()? == index => return Ok(Data::Slice(View::Buffer(id), index, 0)),
+                    ReadWordUnchecked if value.index()? == 0 => return Ok(Data::Number(0)),
+                    _ => {}
+                }
+            }
             return Err(range());
         }
         match op {

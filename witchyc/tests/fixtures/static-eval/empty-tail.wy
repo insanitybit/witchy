@@ -1,0 +1,47 @@
+import console
+import result
+
+pub sealed type Space<T>:
+    data: Allocation<T>
+    length: Usize
+    capacity: Usize
+    invariant memory.prefix(data, length, capacity)
+
+impl<T: Any> Space<T>:
+    pub const fn with_capacity(allocator: &Allocator, requested: U64) -> Result<Space<T>, U64>:
+        ensures match result:
+            Ok(output):
+                output.length == 0
+                output.capacity == requested
+            Err(code):
+                true
+        proof:
+            auto
+        let allocation: Result<Allocation<T>, U64> = memory.try_allocate(allocator, requested)
+        match allocation:
+            Ok(buffer):
+                return Ok(Space(buffer, 0, Usize.checked(requested)))
+            Err(allocation_error):
+                return Err(allocation_error)
+
+    // A position at the capacity is valid for an empty slice.
+    pub const fn end(buf: &Space<T>) -> &[T]:
+        ensures result.len() == 0
+        proof:
+            auto
+        return memory.slice_unchecked(&(*buf).data, (*buf).capacity, (*buf).capacity)
+
+const EMPTY: &'static Space<U64> = static(a):
+    let storage: Result<Space<U64>, U64> = Space.with_capacity(&a, 10)
+    match storage:
+        Ok(buffer):
+            return buffer.freeze()
+        Err(code):
+            static error "out of memory"
+
+const LAST: U64 = static(a):
+    return EMPTY.end().len()
+
+fn main(c: Console<Write>):
+    c.print_int(LAST)
+    c.print_int(EMPTY.end().len())

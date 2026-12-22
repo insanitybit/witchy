@@ -111,6 +111,15 @@ the element type together. After freezing the table, a reader can
 through the shared reference. Declaring the binding `let mut` still
 leaves the table itself read-only.
 
+A [deque](../tests/fixtures/static-eval/sparse.wy) can hold values on
+both sides of an unused region. In a constant initializer, use
+`Deque.new` to reserve space and `push_front_mut`, `push_back_mut`,
+`pop_front_mut` or `pop_back_mut` to work within that capacity. You
+can use `len`, `capacity`, `at` and `get` before or after freezing.
+An initialized zero stays a value. Empty slots stay empty. An
+[empty range](../tests/fixtures/static-eval/empty-tail.wy) may start at
+the capacity, which still gives no permission to read a cell there.
+
 ```witchy
 import vec
 

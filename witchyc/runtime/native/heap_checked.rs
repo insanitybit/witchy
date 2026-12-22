@@ -276,6 +276,90 @@ fn lookup(data: *mut u8) -> *mut Allocation {
     }
 }
 
+// Descriptors come from native/frozen.rs in the current program. They
+// describe the emitted payload, which can be shorter than a vector's
+// original capacity. No frozen address is entered in LIVE.
+#[repr(C)]
+struct FrozenArray {
+    data: *mut u8,
+    len: usize,
+    capacity: usize,
+    bytes: usize,
+    vacant: *const u8,
+}
+
+impl FrozenArray {
+    // The descriptor and optional hole map must cover the declared length.
+    unsafe fn read(&self, address: *mut u8, index: usize, count: usize, stride: usize, token: bool) -> Option<*mut u8> {
+        let offset = address.addr().checked_sub(self.data.addr())?;
+        let start = if token {
+            // A token carries a cell address. A zero stride cannot
+            // identify a particular hole in a sparse allocation.
+            if stride == 0 {
+                if offset != 0 || !self.vacant.is_null() { return None; }
+                0
+            } else {
+                if offset >= self.bytes || offset % stride != 0 { return None; }
+                offset / stride
+            }
+        } else {
+            if offset != 0 { return None; }
+            index
+        };
+        let end = start.checked_add(count)?;
+        if end > self.capacity || (count > 0 && end > self.len) || self.len.checked_mul(stride)? != self.bytes {
+            return None;
+        }
+        if !self.vacant.is_null() {
+            for i in start..end {
+                if unsafe { *self.vacant.add(i / 8) } & (1 << (i % 8)) != 0 {
+                    return None;
+                }
+            }
+        }
+        Some(self.data.wrapping_add(start.checked_mul(stride)?))
+    }
+}
+
+/// Only shared reads can use this entry. The table is an aligned count
+/// followed by that many FrozenArray records in the program's static data.
+/// As for other checked operations the runtime lock protects LIVE.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn witchy_checked_read(
+    table: *const usize,
+    data: *mut u8,
+    index: usize,
+    count: usize,
+    stride: usize,
+    token: usize,
+) -> *mut u8 {
+    unsafe {
+        if token == 0 {
+            if data.addr() <= 8 {
+                return witchy_checked_array_range(data, index, count, READ);
+            }
+            if let Some(value) = (*link(data)).as_mut() {
+                if value.stride != stride { trap(); }
+                return value.range(index, count, READ).unwrap_or_else(|| trap());
+            }
+        } else if token != 1 || index != 0 {
+            trap();
+        } else if count == 0 {
+            return data;
+        }
+        let entries = slice::from_raw_parts(table.add(1).cast::<FrozenArray>(), *table);
+        for entry in entries {
+            if let Some(found) = entry.read(data, index, count, stride, token == 1) {
+                return found;
+            }
+        }
+        if token == 1 {
+            return witchy_checked_cell(data, count, READ);
+        }
+        trap()
+    }
+}
+
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn witchy_checked_array_range(
     data: *mut u8,
@@ -339,6 +423,44 @@ pub(crate) unsafe extern "C" fn witchy_checked_release_array(data: *mut u8, coun
         witchy_release_bytes(value.data, value.charged);
         ptr::drop_in_place(allocation);
         free(allocation.cast());
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn frozen_ranges_require_the_right_base_stride_and_initialized_cells() {
+    let mut values = [0u16; 10];
+    let data = values.as_mut_ptr().cast::<u8>();
+    let holes = [0xfeu8, 1];
+    let storage = FrozenArray { data, len: 10, capacity: 10, bytes: 20, vacant: holes.as_ptr() };
+    for index in 0..=11 {
+        for count in 0..=11 {
+            let address = data.wrapping_add(index * 2);
+            let valid = index + count <= 10 && (index..index + count).all(|i| i == 0 || i == 9);
+            unsafe {
+                assert_eq!(storage.read(data, index, count, 2, false), valid.then_some(address));
+                if count > 0 {
+                    assert_eq!(storage.read(address, 0, count, 2, true), valid.then_some(address));
+                }
+            }
+        }
+    }
+    unsafe {
+        assert_eq!(storage.read(data, usize::MAX, 1, 2, false), None);
+        assert_eq!(storage.read(data, 9, usize::MAX, 2, false), None);
+        assert_eq!(storage.read(data, 0, 1, 1, false), None);
+        assert_eq!(storage.read(data.wrapping_add(18), 0, 1, 2, false), None);
+        assert_eq!(storage.read(data.wrapping_add(19), 0, 1, 2, true), None);
+        let dense = FrozenArray { vacant: ptr::null(), ..storage };
+        assert_eq!(dense.read(data, 0, 10, 2, false), Some(data));
+        let short = FrozenArray { len: 1, bytes: 2, ..dense };
+        assert_eq!(short.read(data, 10, 0, 2, false), Some(data.wrapping_add(20)));
+        assert_eq!(short.read(data, 10, 1, 2, false), None);
+        assert_eq!(short.read(data, 1, 1, 2, false), None);
+        assert_eq!(short.read(data, 11, 0, 2, false), None);
+        let units = FrozenArray { bytes: 0, ..dense };
+        assert_eq!(units.read(data, 9, 1, 0, false), Some(data));
+        assert_eq!(units.read(data, 10, 1, 0, false), None);
     }
 }
 

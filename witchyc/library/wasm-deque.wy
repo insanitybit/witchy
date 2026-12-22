@@ -17,15 +17,15 @@ pub sealed type Deque<T>:
 
 impl<T: Any> Deque<T>:
     // How many elements it holds.
-    pub fn len(deque: &Deque<T>) -> U64:
+    pub const fn len(deque: &Deque<T>) -> U64:
         return (*deque).length
 
     // How many it has room for.
-    pub fn capacity(deque: &Deque<T>) -> U64:
+    pub const fn capacity(deque: &Deque<T>) -> U64:
         return (*deque).capacity
 
     // Append at the back. Err: no room, and the item comes back.
-    pub fn push_back_mut(deque: &mut Deque<T>, item: T) -> Result<(), T>:
+    pub const fn push_back_mut(deque: &mut Deque<T>, item: T) -> Result<(), T>:
         ensures memory.same_allocation(deque.data, old(deque.data))
         ensures deque.capacity == old(deque.capacity)
         ensures match result:
@@ -51,7 +51,7 @@ impl<T: Any> Deque<T>:
         return Err(item)
 
     // Put in at the front. Err: no room, and the item comes back.
-    pub fn push_front_mut(deque: &mut Deque<T>, item: T) -> Result<(), T>:
+    pub const fn push_front_mut(deque: &mut Deque<T>, item: T) -> Result<(), T>:
         ensures memory.same_allocation(deque.data, old(deque.data))
         ensures deque.capacity == old(deque.capacity)
         ensures match result:
@@ -77,7 +77,7 @@ impl<T: Any> Deque<T>:
         return Err(item)
 
     // Take the front element out. Err(2): the deque is empty.
-    pub fn pop_front_mut(deque: &mut Deque<T>) -> Result<T, U64>:
+    pub const fn pop_front_mut(deque: &mut Deque<T>) -> Result<T, U64>:
         ensures memory.same_allocation(deque.data, old(deque.data))
         ensures deque.capacity == old(deque.capacity)
         ensures match result:
@@ -101,7 +101,7 @@ impl<T: Any> Deque<T>:
         return Ok(item)
 
     // Take the back element out. Err(2): the deque is empty.
-    pub fn pop_back_mut(deque: &mut Deque<T>) -> Result<T, U64>:
+    pub const fn pop_back_mut(deque: &mut Deque<T>) -> Result<T, U64>:
         ensures memory.same_allocation(deque.data, old(deque.data))
         ensures deque.capacity == old(deque.capacity)
         ensures match result:
@@ -128,7 +128,7 @@ impl<T: Any> Deque<T>:
 
 impl<T> Deque<T>:
     // A copy of the element `index` places from the front. Err(1): there is none.
-    pub fn get(deque: &Deque<T>, index: U64) -> Result<T, U64>:
+    pub const fn get(deque: &Deque<T>, index: U64) -> Result<T, U64>:
         ensures deque.length == old(deque.length)
         ensures match result:
             Ok(item):
@@ -152,7 +152,7 @@ impl<T: Any> Walk for Deque<T>:
     type Item = T
     // A reference to the value `index` places from the front, for `for item in &deque:`.
     // The deque stays lent while the reference is used. Err(1): there is no such value.
-    pub fn at(deque: &Deque<T>, index: U64) -> Result<&T, U64>:
+    pub const fn at(deque: &Deque<T>, index: U64) -> Result<&T, U64>:
         ensures match result:
             Ok(item):
                 index < deque.length
@@ -173,7 +173,7 @@ impl<T: Any> Walk for Deque<T>:
 
 impl<T: Any> Deque<T>:
     // An empty deque with room for `requested` elements. Err: no room.
-    pub fn new(allocator: &Allocator, requested: U64) -> Result<Deque<T>, U64>:
+    pub const fn new(allocator: &Allocator, requested: U64) -> Result<Deque<T>, U64>:
         ensures match result:
             Ok(output):
                 output.length == 0

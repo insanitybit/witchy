@@ -15,6 +15,7 @@ mod word_loops;
 mod late_counts;
 mod tail_calls;
 mod body;
+mod frozen;
 pub(super) mod build;
 mod inline;
 mod layout;
@@ -771,7 +772,7 @@ fn object(
 
     let mut builder = FunctionBuilderContext::new();
     let mut literals = std::collections::BTreeMap::new();
-    let mut frozen = std::collections::BTreeMap::new();
+    let mut frozen = frozen::Data::default();
     let mut context = module.make_context();
     let alias_enabled = alias::enabled();
     let alias_report = std::env::var_os("WITCHY_NATIVE_ALIAS_REPORT").is_some();
@@ -1178,6 +1179,7 @@ fn object(
     }
     let phase = Instant::now();
     pipeline.finish(&mut module)?;
+    frozen.define_reads(&mut module)?;
     times.codegen_ns += phase.elapsed().as_nanos();
     let phase = Instant::now();
     {

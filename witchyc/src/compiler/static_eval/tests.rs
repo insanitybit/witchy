@@ -783,6 +783,33 @@ fn main():
 }
 
 #[test]
+fn frozen_ring_preserves_holes_and_an_initialized_zero() {
+    on_stack(|| {
+        let (source, modules) = fixture("sparse.wy");
+        for target in [Target::Wasm, Target::Native] {
+            if target == Target::Native && !cfg!(witchy_native_host) { continue; }
+            let p = checked(&source, &modules, target).unwrap();
+            let ring = object(&p, "RING");
+            let [link] = &ring.links[..] else { panic!("one backing allocation") };
+            assert!(link.owner);
+            assert_eq!(link.target.length, 10);
+            assert_eq!(link.target.vacant, [0xfe, 1]);
+            assert!(link.target.bytes[..8].iter().all(|b| *b == 0));
+            assert!(matches!(output(&p, "FIRST").kind, Value::U64(42)));
+            let mut machine = Machine::new("READ", &[], &p.types, target, &p.constants);
+            let id = machine.import(&link.target, Ty::U64, 0).unwrap();
+            let mut get = |i| machine.storage(StorageOp::GetUnchecked, Data::Owner(id), i, None);
+            assert!(matches!(get(0), Ok(Data::Number(0))));
+            for i in 1..9 {
+                assert!(matches!(get(i), Err(e) if e.message.contains("vacant")));
+            }
+            assert!(matches!(get(9), Ok(Data::Number(42))));
+            assert!(matches!(get(10), Err(e) if e.message.contains("out of bounds")));
+        }
+    })
+}
+
+#[test]
 fn nested_storage_is_linked_once_and_read_back() {
     on_stack(|| {
         let (source, modules) = fixture("nested.wy");
@@ -797,17 +824,19 @@ fn nested_storage_is_linked_once_and_read_back() {
             let words = object(&p, "WORDS");
             assert_eq!(words.length, 2);
             assert_eq!(words.links.len(), 2);
-            assert_eq!(words.links[0].2.bytes, b"alpha");
-            for (at, size, target) in &words.links {
-                assert_eq!(*size, width);
+            assert_eq!(words.links[0].target.bytes, b"alpha");
+            for link in &words.links {
+                assert!(!link.owner);
+                assert_eq!(link.width, width);
                 // The place of an address is zero until the module is laid out.
-                let at = *at as usize;
+                let at = link.offset as usize;
                 assert!(words.bytes[at..at + width as usize].iter().all(|byte| *byte == 0));
-                assert!(target.links.is_empty());
+                assert!(link.target.links.is_empty());
             }
             // A row without elements leads to an empty object, never to nothing.
             let rows = object(&p, "ROWS");
-            assert_eq!(rows.links.iter().map(|link| link.2.length).collect::<Vec<_>>(), [0, 1, 2, 3]);
+            assert!(rows.links.iter().all(|link| link.owner && link.target.vacant.is_empty()));
+            assert_eq!(rows.links.iter().map(|link| link.target.length).collect::<Vec<_>>(), [0, 1, 2, 3]);
             assert_eq!(object(&p, "TREE").length, 1);
         }
     })
@@ -836,7 +865,7 @@ fn main():
         );
         let p = checked(&twice, &modules, Target::Wasm).unwrap();
         let pair = object(&p, "PAIR");
-        assert!(Arc::ptr_eq(&pair.links[0].2, &pair.links[1].2));
+        assert!(Arc::ptr_eq(&pair.links[0].target, &pair.links[1].target));
         // Each level leads twice to the one before it, so 40 of them would be walked 2^40 times.
         let mut levels = String::from("type L0:\n    n: U64\n");
         let mut body = String::from("    let l0 = L0(1)\n    let r0 = l0.freeze()\n");
@@ -961,7 +990,7 @@ const SIZE: U64 = NAME.as_bytes().len()
 fn main():
     return
 "), &modules, Target::Wasm).unwrap();
-        assert_eq!(object(&p, "NAME").links[0].2.bytes, "h\u{e9}42".as_bytes());
+        assert_eq!(object(&p, "NAME").links[0].target.bytes, "h\u{e9}42".as_bytes());
         assert!(matches!(output(&p, "SIZE").kind, Value::U64(5)));
     })
 }

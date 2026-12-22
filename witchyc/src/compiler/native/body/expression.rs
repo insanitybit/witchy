@@ -53,7 +53,7 @@ impl Body<'_, '_> {
         &mut self,
         object: &std::sync::Arc<crate::compiler::logical_body::Frozen>,
     ) -> Result<cranelift_codegen::ir::GlobalValue> {
-        let id = if let Some(&id) = self.frozen.get(object) {
+        let id = if let Some(&id) = self.frozen.objects.get(object) {
             id
         } else {
             self.frozen_data(object)?
@@ -64,20 +64,20 @@ impl Body<'_, '_> {
     /// Links lead to objects made earlier in the evaluation, so they cannot form a cycle, and
     /// the evaluator bounds how deep they go.
     fn frozen_data(&mut self, object: &std::sync::Arc<crate::compiler::logical_body::Frozen>) -> Result<cranelift_module::DataId> {
-        if let Some(&id) = self.frozen.get(object) { return Ok(id); }
+        if let Some(&id) = self.frozen.objects.get(object) { return Ok(id); }
         let id = self.module.declare_anonymous_data(false, false).map_err(error)?;
         let mut data = cranelift_module::DataDescription::new();
         data.set_align(8);
         data.define(if object.bytes.is_empty() { Box::new([0]) } else { object.bytes.as_slice().into() });
-        for (offset, width, target) in &object.links {
-            if *width != 8 { return Err(error("a frozen address has the wrong width")); }
-            let target = self.frozen_data(target)?;
+        for link in &object.links {
+            if link.width != 8 { return Err(error("a frozen address has the wrong width")); }
+            let target = self.frozen_data(&link.target)?;
             let target = self.module.declare_data_in_data(target, &mut data);
-            data.write_data_addr(u32::try_from(*offset).map_err(|_| error("a frozen object is too large"))?, target, 0);
+            data.write_data_addr(u32::try_from(link.offset).map_err(|_| error("a frozen object is too large"))?, target, 0);
         }
         self.module.define_data(id, &data).map_err(error)?;
         if object.links.is_empty() { self.tables.record(id, &object.bytes, object.length); }
-        self.frozen.insert(object.clone(), id);
+        self.frozen.objects.insert(object.clone(), id);
         Ok(id)
     }
 

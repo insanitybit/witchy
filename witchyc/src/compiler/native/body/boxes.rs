@@ -1,5 +1,5 @@
 use super::{Body, InstBuilder, Result, Value, error};
-use super::storage::Runtime;
+use super::storage::{Access, Runtime};
 use crate::compiler::{logical_body::{Expr, Ty}, operations::BoxOp};
 
 impl Body<'_, '_> {
@@ -141,15 +141,14 @@ impl Body<'_, '_> {
         let element = self.buffer_element(id)?;
         let stride = self.layout.storage(element)?.size;
         // Checked builds keep each cell's state, as for an owner's cells (heap_checked.rs).
-        let cells = |this: &mut Self, pointer: Value, count: Value, mode: u64| -> Result<Value> {
+        let cells = |this: &mut Self, pointer: Value, count: Value, access: Access| -> Result<Value> {
             if !this.check_allocations { return Ok(pointer); }
-            let mode = this.constant(mode);
-            let found = this.runtime_value(super::storage::Runtime::CheckedCell, &[pointer, count, mode])?;
+            let found = this.checked_access(pointer, None, count, stride, access)?;
             let different = this.fb.ins().icmp(super::IntCC::NotEqual, pointer, found);
             this.fb.ins().trapnz(different, super::TRAP);
             Ok(pointer)
         };
-        let cell = |this: &mut Self, pointer: Value, mode: u64| -> Result<Value> {
+        let cell = |this: &mut Self, pointer: Value, mode: Access| -> Result<Value> {
             let one = this.constant(1);
             cells(this, pointer, one, mode)
         };
@@ -172,25 +171,25 @@ impl Body<'_, '_> {
             // The newest header, lent: its address (the chunks operand is erased).
             ChunkHeader => {
                 let pointer = self.one(&args[1])?;
-                Ok(vec![cell(self, pointer, 2)?])
+                Ok(vec![cell(self, pointer, Access::Shared)?])
             }
             PoolClaim | ChunkClaim => {
                 let pointer = self.one(&args[1])?;
                 let payload = self.abi_lanes(&args[2])?;
-                let pointer = cell(self, pointer, 0)?;
+                let pointer = cell(self, pointer, Access::Init)?;
                 self.initialize_cell(pointer, element, &payload)?;
                 Ok(vec![pointer])
             }
             TokenInit => {
                 let pointer = self.one(&args[0])?;
                 let payload = self.abi_lanes(&args[2])?;
-                let pointer = cell(self, pointer, 0)?;
+                let pointer = cell(self, pointer, Access::Init)?;
                 self.initialize_cell(pointer, element, &payload)?;
                 Ok(Vec::new())
             }
             TokenTake => {
                 let pointer = self.one(&args[0])?;
-                let pointer = cell(self, pointer, 1)?;
+                let pointer = cell(self, pointer, Access::Take)?;
                 // Taking a cell requires an exclusive token for this
                 // initialized element. Its bytes are accessible here,
                 // but the proof licenses neither motion nor reuse
@@ -204,13 +203,15 @@ impl Body<'_, '_> {
             }
             TokenBorrow | TokenBorrowMut => {
                 let pointer = self.one(&args[0])?;
-                Ok(vec![cell(self, pointer, 2)?])
+                let access = if op == TokenBorrow { Access::Shared } else { Access::Exclusive };
+                Ok(vec![cell(self, pointer, access)?])
             }
             // A slice is the first cell's address and the count.
             TokenSlice | TokenSliceMut => {
                 let pointer = self.one(&args[0])?;
                 let length = self.one(&args[2])?;
-                Ok(vec![cells(self, pointer, length, 2)?, length])
+                let access = if op == TokenSlice { Access::Shared } else { Access::Exclusive };
+                Ok(vec![cells(self, pointer, length, access)?, length])
             }
             _ => unreachable!("a token operation"),
         }

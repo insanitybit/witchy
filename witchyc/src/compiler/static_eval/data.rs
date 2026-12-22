@@ -163,17 +163,25 @@ impl Machine<'_> {
                 .shape
                 .write(value, &mut bytes[i * stride..(i + 1) * stride], i * stride, &mut vec![])?;
         }
-        let object = self.object(bytes, len, vec![])?;
+        let object = self.dense(bytes, len)?;
         Ok(Data::Slice(View::Frozen(object, format), 0, len))
     }
 
-    fn object(&self, bytes: Vec<u8>, len: usize, mut links: Vec<(u64, u64, Arc<Frozen>)>) -> Result<Arc<Frozen>> {
-        links.sort_by_key(|link| link.0);
-        let reach = links.iter().fold(bytes.len() as u64, |sum, (.., target)| sum.saturating_add(24).saturating_add(target.reach));
+    fn dense(&self, bytes: Vec<u8>, len: usize) -> Result<Arc<Frozen>> {
+        self.object(bytes, len, len, vec![], vec![])
+    }
+
+    fn object(&self, bytes: Vec<u8>, len: usize, capacity: usize, mut links: Vec<FrozenLink>, vacant: Vec<u8>) -> Result<Arc<Frozen>> {
+        links.sort_by_key(|link| link.offset);
+        let reach = links.iter().fold((bytes.len() + vacant.len()) as u64, |sum, link| {
+            sum.saturating_add(24).saturating_add(link.target.reach)
+        });
         if reach > REACH {
             return Err(error("a frozen value leads to the same data too many times"));
         }
-        Ok(Arc::new(Frozen { bytes, length: len as u64, name: self.name.into(), links, reach }))
+        Ok(Arc::new(Frozen {
+            bytes, length: len as u64, capacity: capacity as u64, name: self.name.into(), links, vacant, reach,
+        }))
     }
 
     /// Storage that was frozen from the start.
@@ -240,7 +248,7 @@ impl Machine<'_> {
     }
 
     /// Target data for a run of elements, and for all they lead to.
-    fn encode(&mut self, values: &[Data], element: Ty, depth: usize) -> Result<Arc<Frozen>> {
+    fn encode(&mut self, values: &[Data], capacity: usize, element: Ty, depth: usize) -> Result<Arc<Frozen>> {
         if depth > DEPTH {
             return Err(error("frozen value exceeds the nesting limit"));
         }
@@ -251,11 +259,20 @@ impl Machine<'_> {
         self.charge(values.len().saturating_mul(format.cells))?;
         let mut bytes = vec![0; count];
         let mut wanted = vec![];
-        for (i, value) in values.iter().enumerate().filter(|(_, value)| !matches!(value, Data::Vacant)) {
+        let mut vacant = Vec::new();
+        for (i, value) in values.iter().enumerate() {
+            if matches!(value, Data::Vacant) {
+                if vacant.is_empty() {
+                    vacant.resize(values.len().div_ceil(8), 0);
+                }
+                vacant[i / 8] |= 1 << (i % 8);
+                continue;
+            }
             format.shape.write(value, &mut bytes[i * stride..(i + 1) * stride], i * stride, &mut wanted)?;
         }
         let mut links = vec![];
         for ((offset, width), target, element) in wanted {
+            let owner = matches!(target, Data::Owner(_));
             let object = match target {
                 Data::Owner(id) => {
                     if let Some(object) = self.sealed.get(&id) {
@@ -267,7 +284,7 @@ impl Machine<'_> {
                         }
                         let used = buffer.elements.iter().rposition(|cell| !matches!(cell, Data::Vacant)).map_or(0, |i| i + 1);
                         let elements = buffer.elements[..used].to_vec();
-                        let object = self.encode(&elements, element, depth + 1)?;
+                        let object = self.encode(&elements, buffer.elements.len(), element, depth + 1)?;
                         self.sealed.insert(id, object.clone());
                         object
                     }
@@ -275,19 +292,19 @@ impl Machine<'_> {
                 Data::Slice(View::Text(text), start, len) => {
                     self.cost.output(len)?;
                     let bytes = text.as_bytes().get(start..start + len).ok_or_else(|| error("frozen range out of bounds"))?;
-                    self.object(bytes.to_vec(), len, vec![])?
+                    self.dense(bytes.to_vec(), len)?
                 }
                 Data::Slice(View::Frozen(object, _), 0, len) if object.length == len as u64 => object,
                 Data::Slice(view, start, len) => {
                     let elements = self.elements(&view, start, len)?;
-                    self.encode(&elements, element, depth + 1)?
+                    self.encode(&elements, len, element, depth + 1)?
                 }
                 Data::Ref(address) => self.referent(&address, element, depth + 1)?,
                 _ => return Err(error("wrong shape for frozen value")),
             };
-            links.push((offset as u64, width as u64, object));
+            links.push(FrozenLink { offset: offset as u64, width: width as u64, target: object, owner });
         }
-        self.object(bytes, values.len(), links)
+        self.object(bytes, values.len(), capacity, links, vacant)
     }
 
     fn referent(&mut self, address: &Address, ty: Ty, depth: usize) -> Result<Arc<Frozen>> {
@@ -303,7 +320,7 @@ impl Machine<'_> {
             return Ok(object.clone());
         }
         let value = self.read(address)?.clone();
-        let object = self.encode(&[value], ty, depth)?;
+        let object = self.encode(&[value], 1, ty, depth)?;
         if let Some(id) = whole {
             self.sealed.insert(id, object.clone());
         }
@@ -321,9 +338,16 @@ impl Machine<'_> {
         }
         let format = self.format(element)?;
         let count = object.length as usize;
+        if object.capacity < object.length || (!object.vacant.is_empty() && object.vacant.len() != count.div_ceil(8)) {
+            return Err(error("invalid frozen allocation extent"));
+        }
         self.charge(count.saturating_mul(format.cells))?;
         let mut elements = Vec::with_capacity(count);
         for i in 0..count {
+            if !object.vacant.is_empty() && object.vacant[i / 8] & (1 << (i % 8)) != 0 {
+                elements.push(Data::Vacant);
+                continue;
+            }
             let bytes = object.bytes.get(i * format.stride..(i + 1) * format.stride)
                 .ok_or_else(|| error("frozen element out of bounds"))?;
             elements.push(self.restore(&format.shape, bytes, i * format.stride, object, depth)?);
@@ -338,7 +362,7 @@ impl Machine<'_> {
         // Links are in the order of their offsets.
         let link = |cell: &Cell| {
             let at = (base + cell.0) as u64;
-            object.links.binary_search_by_key(&at, |link| link.0).ok().map(|i| object.links[i].2.clone())
+            object.links.binary_search_by_key(&at, |link| link.offset).ok().map(|i| object.links[i].target.clone())
         };
         Ok(match shape {
             Shape::Fields(fields) => Data::Fields(Rc::new(
@@ -429,7 +453,7 @@ impl Machine<'_> {
                 }
                 View::Text(text) => {
                     self.cost.output(len)?;
-                    Value::Frozen(self.object(text.as_bytes()[start..start + len].to_vec(), len, vec![])?)
+                    Value::Frozen(self.dense(text.as_bytes()[start..start + len].to_vec(), len)?)
                 }
                 View::Frozen(data, _) if self.types.is_str(s) => {
                     let bytes = data
@@ -451,7 +475,7 @@ impl Machine<'_> {
                         .get(start * stride..(start + len) * stride)
                         .ok_or_else(|| error("frozen range out of bounds"))?;
                     self.cost.output(bytes.len())?;
-                    Value::Frozen(self.object(bytes.to_vec(), len, vec![])?)
+                    Value::Frozen(self.dense(bytes.to_vec(), len)?)
                 }
                 view => {
                     let elements = self.elements(&view, start, len)?;
@@ -460,7 +484,7 @@ impl Machine<'_> {
                         self.cost.output(len)?;
                         Value::StaticStr(String::from_utf8(bytes).map_err(|_| error("invalid frozen UTF-8"))?.into())
                     } else {
-                        Value::Frozen(self.encode(&elements, self.types.slice_element(s), 0)?)
+                        Value::Frozen(self.encode(&elements, len, self.types.slice_element(s), 0)?)
                     }
                 }
             },

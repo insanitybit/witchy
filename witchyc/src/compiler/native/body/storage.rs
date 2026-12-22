@@ -3,6 +3,13 @@ use crate::compiler::logical_body::{Expr, StorageOp, Ty, Value as Logical};
 use cranelift_codegen::ir::AbiParam;
 use cranelift_module::{Linkage, Module};
 
+#[derive(Clone, Copy)]
+pub(super) enum Access {
+    Init,
+    Take,
+    Shared,
+    Exclusive,
+}
 
 /// Fixed signatures at the native compiler/runtime boundary. All carriers
 /// use the Darwin integer calling convention, including native addresses.
@@ -15,6 +22,7 @@ pub(super) enum Runtime {
     CheckedAllocateArray,
     CheckedGrowArray,
     CheckedArrayRange,
+    CheckedRead,
     CheckedReleaseArray,
     CheckedCell,
     FillArray,
@@ -182,6 +190,7 @@ impl Runtime {
             Self::CheckedGrowArray => base("witchy_checked_grow_array", 7, true),
             Self::GrowArray => base("witchy_grow_array", 7, true),
             Self::CheckedArrayRange => base("witchy_checked_array_range", 4, true),
+            Self::CheckedRead => base("witchy_checked_read", 6, true),
             Self::CheckedReleaseArray => base("witchy_checked_release_array", 3, false),
             Self::CheckedCell => base("witchy_checked_cell", 3, true),
             Self::AllocateArray => base("witchy_allocate_array", 4, true),
@@ -520,11 +529,34 @@ impl Body<'_, '_> {
             .ok_or_else(|| error("missing native buffer element"))
     }
 
-    fn allocation_range(&mut self, base: Value, index: Value, count: Value, stride: u32, mode: u64) -> Result<Value> {
+    // Only a shared read can use immutable backing storage. An exclusive
+    // borrow or a replacement still requires a live heap allocation.
+    pub(super) fn checked_access(&mut self, base: Value, index: Option<Value>, count: Value, stride: u32, access: Access) -> Result<Value> {
+        let mode = match access {
+            Access::Init => 0,
+            Access::Take => 1,
+            Access::Exclusive => 2,
+            Access::Shared => {
+                let table = self.frozen.reads(self.module)?;
+                let global = self.module.declare_data_in_func(table, self.fb.func);
+                let table = self.fb.ins().symbol_value(I64, global);
+                let stride = self.constant(u64::from(stride));
+                let token = self.constant(u64::from(index.is_none()));
+                let at = index.unwrap_or_else(|| self.constant(0));
+                return self.runtime_value(Runtime::CheckedRead, &[table, base, at, count, stride, token]);
+            }
+        };
+        let mode = self.constant(mode);
+        match index {
+            Some(index) => self.runtime_value(Runtime::CheckedArrayRange, &[base, index, count, mode]),
+            None => self.runtime_value(Runtime::CheckedCell, &[base, count, mode]),
+        }
+    }
+
+    fn allocation_range(&mut self, base: Value, index: Value, count: Value, stride: u32, access: Access) -> Result<Value> {
         let address = self.offset(base, index, stride);
         if self.check_allocations {
-            let mode = self.constant(mode);
-            let expected = self.runtime_value(Runtime::CheckedArrayRange, &[base, index, count, mode])?;
+            let expected = self.checked_access(base, Some(index), count, stride, access)?;
             let different = self.fb.ins().icmp(super::IntCC::NotEqual, address, expected);
             self.fb.ins().trapnz(different, TRAP);
         }
@@ -568,7 +600,7 @@ impl Body<'_, '_> {
                 }
             }
             GetUnchecked | TakeUnchecked => {
-                let mode = if op == TakeUnchecked { 1 } else { 2 };
+                let mode = if op == TakeUnchecked { Access::Take } else { Access::Shared };
                 let address = self.allocation_range(base, index, one, stride, mode)?;
                 let values = self.initialized_cell(address, element)?;
                 if self.choices.payloads && !self.check_allocations
@@ -580,7 +612,10 @@ impl Body<'_, '_> {
                 }
                 return Ok(values);
             }
-            RefUnchecked | MutUnchecked => return Ok(vec![self.allocation_range(base, index, one, stride, 2)?]),
+            RefUnchecked | MutUnchecked => {
+                let access = if op == RefUnchecked { Access::Shared } else { Access::Exclusive };
+                return Ok(vec![self.allocation_range(base, index, one, stride, access)?]);
+            }
             InitUnchecked | ReplaceUnchecked => {
                 let value = operand()?;
                 // An initialized local cannot overlap the vacant cell.
@@ -592,12 +627,12 @@ impl Body<'_, '_> {
                     && !place.pointer && place.projections.is_empty()
                     && value.ty == element && self.large(element)?
                 {
-                    let address = self.allocation_range(base, index, one, stride, 0)?;
+                    let address = self.allocation_range(base, index, one, stride, Access::Init)?;
                     self.store_value(address, value)?;
                     return Ok(Vec::new());
                 }
                 let payload = self.abi_lanes(value)?;
-                let mode = if op == InitUnchecked { 0 } else { 2 };
+                let mode = if op == InitUnchecked { Access::Init } else { Access::Exclusive };
                 let address = self.allocation_range(base, index, one, stride, mode)?;
                 let previous = if op == ReplaceUnchecked { self.initialized_cell(address, element)? } else { Vec::new() };
                 if op == InitUnchecked && self.pairs.store_pairs {
@@ -610,19 +645,26 @@ impl Body<'_, '_> {
             SliceUnchecked => {
                 let end = self.one(operand()?)?;
                 let length = self.fb.ins().isub(end, index);
-                return Ok(vec![self.allocation_range(base, index, length, stride, 2)?, length]);
+                // The same operation lowers both kinds of slice. The
+                // checked argument retains the requested permission.
+                let access = if matches!(receiver.ty, Ty::Borrow { mutable: false, .. }) {
+                    Access::Shared
+                } else {
+                    Access::Exclusive
+                };
+                return Ok(vec![self.allocation_range(base, index, length, stride, access)?, length]);
             }
             DiscardRangeUnchecked => {
                 let end = self.one(operand()?)?;
                 if self.check_allocations {
                     let length = self.fb.ins().isub(end, index);
-                    self.allocation_range(base, index, length, stride, 1)?;
+                    self.allocation_range(base, index, length, stride, Access::Take)?;
                 }
             }
             TakePrefixUnchecked => {
                 if self.check_allocations {
                     let zero = self.constant(0);
-                    self.allocation_range(base, zero, index, stride, 1)?;
+                    self.allocation_range(base, zero, index, stride, Access::Take)?;
                 }
             }
             MovePrefixUnchecked | CopyIntoUnchecked => {
@@ -637,14 +679,14 @@ impl Body<'_, '_> {
                     (target, at)
                 };
                 let bytes = self.fb.ins().imul_imm_s(index, i64::from(stride));
-                let destination = self.allocation_range(destination, at, index, stride, 0)?;
-                let mode = if op == MovePrefixUnchecked { 1 } else { 2 };
+                let destination = self.allocation_range(destination, at, index, stride, Access::Init)?;
+                let mode = if op == MovePrefixUnchecked { Access::Take } else { Access::Shared };
                 let source = self.allocation_range(base, zero, index, stride, mode)?;
                 self.runtime(Runtime::CopySlice, &[destination, source, bytes])?;
             }
             InitSliceUnchecked => {
                 let (source, length) = self.slice(operand()?)?;
-                let destination = self.allocation_range(base, index, length, stride, 0)?;
+                let destination = self.allocation_range(base, index, length, stride, Access::Init)?;
                 let bytes = self.fb.ins().imul_imm_s(length, i64::from(stride));
                 self.runtime(Runtime::CopySlice, &[destination, source, bytes])?;
             }
@@ -678,7 +720,7 @@ impl Body<'_, '_> {
                 if op == ReadWordUnchecked {
                     let temp = self.scratch(Ty::U64)?;
                     let bytes = self.one(operand()?)?;
-                    let address = self.allocation_range(base, index, bytes, 1, 2)?;
+                    let address = self.allocation_range(base, index, bytes, 1, Access::Shared)?;
                     let zero = self.constant(0);
                     self.store_typed(temp, Ty::U64, &[zero])?;
                     self.runtime(Runtime::CopySlice, &[temp, address, bytes])?;
@@ -686,7 +728,7 @@ impl Body<'_, '_> {
                 }
                 let lanes = self.abi_lanes(operand()?)?;
                 let [word, count] = lanes.as_slice() else { return Err(error("expected a word and count")); };
-                let address = self.allocation_range(base, index, *count, 1, 0)?;
+                let address = self.allocation_range(base, index, *count, 1, Access::Init)?;
                 if cfg!(target_endian = "little") {
                     self.store_word_prefix(address, *word, *count);
                     return Ok(Vec::new());

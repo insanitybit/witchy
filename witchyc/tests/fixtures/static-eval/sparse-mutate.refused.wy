@@ -1,0 +1,19 @@
+import console
+import deque
+
+// Two initialized cells wrap around the end. The zero is a value.
+const RING: &'static Deque<U64> = static(a):
+    match Deque.new(&a, 10):
+        Err(code):
+            static error "no allocation"
+        Ok(d):
+            let mut ring: Deque<U64> = d
+            if let Err(item) = ring.push_front_mut(42):
+                static error "no front"
+            if let Err(item) = ring.push_back_mut(0):
+                static error "no back"
+            return ring.freeze()
+
+fn main():
+    let mut ring = RING
+    let gone = (*ring).pop_front_mut()

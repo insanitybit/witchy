@@ -10693,3 +10693,31 @@ short circuit rules and work charges are shared with the general path.
 The work limit test now checks the exact first over-budget operation.
 The scalar frame fixtures exercise a nested call on the right, a skipped
 division, a required division by zero and narrow integer overflow.
+
+## Shared reads of frozen allocations (2026-12-22)
+
+Frozen records and sums can own allocations. A method taking a shared
+reference can read through an owner even after a call has hidden where
+it came from. The native checked and observed builds used to trap while
+looking for the backing array among live heap allocations.
+
+Keep the owner flag on each relocation. Preserve an allocation's
+original capacity, the extent with stored data and a bitmap of any
+vacant cells within it. Importing a previous constant respects that
+bitmap. A zero-length range can name a position up to the capacity
+even when unused storage was trimmed. No cell is read in that case.
+
+Only a checked or observed shared access requests a table. Fill it
+after all reachable bodies have supplied their objects. Each entry
+names a backing allocation reached by an owner. Check its address,
+stride, extent and initialized cells. An interior address from a
+permission token must also align with a cell. Mutations, exclusive
+borrows, takes and releases still require live heap storage. The
+ordinary native build emits no shadow table. The Wasm layout keeps
+the same address widths and payloads.
+
+The wrapped deque fixture exercises a real zero across a gap, the
+empty-tail fixtures distinguish a valid position from a read, and
+the frozen generic table and nested sums exercise shared projections.
+The fixed-capacity deque operations use the same proved bodies during
+constant evaluation and execution.

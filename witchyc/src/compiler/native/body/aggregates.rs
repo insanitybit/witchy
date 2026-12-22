@@ -172,7 +172,7 @@ fn literal_table(
         if field.ty != element || word > scalar.layout().maximum() { return None; }
         bytes.extend_from_slice(&word.to_le_bytes()[..width]);
     }
-    Some(Frozen { bytes, length: u64::from(n), name: String::new(), links: vec![], reach: 0 })
+    Some(Frozen { bytes, length: u64::from(n), capacity: u64::from(n), name: String::new(), links: vec![], vacant: vec![], reach: 0 })
 }
 
 // Check the entire tree, including unused subobjects. Never represent
