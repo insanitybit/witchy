@@ -493,3 +493,23 @@ argument of the consumer call. For example,
 though this hidden implementation uses zero. The checker distinguishes
 producer, consumer and trait selection refusals. Two mutations change
 the exactness or range of successful calls. Both must fail.
+
+## Closure environments
+
+`Capture.lean` takes a set of scoped parameters, direct uses and
+premises. It computes their dependencies and checks that the result
+is closed. For a successful extraction, `parameters_iff` and
+`premise_iff` characterize exactly the parameters and facts retained.
+A declaration refers to a slot by its owner, index and kind. A direct
+bound on a receiver introduces its arguments in one direction. The
+two inputs in a relation or a quantified trait premise are linked
+in both directions.
+
+`capture-v1` compares every subset of six direct uses and three
+premises in the example. Its slots are three types, two U64 constants
+and one Bool constant. The Rust reader checks the generated record,
+call, discard and checked call parameters. Lean compares the order,
+kinds, quantified reference requirements and direction of the
+inequality. Five altered transcripts must fail. The model assumes
+the supplied dependencies. It does not prove parsing, closure body
+checking, capture loans or the implementation of any callee.

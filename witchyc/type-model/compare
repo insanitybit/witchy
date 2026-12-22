@@ -158,3 +158,19 @@ for mutation in erased lifetime; do
     fi
     grep -q 'invalid formation transcript' "$dir/formation-refusal"
 done
+
+t/test rust --incremental --lib compiler::traits_tests::capture_evidence::environments -- --ignored --exact --nocapture >"$dir/capture-test" || { tail -12 "$dir/capture-test"; exit 1; }
+grep '^capture-v1 ' "$dir/capture-test" >"$dir/capture-rows"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Capture.lean "$dir/capture-rows"
+sed '1s/\[\] /[A:type] /' "$dir/capture-rows" >"$dir/capture-extra"
+sed 's/N:U64/N:Bool/' "$dir/capture-rows" >"$dir/capture-kind"
+sed 's/every(A:Tag<B>)/one(A:Tag<B>)/' "$dir/capture-rows" >"$dir/capture-binder"
+sed 's/N>=M/M>=N/' "$dir/capture-rows" >"$dir/capture-order"
+sed 's/every(B:Tag<C>)//g' "$dir/capture-rows" >"$dir/capture-missing"
+for mutation in extra kind binder order missing; do
+    if LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Capture.lean "$dir/capture-$mutation" >"$dir/capture-refusal-$mutation" 2>&1; then
+        echo "wrong closure $mutation accepted" >&2
+        exit 1
+    fi
+    grep -q 'capture-v1 mismatch' "$dir/capture-refusal-$mutation"
+done

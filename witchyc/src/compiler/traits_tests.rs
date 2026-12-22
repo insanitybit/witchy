@@ -1572,3 +1572,5 @@ mod alias_evidence;
 mod subject_evidence;
 
 mod sealed_evidence;
+
+mod capture_evidence;
