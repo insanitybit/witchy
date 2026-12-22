@@ -1,0 +1,15 @@
+import console
+type Parcel:
+    n: U64
+fn expose<'a>(p: &&'a Parcel) -> &'a U64:
+    let q: &'a Parcel = *p
+    return &q.n
+fn take<'x, 'y>(v: &'x Parcel, w: &'y Parcel) -> &'x U64:
+    return expose(&w)
+fn main(out: Console<Write>):
+    let mut parcel = Parcel(42)
+    let mut other = Parcel(8)
+    let item = take(&parcel, &other)
+    other.n = 9
+    out.print_int(*item)
+    parcel.n = 1

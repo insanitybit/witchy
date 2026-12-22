@@ -312,6 +312,17 @@ impl Checker<'_> {
                 let root = FIELD_LOAN + index as u32;
                 if self.free_carried(mark, root) && let Some(at) = borrowed.iter().position(|taken| *taken == root) { borrowed.remove(at); }
             }
+            // The binding of a reference parameter lives in this frame. Its referent
+            // lives for the parameter's own lifetime. A result that keeps the
+            // latter needs an explicit loan after the binding's storage is freed.
+            if place.root < self.parameters && matches!(place.root_ty, Ty::Borrow { .. }) {
+                let referent = place.root;
+                if !borrowed.contains(&referent) {
+                    self.lend_again(&[referent]);
+                    self.carried.push(referent);
+                    borrowed.push(referent);
+                }
+            }
         }
     }
     /// The loans an argument took on the local it lends (`&mut w`, `&w.f`) and not on what that
@@ -336,6 +347,11 @@ impl Checker<'_> {
             return;
         }
         let (Ty::Borrow { mutable, .. }, Value::Address(place)) = (arg.ty, &arg.kind) else { return };
+        if !place.pointer && place.root < self.parameters && matches!(place.root_ty, Ty::Borrow { .. }) {
+            // The binding's storage was released by `free_view_storage`.
+            // The parameter's referent remains lent to this result.
+            return;
+        }
         // Through a kept `let r = &mut c`: what `c` holds stays lent, and neither `c` nor `r` itself
         // (`held_behind`), as where `c` is given itself.
         if place.pointer && place.root >= self.parameters && place.projections.is_empty() && let Some((_, lent)) = self.whole_lent.get(&place.root).cloned() {
