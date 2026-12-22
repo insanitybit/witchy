@@ -1,0 +1,22 @@
+import console
+trait Marker:
+    fn mark(self: &Self) -> U64
+type Id<T: Marker> = T
+trait Need<A>:
+    fn value(self: &Self) -> U64
+type One:
+    n: U64
+impl Need<U64> for One:
+    fn value(self: &One) -> U64:
+        return self.n
+trait Caller:
+    fn call<T: Need<Id<U64>>>(self: &Self, x: &T) -> U64
+type Log:
+    n: Bool
+impl Caller for Log:
+    fn call<U: Need<Id<U64>>>(self: &Log, x: &U) -> U64:
+        return x.value()
+fn main(c: Console<Write>):
+    let x = One(42)
+    let y = Log(false)
+    c.print_int(y.call(&x))

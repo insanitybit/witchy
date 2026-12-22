@@ -5,6 +5,29 @@ use std::ops::Range;
 
 pub(super) type Source<'a> = (a::ProjectionRoot, String, Vec<a::Type>, &'a a::AssociatedType, Option<a::Type>);
 
+/// Follow the *receiver* of an outstanding equation or bound through
+/// the equalities of this layer. Leave the final item for its own
+/// owner lookup. For example D.Table = T and T.Row = Entry<K> move
+/// a demand on D.Table.Row.Key to (Entry<K>).Key.
+pub(super) fn redirect(path: &mut String, items: &[Source<'_>], names: &[String], at: &Range<usize>) -> Result<(), Diagnostic> {
+    if !path.contains('.') { return Ok(()); }
+    for _ in 0..64 {
+        let mut bindings = items.iter().filter_map(|(root, _, _, output, value)| {
+            let subject = super::projection_subject(root, names);
+            let suffix = path.strip_prefix(subject.as_ref())?.strip_prefix('.')?;
+            let rest = suffix.strip_prefix(&output.name)?.strip_prefix('.')?;
+            Some((rest, value))
+        });
+        let Some((rest, value)) = bindings.next() else { return Ok(()) };
+        if bindings.next().is_some() {
+            return Err(refused(at, format!("ambiguous associated receiver in `{path}`")));
+        }
+        let Some(ty) = value else { return Ok(()) };
+        *path = format!("{}.{rest}", subject(ty));
+    }
+    Err(refuse(at, "cyclic associated receiver or binding depth exceeds 64"))
+}
+
 // A trait input such as Project<T> can need an output of a different
 // bound on T. Give that output a slot first, for both declaration
 // checking and left-to-right substitution at a call. Keep the bounds
@@ -74,9 +97,12 @@ struct Choice {
 
 #[derive(Default, Clone)]
 pub(super) struct Written {
+    pub(super) synonyms: super::synonyms::Synonyms,
     pub(super) defaults: BTreeMap<String, super::defaults::Inputs>,
     pub(super) heads: BTreeMap<String, super::defaults::Inputs>,
     choices: BTreeMap<String, Vec<Choice>>,
+    // For qualified uses with an equivalent transparent receiver.
+    applied: Vec<(a::Type, String)>,
     // Self.Item inside an implementation is determined by that implementation.
     local: BTreeMap<String, a::Type>,
 }
@@ -85,9 +111,14 @@ pub(super) struct Written {
 struct Expansion<'a> {
     active: Vec<&'a a::Type>,
     visits: usize,
+    formation: Option<Vec<a::Type>>,
 }
 
 impl Written {
+    pub(super) fn applied(&mut self, receiver: &a::Type, path: &str) {
+        self.applied.push((receiver.clone(), path.to_owned()));
+    }
+
     pub(super) fn add(&mut self, path: String, head: a::Type, value: a::Type, bound: bool, universal: bool) {
         self.choices.entry(path).or_default().push(Choice { head, value, bound, universal });
     }
@@ -100,6 +131,35 @@ impl Written {
 
     pub(super) fn read(&self, ty: &mut a::Type, at: &Range<usize>) -> Result<(), Diagnostic> {
         self.normalize(ty, at, &mut Expansion::default())
+    }
+
+    /// A qualification is erased when it selects a slot. A transparent
+    /// alias in the qualifier can require evidence of its own. Retain
+    /// that complete, normalized application for ordinary formation.
+    pub(super) fn form(&self, ty: &mut a::Type, at: &Range<usize>, extra: &mut Vec<(a::Type, Vec<String>)>) -> Result<(), Diagnostic> {
+        if self.choices.is_empty() { return self.read(ty, at); }
+        let mut state = Expansion { formation: Some(Vec::new()), ..Expansion::default() };
+        self.normalize(ty, at, &mut state)?;
+        for term in state.formation.into_iter().flatten() {
+            if !extra.iter().any(|(t, _)| *t == term) { extra.push((term, Vec::new())); }
+        }
+        Ok(())
+    }
+
+    fn selects(&self, found: &a::Type, wanted: &a::Type, state: &mut Expansion<'_>) -> bool {
+        if found == wanted { return true; }
+        let Some(extra) = &mut state.formation else { return self.synonyms.covers(found, wanted) };
+        let (a::Type::Named(name, left), a::Type::Named(other, right)) = (found, wanted) else { return false };
+        if name != other || left.len() != right.len() { return false; }
+        let start = extra.len();
+        for (term, written) in left.iter().zip(right) {
+            match self.synonyms.keep(term, written) {
+                Some(super::synonyms::Keep::Left) => {}
+                Some(_) => extra.push(written.clone()),
+                None => { extra.truncate(start); return false; }
+            }
+        }
+        true
     }
 
     fn expand<'a>(&'a self, value: &'a a::Type, at: &Range<usize>, state: &mut Expansion<'a>) -> Result<a::Type, Diagnostic> {
@@ -163,12 +223,35 @@ impl Written {
                 let [receiver, head] = args.as_mut_slice() else {
                     return Err(refuse(at, "a qualified associated type needs a receiver and a trait"));
                 };
-                let path = format!("{}.{}", subject(receiver), &name[4..]);
+                let mut path = format!("{}.{}", subject(receiver), &name[4..]);
+                if !self.choices.contains_key(&path) {
+                    // A receiver can itself be equated to a constructed
+                    // type. Select the trait on that complete subject.
+                    self.normalize(receiver, at, state)?;
+                    path = format!("{}.{}", subject(receiver), &name[4..]);
+                }
+                if !self.choices.contains_key(&path) {
+                    let mut alternatives = self.applied.iter().filter_map(|(term, key)| {
+                        let (_, item) = key.rsplit_once('.')?;
+                        if item != &name[4..] { return None; }
+                        Some((self.synonyms.keep(term, receiver)?, key))
+                    });
+                    if let Some((keep, key)) = alternatives.next() {
+                        if keep != super::synonyms::Keep::Left {
+                            let Some(extra) = &mut state.formation else { return Err(super::missing_projection(ty, at)) };
+                            extra.push(receiver.clone());
+                        }
+                        path.clone_from(key);
+                        if alternatives.any(|(_, key)| *key != path) {
+                            return Err(refused(at, format!("several bounds give `{}`", ty.render())));
+                        }
+                    }
+                }
                 self.normalize(head, at, state)?;
                 let mut found = None;
                 for choice in self.choices.get(&path).into_iter().flatten() {
                     let candidate = self.expand(&choice.head, at, state)?;
-                    if candidate == *head && found.replace(choice).is_some() {
+                    if self.selects(&candidate, head, state) && found.replace(choice).is_some() {
                         return Err(refused(at, format!("several bounds give `{}`", ty.render())));
                     }
                 }
@@ -181,7 +264,8 @@ impl Written {
                     region = Some(l.clone());
                     let other = format!("{}.{}", layout_subject(receiver), &name[4..]);
                     for choice in self.choices.get(&other).into_iter().flatten().filter(|c| c.universal) {
-                        if self.expand(&choice.head, at, state)? == *head && found.replace(choice).is_some() {
+                        let candidate = self.expand(&choice.head, at, state)?;
+                        if self.selects(&candidate, head, state) && found.replace(choice).is_some() {
                             return Err(refused(at, format!("several bounds give `{}`", ty.render())));
                         }
                     }
@@ -230,15 +314,20 @@ impl Written {
                             let alternatives = choices.iter().map(|c| format!("`({receiver} as {}).{part}`", super::defaults::shown(&c.head))).collect::<Vec<_>>();
                             return Err(refused(at, format!("`{path}` is the associated type of two of `{receiver}`'s bounds: bind it in the bound meant or write {}", alternatives.join(" or "))));
                         };
-                        if !choice.bound { continue; }
+                        if !choice.bound {
+                            // An applied premise gets a private slot. Do
+                            // not turn the printed receiver into a binder.
+                            if let a::Type::Named(slot, args) = &choice.value
+                                && args.is_empty() && slot.contains("#subject#") {
+                                path.clone_from(slot);
+                            }
+                            continue;
+                        }
                         &choice.value
                     } else { continue };
                     let result = self.expand(value, at, state)?;
                     if parts.peek().is_none() { *ty = result; return Ok(()); }
-                    match result {
-                        a::Type::Named(next, arguments) if arguments.is_empty() => path = next,
-                        _ => return Err(refused(at, format!("no associated bound for `{path}` here"))),
-                    }
+                    path = subject(&result);
                 }
                 *name = path;
             }
@@ -259,17 +348,21 @@ impl Written {
     pub(super) fn function(&self, f: &mut a::Function) -> Result<(), Diagnostic> {
         if self.is_empty() { return Ok(()); }
         let at = f.span.clone();
+        let mut additional = Vec::new();
+        let mut read = |ty: &mut a::Type| self.form(ty, &at, &mut additional);
         if self.heads.is_empty() && self.defaults.is_empty() {
-            for (ty, _) in &mut f.predicates { self.read(ty, &at)?; }
+            for (ty, _) in &mut f.predicates { read(ty)?; }
         } else {
             self.clauses(&mut f.predicates, &at)?;
         }
-        for (_, ty) in &mut f.parameters { self.read(ty, &at)?; }
-        self.read(&mut f.result, &at)?;
+        for (_, ty) in &mut f.parameters { read(ty)?; }
+        read(&mut f.result)?;
         if self.choices.keys().any(|key| key.contains(".#extent#")) {
-            repetitions(&mut f.body, &mut |ty| self.read(ty, &at))?;
+            repetitions(&mut f.body, &mut read)?;
         }
-        annotations(&mut f.body, &mut |ty| self.read(ty, &at))
+        annotations(&mut f.body, &mut read)?;
+        f.predicates.extend(additional);
+        Ok(())
     }
 }
 
@@ -343,6 +436,21 @@ fn prefixes(paths: &mut BTreeSet<String>, mut path: &str) {
     while let Some((parent, _)) = path.rsplit_once('.') {
         if !paths.insert(path.to_owned()) { break; }
         path = parent;
+    }
+}
+
+// The printed path schedules a slot only. Written::normalize compares
+// the original scoped terms and the selected head at a qualified use.
+pub(super) fn applied_demand(paths: &BTreeSet<String>, receiver: &a::Type, item: &str,
+    aliases: &super::synonyms::Synonyms) -> bool {
+    match receiver {
+        a::Type::Borrow { .. } => paths.contains(&format!("{}.{item}", layout_subject(receiver))),
+        a::Type::Named(..) => paths.iter().any(|path| {
+            let Some((root, name)) = path.rsplit_once('.') else { return false };
+            let Some(ty) = root.strip_prefix('(').and_then(|s| s.strip_suffix(')')) else { return false };
+            name == item && crate::parser::parse_type(ty).is_ok_and(|ty| aliases.keep(receiver, &ty).is_some())
+        }),
+        _ => false,
     }
 }
 
@@ -529,7 +637,7 @@ pub(super) fn alias(names: &[String], bounds: &[Vec<String>], data: &[a::DataBou
 // supertrait input such as Tag<Project<Self>> can also require a
 // projection of Self even if the method just returns a scalar.
 pub(super) fn parent_inputs(f: &mut a::Function, parents: &[String], data: &[a::DataBounds],
-    traits: &BTreeMap<String, super::Trait>) -> Result<(), Diagnostic> {
+    traits: &super::Traits) -> Result<(), Diagnostic> {
     if data.is_empty() || parents.is_empty() { return Ok(()); }
     let mut paths = Paths::new();
     for ty in f.parameters.iter().map(|(_, t)| t).chain([&f.result]) {
@@ -575,7 +683,7 @@ fn header_with(paths: &mut Paths, names: &[String], bounds: &[Vec<String>],
                     prefixes(paths, &path);
                     let ty = crate::parser::parse_type(rhs).ok()?;
                     read(paths, &ty)?;
-                    if let Some(name) = named(&ty) { aliases.push((path, name.to_owned())); }
+                    aliases.push((path, subject(&ty)));
                 }
             } else if bound.contains('<') {
                 let (_, args, equations) = crate::parser::parse_bound(bound).ok()?;
@@ -584,7 +692,7 @@ fn header_with(paths: &mut Paths, names: &[String], bounds: &[Vec<String>],
                     let path = format!("{root}.{item}");
                     prefixes(paths, &path);
                     read(paths, &ty)?;
-                    if let Some(name) = named(&ty) { aliases.push((path, name.to_owned())); }
+                    aliases.push((path, subject(&ty)));
                 }
             }
         }
@@ -621,7 +729,7 @@ pub(super) struct Demand {
 
 struct Clients<'a> {
     data: &'a [a::DataBounds],
-    traits: &'a BTreeMap<String, super::Trait>,
+    traits: &'a super::Traits,
     decls: &'a [a::Declaration],
     known: Vec<bool>,
     paths: Vec<Demand>,
@@ -699,12 +807,12 @@ impl<'a> Clients<'a> {
     }
 }
 
-fn applied(premises: &[(a::Type, Vec<String>)], traits: &BTreeMap<String, super::Trait>) -> bool {
+fn applied(premises: &[(a::Type, Vec<String>)], traits: &super::Traits) -> bool {
     premises.iter().any(|(_, bs)| bs.iter().any(|b|
         traits.get(super::bound_name(b)).is_some_and(|t| !t.outputs.is_empty())))
 }
 
-pub(super) fn functions(decls: &[a::Declaration], data: &[a::DataBounds], traits: &BTreeMap<String, super::Trait>) -> Vec<Demand> {
+pub(super) fn functions(decls: &[a::Declaration], data: &[a::DataBounds], traits: &super::Traits) -> Vec<Demand> {
     let mut clients = Clients { data, traits, decls, known: vec![false; decls.len()], paths: vec![Demand::default(); decls.len()] };
     for (i, d) in decls.iter().enumerate() {
         let (bounds, premises) = match d {
@@ -717,7 +825,7 @@ pub(super) fn functions(decls: &[a::Declaration], data: &[a::DataBounds], traits
     clients.paths
 }
 
-pub(super) fn leaf_paths(f: &a::Function, data: &[a::DataBounds], traits: &BTreeMap<String, super::Trait>) -> Demand {
+pub(super) fn leaf_paths(f: &a::Function, data: &[a::DataBounds], traits: &super::Traits) -> Demand {
     Clients { data, traits, decls: &[], known: Vec::new(), paths: Vec::new() }.function(f, 0, (&[], &[]))
 }
 

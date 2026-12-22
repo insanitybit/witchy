@@ -1,0 +1,6 @@
+import console
+import "parts/ignored.wy"
+
+trait Unused<A> = Ignore<Missing>
+fn main(c: Console<Write>):
+    c.print_int(42)

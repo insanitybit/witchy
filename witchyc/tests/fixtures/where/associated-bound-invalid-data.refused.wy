@@ -1,0 +1,8 @@
+import console
+import "parts/ignored.wy"
+
+type Boxed<T: Source<Item = U64>>:
+    item: T
+
+fn main(c: Console<Write>):
+    c.print_int(42)

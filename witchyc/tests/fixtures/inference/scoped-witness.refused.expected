@@ -1,0 +1,1 @@
+`Event<U64>` does not implement `Encode<U8>`

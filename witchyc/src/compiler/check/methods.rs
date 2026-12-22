@@ -610,8 +610,16 @@ impl Checker<'_> {
                 // Of the call traits (`F: fn(U64) -> U64 + fn(U64, U64) -> U64`), the one that takes
                 // as many arguments as are given.
                 let other_arity = |bound: &str| matches!(method.as_str(), "call" | "call_once") && ["WitchyFn", "WitchyOnce"].iter().any(|family| crate::compiler::methods::bound_name(bound).strip_prefix(family).and_then(|n| n.parse::<usize>().ok()).is_some_and(|n| n != args.len()));
-                let mut found = self.bounds[index as usize].iter().filter(|bound| !other_arity(bound)).map(|bound| crate::compiler::methods::name(crate::compiler::methods::bound_name(bound), method)).filter(|f| self.signatures.contains_key(f));
-                let (first, second) = (found.next(), found.next().is_some());
+                // The declared bounds and the consequences of an equation
+                // (for example T.Item = X) both apply to this scoped slot.
+                // An explicit repeat supplies the same application once.
+                let mut found = self.predicates.iter()
+                    .filter(|p| p.receiver == owner && !other_arity(&p.name))
+                    .map(|p| (crate::compiler::methods::name(&p.name, method), &p.arguments))
+                    .filter(|(f, _)| self.signatures.contains_key(f));
+                let first = found.next();
+                let second = first.as_ref().is_some_and(|first| found.any(|other| *first != other));
+                let first = first.map(|(name, _)| name);
                 let provided = if first.is_none() { self.provided(owner, method, &callee.span)? } else { None };
                 let Some(first) = first.or(provided) else {
                     // `I.Item`: an associated type is opaque here.

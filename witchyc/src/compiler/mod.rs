@@ -87,6 +87,12 @@ mod defaults_tests;
 #[cfg(test)]
 mod signature_tests;
 #[cfg(test)]
+mod premises_tests;
+#[cfg(test)]
+mod input_tests;
+#[cfg(test)]
+mod carry_tests;
+#[cfg(test)]
 mod invariant_tests;
 mod record_contract;
 mod record_value;

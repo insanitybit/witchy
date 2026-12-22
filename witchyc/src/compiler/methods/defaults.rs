@@ -148,7 +148,7 @@ impl Written {
     }
 }
 
-fn mentions(ty: &a::Type, predicate: &impl Fn(&str) -> bool) -> bool {
+pub(super) fn mentions(ty: &a::Type, predicate: &impl Fn(&str) -> bool) -> bool {
     let child = |t| mentions(t, predicate);
     match ty {
         a::Type::Named(n, args) => predicate(n) || args.iter().any(child),

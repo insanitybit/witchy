@@ -77,7 +77,7 @@ pub(super) fn equation<'a>(
     Ok((names, value))
 }
 
-pub(super) fn requested_by(bounds: &[Vec<String>], traits: &BTreeMap<String, Trait>) -> bool {
+pub(super) fn requested_by(bounds: &[Vec<String>], traits: &Traits) -> bool {
     bounds.iter().flatten().any(|b| traits.get(bound_name(b))
         .is_some_and(|t| t.outputs.iter().any(|o| !o.parameters.is_empty())))
 }
@@ -145,7 +145,7 @@ pub(super) fn collect(requested: &mut Vec<a::Type>, ty: &a::Type) {
 
 pub(super) struct Applications<'a> {
     pub data: &'a [a::DataBounds],
-    pub traits: &'a BTreeMap<String, Trait>,
+    pub traits: &'a Traits,
     pub generics: &'a mut Vec<String>,
     pub any: &'a mut Vec<bool>,
     pub bounds: &'a mut Vec<Vec<String>>,

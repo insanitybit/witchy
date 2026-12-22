@@ -1,0 +1,27 @@
+import console
+trait First<A>:
+    fn value(self: &Self) -> U64
+trait Link<X>:
+    fn child(self: &Self) -> X
+type Key:
+    part: U64
+impl First<U64> for Key:
+    fn value(self: &Key) -> U64:
+        return self.part
+type Packet:
+    n: U64
+impl Link<Key> for Packet:
+    fn child(self: &Packet) -> Key:
+        return Key(self.n)
+trait Data:
+    type Item
+impl Data for Key:
+    type Item = Key
+fn emit<K: First<V>, V, G: Data<Item = K>, T: Link<G>>(packet: &T) -> U64:
+    let key = packet.child()
+    return 42
+fn relay<T: Link<Key>>(packet: &T) -> U64:
+    return emit(packet)
+fn main(c: Console<Write>):
+    let p = Packet(42)
+    c.print_int(relay(&p))

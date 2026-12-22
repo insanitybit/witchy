@@ -1,0 +1,7 @@
+import console
+import "parts/ignored.wy"
+
+type Flexible<T: Any + Marker> = T
+trait Unused<A> = Ignore<Flexible<A>>
+fn main(c: Console<Write>):
+    c.print_int(42)

@@ -288,6 +288,78 @@ for mutation in origin permission alias verdict missing duplicate; do
     grep -q 'invalid signature transcript' "$dir/signature-refusal"
 done
 
+t/test rust --incremental --lib compiler::premises_tests::closure_grid -- --ignored --exact --nocapture >"$dir/premises-test" || { tail -24 "$dir/premises-test"; exit 1; }
+grep '^premises-v1 ' "$dir/premises-test" >"$dir/premises-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Premises.olean" witchyc/type-model/Premises.lean
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/PremisesGrid.lean "$dir/premises-rust"
+sed '1s/Read<U64>/Other<U64>/' "$dir/premises-rust" >"$dir/premises-owner"
+sed '1s/Both<U64, U64>/Both<U64, Bool>/' "$dir/premises-rust" >"$dir/premises-input"
+sed '2s/Item=U64/Item=Bool/' "$dir/premises-rust" >"$dir/premises-value"
+sed '2s/Read<U64>.Item=U64//' "$dir/premises-rust" >"$dir/premises-drop"
+sed '1s/Item=open/Item=U64/' "$dir/premises-rust" >"$dir/premises-open"
+sed '/ conflict$/s/conflict$/accept/' "$dir/premises-rust" >"$dir/premises-conflict"
+sed '/ ambiguous$/s/ambiguous$/conflict/' "$dir/premises-rust" >"$dir/premises-ambiguous"
+sed '1d' "$dir/premises-rust" >"$dir/premises-missing"
+sed '1p' "$dir/premises-rust" >"$dir/premises-duplicate"
+for mutation in owner input value drop open conflict ambiguous missing duplicate; do
+    if cmp -s "$dir/premises-rust" "$dir/premises-$mutation" ||
+        LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/PremisesGrid.lean "$dir/premises-$mutation" >"$dir/premises-refusal" 2>&1; then
+        echo "supertrait $mutation mutation missing or accepted" >&2
+        exit 1
+    fi
+    grep -q 'invalid supertrait transcript' "$dir/premises-refusal"
+done
+
+t/test rust --incremental --lib compiler::input_tests::input_grid -- --ignored --exact --nocapture >"$dir/inputs-test" || { tail -24 "$dir/inputs-test"; exit 1; }
+grep '^inputs-v1 ' "$dir/inputs-test" >"$dir/inputs-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Inputs.olean" witchyc/type-model/Inputs.lean
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/InputsGrid.lean "$dir/inputs-rust"
+sed '1s/p0/p1/' "$dir/inputs-rust" >"$dir/inputs-receiver"
+sed '1s/Key/Alt/' "$dir/inputs-rust" >"$dir/inputs-key"
+sed '1s/U64/Bool/' "$dir/inputs-rust" >"$dir/inputs-result"
+sed '5s/Key$/Alt/' "$dir/inputs-rust" >"$dir/inputs-projection"
+sed '2s/refuse$/accept p0 Key U64 U64/' "$dir/inputs-rust" >"$dir/inputs-guess"
+sed '3s/accept.*/refuse/' "$dir/inputs-rust" >"$dir/inputs-order"
+sed '1d' "$dir/inputs-rust" >"$dir/inputs-missing"
+sed '1p' "$dir/inputs-rust" >"$dir/inputs-duplicate"
+for mutation in receiver key result projection guess order missing duplicate; do
+    if cmp -s "$dir/inputs-rust" "$dir/inputs-$mutation" ||
+        LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/InputsGrid.lean "$dir/inputs-$mutation" >"$dir/inputs-refusal" 2>&1; then
+        echo "call inputs $mutation mutation missing or accepted" >&2
+        exit 1
+    fi
+    grep -q 'invalid call inputs transcript' "$dir/inputs-refusal"
+done
+
+t/test rust --incremental --lib compiler::carry_tests::carry_grid -- --ignored --exact --nocapture >"$dir/carry-test" || { tail -24 "$dir/carry-test"; exit 1; }
+grep '^carry-v1 ' "$dir/carry-test" >"$dir/carry-rust"
+test "$(wc -l <"$dir/carry-rust")" -eq 312
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Carry.olean" witchyc/type-model/Carry.lean
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/CarryGrid.lean "$dir/carry-rust"
+sed '1s/D.Database/T.Database/' "$dir/carry-rust" >"$dir/carry-receiver"
+sed '1s/Row<U64>/Other<U64>/' "$dir/carry-rust" >"$dir/carry-owner"
+sed '1s/Table<U64>/Table<Bool>/' "$dir/carry-rust" >"$dir/carry-input"
+sed '1s/p2:U64/p2:Bool/' "$dir/carry-rust" >"$dir/carry-substitution"
+sed '1s/accept U64/accept Bool/' "$dir/carry-rust" >"$dir/carry-result"
+sed '1s/Store<Sheet<Entry<U64>>>/Store<Entry<U64>>/' "$dir/carry-rust" >"$dir/carry-call"
+# Replace refusals with complete evidence for a related, accepted call.
+implicit=$(sed -n '1s/^.* false accept /accept /p' "$dir/carry-rust")
+explicit=$(sed -n '3s/^.* false accept /accept /p' "$dir/carry-rust")
+test -n "$implicit" && test -n "$explicit" || exit 1
+sed "/^carry-v1 0 0 5 0 false /s/refuse/$implicit/" "$dir/carry-rust" >"$dir/carry-alias"
+sed "/^carry-v1 0 0 2 0 false /s/refuse/$implicit/" "$dir/carry-rust" >"$dir/carry-argument"
+sed "/^carry-v1 0 0 0 2 true /s/refuse/$explicit/" "$dir/carry-rust" >"$dir/carry-conflict"
+sed '1d' "$dir/carry-rust" >"$dir/carry-missing"
+sed '1p' "$dir/carry-rust" >"$dir/carry-duplicate"
+for mutation in receiver owner input substitution result call alias argument conflict missing duplicate; do
+    if cmp -s "$dir/carry-rust" "$dir/carry-$mutation" ||
+        LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/CarryGrid.lean "$dir/carry-$mutation" >"$dir/carry-refusal" 2>&1; then
+        echo "projection path $mutation mutation missing or accepted" >&2
+        exit 1
+    fi
+    grep -q 'invalid projection path transcript' "$dir/carry-refusal"
+done
+
 t/test rust --incremental --lib compiler::traits_tests::capture_evidence::environments -- --ignored --exact --nocapture >"$dir/capture-test" || { tail -12 "$dir/capture-test"; exit 1; }
 grep '^capture-v1 ' "$dir/capture-test" >"$dir/capture-rows"
 LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Capture.lean "$dir/capture-rows"

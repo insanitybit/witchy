@@ -1,0 +1,12 @@
+import console
+import "parts/ignored.wy"
+
+trait Same<X> = Source<Item = X>
+
+fn read<T: Same<X>, X>(t: &T) -> U64:
+    let y = t.item()
+    return y.mark()
+
+fn main(c: Console<Write>):
+    let x = Flag(42)
+    c.print_int(read(&x))

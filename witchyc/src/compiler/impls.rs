@@ -128,7 +128,7 @@ pub(super) struct Associated { pub receiver: Ty, pub trait_name: String, pub arg
 impl Associated {
     pub fn read(types: &mut Types, p: &crate::ast::Projection, owner: FunctionId, names: &[String]) -> Result<Self> {
         let receiver = match &p.receiver {
-            crate::ast::ProjectionRoot::Slot(index) => Ty::Param { owner, index: *index },
+            crate::ast::ProjectionRoot::Slot(index) => types.parameter_type(owner, *index as usize, names),
             crate::ast::ProjectionRoot::Applied(ty) => types.ty_in(ty, owner, names)?,
         };
         Ok(Self {

@@ -689,3 +689,114 @@ checker elaborates every applied projection and every captured reference
 into those inputs remains a source translation obligation. The model
 checks origin selection. It does not prove loan propagation through calls
 or machine code.
+
+## Equations inherited through supertraits
+
+`Premises.lean` models a single receiver under scoped declarations.
+Slot zero in a parent template is the receiver. Later slots are the
+trait inputs. The model substitutes them before following an edge.
+It treats a binding on a declaring trait as qualified. Otherwise it
+requires a unique declaring ancestor with the full substituted inputs.
+
+`checkParents_iff` checks each declaration's parent templates in
+the declaration's own scope. `instantiate_parent` preserves formation
+through simultaneous substitution for the receiver and inputs.
+`required_formed` lifts that result to all reachable parents of
+well-formed roots under a checked declaration environment.
+Two controls reject an out-of-scope slot and an undeclared output type.
+
+`saturated` proves that every enumerated bound and only those bounds
+can be derived from the roots. Insufficient fuel refuses to return a
+partial result. `selected` proves the owner judgment. `solve_sound`
+checks the kinds of actual applications, the origin of each result,
+coverage of every requested binding and agreement on the value of each
+qualified item. `solution_independent` gives equality of the sets of
+answers when two successful runs have the same roots as sets.
+`reorder` and `refusal_independent` establish that at fixed fuel neither
+the order nor multiplicity of the roots changes admission. `ambiguous`
+and `conflict` exclude two classes of invalid solutions.
+
+`PremisesGrid.lean` reconstructs the parent templates independently.
+The ordered `premises-v1` transcript includes the two input choices,
+root order, two inherited bindings, one explicit binding and one on
+the child. Accepted rows list the resolved heads and equations on
+slot zero. The caller uses the output of each distinct application.
+An output with no equation must keep a separate rigid parameter. The
+Rust observation checks the parameter at each qualified use as well.
+Each scalar binding has three settings, absent, U64 or Bool.
+The 324 rows also distinguish an ambiguous owner from conflicting
+values. Negative controls change an owner, an input, a value, equation
+presence, an open slot, both refusal categories, row count and duplication.
+
+These judgments use normalized terms and already completed inputs.
+They assume the parent templates. They establish no claim about
+faithful extraction from source, nominal type privacy, the Rust
+implementation, lifetime propagation or an actual method body.
+
+## Inputs of a generic call
+
+`Inputs.lean` uses a table of scoped facts for unary trait inputs
+and individual projected outputs. Its slots belong to the callee.
+The terms in those slots belong to the caller. A rule can use a known
+receiver and one distinct value for the requested head to force the
+corresponding slot. An explicit input selects one of several values
+only if that exact entry exists. On completion the validator checks
+all the requests, the known facts, the type and range of each slot,
+agreement and full coverage. A partial result cannot pass.
+
+`solve_sound` proves that each accepted answer is admissible and that
+its entries follow from the initial facts. `necessary` proves that
+every derived entry belongs to *every* admissible substitution.
+`determined` gives equality as sets, even with an explicitly supplied
+solution. `needs_input` rules out solving a cycle or isolated slot
+without a source. `admission_order` and `collect_order` give refusal
+and result invariance under reordering or repetition at fixed fuel.
+
+The `inputs-v1` comparison uses 288 generic calls. The model builds
+its own receiver facts, trait entries and output equations. The Rust
+side reads the checked call's definition, the caller's parameter owner
+and index, and the inferred types in declaration order. It also prepares
+the reachable instances for accepted programs. Eight altered transcripts
+test the receiver, input, output, projection, invented spare argument,
+order, omission and duplication.
+
+The proof assumes a supplied relation. It does not establish truth
+of the implementation bodies, completeness of premise collection,
+general structural unification, lifetime erasure or equivalence to the
+Rust scheduler. This comparison runs only as part of the offline suite.
+
+## Qualified paths and carried bounds
+
+[Carry.lean](Carry.lean) checks a path of demands against scoped facts.
+A step gives the receiver, trait and ordered inputs, item and result. A
+use of an alias also supplies its declaration identity and arguments.
+The checker requires formation evidence even if the alias discards
+its argument. A matching equation must come from the receiver's own
+premises or their instantiated ancestors. An output bound is written in
+the scope of the output, the original receiver and the trait inputs.
+Substitute all of them together. Check for incompatible equations on the
+new receiver even at the end of the path.
+
+`verified` recovers a declarative solution for a step. `carried` shows
+that the resulting facts have the right receiver and are well formed.
+`sound` gives a derivation for every successful path, and `no_escape`
+rules out free slots absent from the caller. `path_unique` determines
+the result and introduced facts for equal selectors. `path_replay` and
+`refusal_independent` account for reordering and repeating premises at
+fixed fuel. `path_transfer` is conditional on true initial premises and
+an interpretation respecting parent and output contracts. Proving
+those obligations for implementations is separate.
+
+[CarryGrid.lean](CarryGrid.lean) reconstructs the three steps from a
+database to its key and checks that all three declared bounds arrive.
+The `carry-v1` comparison reads the generic function's equations and
+result and the concrete caller's substitutions, including a hidden
+key slot when the last equality was omitted. There are 32 acceptances
+and 280 refusals over both orders, two trait inputs, two keys, erased
+aliases and conflicting equations. Eleven altered transcripts check
+individual fields, forged acceptances, omission and duplication.
+
+The grid supplies normalized input equations and the concrete row
+implementation's output. It leaves source elaboration, validation of
+the implementation bodies and completeness of general normalization
+open. The ordinary compiler never runs this model.

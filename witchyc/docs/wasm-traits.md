@@ -264,6 +264,30 @@ left results. Each impl must still supply a valid right result.
 [This impl](../tests/fixtures/traits/paths-runtime.refused.wy)
 violates that bound and is rejected.
 
+Equating an output to another type carries its guarantees with it.
+Suppose `Database.Table: Table`, `Table.Row: Row` and
+`Row.Key: Eq + Hash`. In a function with
+`D: Database<Table = T>`, the result of `d.table()` has type `T`.
+The function can call `row` on that result and name `T.Row.Key`.
+It does not have to repeat `T: Table`. See the
+[inferred table](../tests/fixtures/traits/database-equality-implication.wy)
+and the [explicit version](../tests/fixtures/traits/database-equality-explicit.wy).
+
+A result can also be a constructed type. If `T.Row = Entry<K>`,
+the path `T.Row.Key` continues on `Entry<K>`. Its `Row` implementation
+can determine the result as `K`. A qualified use such as
+`(T.Row as Row).Key` selects the same output. The equations can be
+written [from the root](../tests/fixtures/traits/database-equation-forward.wy)
+or [from the key](../tests/fixtures/traits/database-equation-reverse.wy).
+An [impossible equation](../tests/fixtures/traits/database-equation-unreachable.refused.wy)
+fails even if nobody calls that function.
+
+Every argument to a trait alias must itself be a valid type. For
+example, `trait Ignore<V> = Core` makes no use of `V`, but
+`Ignore<Bounded<U64>>` still requires the bound of `Bounded`.
+An additional layer of aliases
+[preserves the same check](../tests/fixtures/where/ignored-alias-nested.refused.wy).
+
 A generic method can use more output types than it names in its
 signature. In [this example](../tests/fixtures/provided/outputs-extra.wy)
 the caller asks for `D.Key` and the method calls `key` on `D`. Its
@@ -588,12 +612,32 @@ at the end of the line for a trait with no methods of its own (`trait Both: Eq +
 - A bound for the supertrait does not give the trait below it (`S: Scored` has no `rank`),
   and no trait is above itself ("`First` is its own supertrait").
 
-How: a supertrait is a bound written out. Each list of bounds that names `Ranked` is read
-as `Ranked + Scored + Named` before anything reads it (`src/compiler/methods.rs`, `widen`),
-so methods, bounds and associated types follow from the rules above with nothing new. For
-each impl the compiler writes one call, of a function whose `Self` is bound by the
-supertraits, with the impl's type given: the ordinary check of a type against a bound is
-what refuses the impl.
+Every path to the same trait with the same inputs contributes its equations.
+For example, under `trait Numbers: Seq<Item = U64>`, both
+`T: Numbers + Seq` and `T: Seq + Numbers` give `T.Item = U64`.
+Repeating that equation in a separate bound is fine. A conflicting equation
+such as `T: Numbers + Seq<Item = Bool>` fails at the declaration, even if
+nobody calls the function. Within a single bound each item is written once.
+
+When `Both` implies `Read<U64>` and `Read<Bool>`, a binding on
+`Both<Item = U64>` is ambiguous. Write `Both + Read<U64, Item = U64>`
+to bind the first application. Read the separate outputs as
+`(T as Read<U64>).Item` and `(T as Read<Bool>).Item`. Two different
+routes to the same `Read<U64>` count once. An alias in the input or
+output must meet its own bounds even when both routes name the same
+underlying type.
+
+These same premises apply to generic method contracts. The implementation
+can rename a method lifetime in all its uses, including in a `where`
+clause. A transparent alias can spell an input or the receiver of a
+clause when the contract already supplies its formation requirements.
+Changing a lifetime to `'static` or adding a bound on an alias is a
+different requirement.
+
+The compiler expands `Ranked` to `Ranked + Scored + Named` before
+checking the generic body. For each impl it checks a generated call
+whose `Self` has the required supertraits. This checks the implementing
+type against each inherited requirement.
 
 Fixtures: `tests/fixtures/supertraits/`.
 

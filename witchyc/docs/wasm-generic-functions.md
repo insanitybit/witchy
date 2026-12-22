@@ -139,6 +139,17 @@ fails in [either](../tests/fixtures/inference/uses-branch.refused.wy)
 [order](../tests/fixtures/inference/uses-swapped.refused.wy). With no
 use that determines `T`, annotate the record binding.
 
+The type arguments of a bound count as evidence for inference. Under
+`where Event<T>: Encode<U64>` a call that needs `Event<T>: Encode<K>`
+can infer `K` as `U64`. Repeating the same bound leaves this answer
+unchanged. Two different applications require something else to select
+one. The [forwarding example](../tests/fixtures/inference/scoped-inputs.wy)
+and its [ambiguous case](../tests/fixtures/inference/scoped-inputs-ambiguous.refused.wy)
+show how the receiver and the arguments travel together. A bound that
+does not mention a parameter cannot determine that parameter by its
+position. Write the [missing argument](../tests/fixtures/inference/scoped-written.wy)
+or use the parameter in the bound.
+
 With `let made = memory.try_box(&allocator, value)`, the input and
 the failure arm have the same type `T`. The success arm holds
 `Box<T>`. Either a [use after unboxing](../tests/fixtures/inference/box-direct-match.wy)

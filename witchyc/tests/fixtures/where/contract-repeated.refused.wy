@@ -1,0 +1,21 @@
+import console
+trait Need:
+    fn value(self: &Self) -> U64
+trait Extra:
+    fn extra(self: &Self) -> Bool
+type One:
+    n: U64
+impl Need for One:
+    fn value(self: &One) -> U64:
+        return self.n
+trait Caller:
+    fn call<T: Need + Need>(self: &Self, x: &T) -> U64
+type Log:
+    n: Bool
+impl Caller for Log:
+    fn call<U: Need + Extra>(self: &Log, x: &U) -> U64:
+        return x.value()
+fn main(c: Console<Write>):
+    let x = One(42)
+    let y = Log(false)
+    c.print_int(y.call(&x))

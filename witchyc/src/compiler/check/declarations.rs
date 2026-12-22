@@ -20,7 +20,8 @@ pub(in crate::compiler) fn requirements(
         Ok(())
     };
     for (index, bounds) in bounds.iter().enumerate() {
-        require(&mut predicates, layouts, Ty::Param { owner: definition, index: index as u32 }, bounds, bounds.iter().any(|b| b == super::LENT))?;
+        let receiver = layouts.parameter_type(definition, index, names);
+        require(&mut predicates, layouts, receiver, bounds, bounds.iter().any(|b| b == super::LENT))?;
     }
     let direct = predicates.len();
     // Intervals are combined on their selected heads before this

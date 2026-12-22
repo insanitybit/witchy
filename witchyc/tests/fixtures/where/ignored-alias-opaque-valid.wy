@@ -1,0 +1,8 @@
+import console
+import "parts/ignored.wy"
+
+fn make() -> impl Ignore<Bounded<Flag>>:
+    return Flag(42)
+fn main(c: Console<Write>):
+    let x = make()
+    c.print_int(x.value())

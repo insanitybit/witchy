@@ -1,0 +1,9 @@
+import console
+trait Read<K = U64>:
+    type Item
+trait Both: Read + Read<Bool>:
+    fn both(self: &Self) -> U64
+fn probe<T: Both<Item = U64>>(x: &T):
+    return
+fn main(c: Console<Write>):
+    c.print_int(42)

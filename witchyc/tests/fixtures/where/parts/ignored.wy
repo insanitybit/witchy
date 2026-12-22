@@ -1,0 +1,23 @@
+pub trait Marker:
+    fn mark(self: &Self) -> U64
+pub type Bounded<T: Marker> = T
+pub trait Core:
+    fn value(self: &Self) -> U64
+pub trait Ignore<V> = Core
+pub type Flag:
+    n: U64
+impl Core for Flag:
+    fn value(self: &Flag) -> U64:
+        return self.n
+impl Marker for Flag:
+    fn mark(self: &Flag) -> U64:
+        return self.n
+
+pub trait Source:
+    type Item: Marker
+    fn item(self: &Self) -> Self.Item
+
+impl Source for Flag:
+    type Item = Flag
+    fn item(self: &Flag) -> Flag:
+        return Flag(self.n)

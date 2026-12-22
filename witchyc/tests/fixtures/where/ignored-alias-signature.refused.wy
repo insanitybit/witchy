@@ -1,0 +1,14 @@
+import console
+import "parts/ignored.wy"
+
+trait Caller:
+    fn get<T: Ignore<Missing>>(self: &Self, u: &T) -> U64
+type Log:
+    active: Bool
+impl Caller for Log:
+    fn get<V: Core>(self: &Log, u: &V) -> U64:
+        return u.value()
+fn main(c: Console<Write>):
+    let x = Flag(21)
+    let y = Log(true)
+    c.print_int(2 * y.get(&x))

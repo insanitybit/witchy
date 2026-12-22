@@ -1,0 +1,16 @@
+import console
+import "parts/ignored.wy"
+
+trait Carrier:
+    type Out: Ignore<Flag>
+    fn get(self: &Self) -> Self.Out
+impl Carrier for Flag:
+    type Out = Flag
+    fn get(self: &Flag) -> Flag:
+        return Flag(self.n)
+fn read<T: Carrier>(t: &T) -> U64:
+    let x = t.get()
+    return x.value()
+fn main(c: Console<Write>):
+    let x = Flag(42)
+    c.print_int(read(&x))
