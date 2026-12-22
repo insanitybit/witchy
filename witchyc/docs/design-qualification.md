@@ -155,6 +155,11 @@ compiling SQLite once for each program. In the same container Coven then took 36
 proofs, about 4 minutes, and one of the checker, about 2. All 138 tests of the regex package and
 the 10 `static-eval` fixtures pass there.
 
+All 4,482 fixtures were then run in that container, at `57ed806b`, with three jobs: 26 minutes,
+no failure, and the same outcomes as on the Mac. After a small edit of the compiler,
+packaging it again there takes 4 to 5 minutes, nearly all of it rustc on the compiler's own
+crate. `t/build --incremental` takes about one.
+
 ### After the supervisor was removed
 
 The supervisor of connection workers is gone (`docs/decisions.md`, "No supervisor"). On the
