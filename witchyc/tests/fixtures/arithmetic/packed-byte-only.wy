@@ -1,0 +1,3 @@
+// The word carrier of the byte array has no other use in this program.
+fn main():
+    let data: [U8; 1024] = [171; 1024]

@@ -60,8 +60,11 @@ impl Lower<'_> {
             s::Ty::Aggregate(_)=>{ let a=self.types.get(ty).expect("semantic aggregate");
                 if let SemanticKind::Array(element, n) = a.kind
                     && let Some(words) = byte_words(element, n.fixed().into()) {
-                    let fields = (0..words).map(|i| (i.to_string(), c::Ty::U64)).collect();
-                    self.layouts.aggregate_into(Kind::Array(c::Ty::U64, words), fields, None)?
+                    // The program may never name the word type. Register its
+                    // properties before checking the physical array fields.
+                    let word = self.ty(s::Ty::U64)?;
+                    let fields = (0..words).map(|i| (i.to_string(), word)).collect();
+                    self.layouts.aggregate_into(Kind::Array(word, words), fields, None)?
                 } else {
                     let kind=a.kind.clone(); let fields=a.fields.clone();
                     let kind=match kind { SemanticKind::Record(_)=>Kind::Record(self.types.type_name(ty)?),SemanticKind::Array(t,n)=>Kind::Array(self.ty(t)?,n.fixed()) };

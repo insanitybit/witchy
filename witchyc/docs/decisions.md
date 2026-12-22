@@ -9495,6 +9495,11 @@ repeat operand once. Pack a static initializer from its evaluated
 byte list, preserving byte order. This enables the 16 and 1024 byte
 storage family with an inline or boxed implementation.
 
+Wasm lays out the word carrier before checking its array fields,
+even in a program that only mentions bytes. The fixture
+`arithmetic/packed-byte-only.wy` used to reach a missing property
+entry when no earlier expression had required a U64 layout.
+
 ### Paths required by a bounded representation
 
 For plain bounded records, sums and aliases, collect prefixes of
