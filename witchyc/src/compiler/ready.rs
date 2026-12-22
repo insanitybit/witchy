@@ -59,6 +59,8 @@ fn parse(text: &str) -> Result<([&str; 7], Option<&str>)> {
 fn lower_hex(b: u8) -> bool { b.is_ascii_digit() || (b'a'..=b'f').contains(&b) }
 
 // A serialized native closure also depends on the exact system libraries.
+// `dl_iterate_phdr` only hands our own pointer back to us.
+#[allow(improper_ctypes)]
 #[path = "../../tools/proof-session/system.rs"]
 mod system;
 /// Whether this process runs with the libraries an image was made with. The helper checks again,
