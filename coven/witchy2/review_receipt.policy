@@ -32,9 +32,9 @@ tuf/webauthn.wy: nothing ; no unchecked ; digest sha384:ddc36d3d63b0a46678b74391
 review/challenge_bindings.wy: Allocator ; no unchecked ; digest sha384:e298f0d718b3f9e9d5f7055313dfc552be74cda091feab1e25f5db56f66afdbcfc6fadb4aa85680956f3910546d2a757
 review/approval_bindings.wy: nothing ; no unchecked ; digest sha384:2876eb4cfa7b84454a1c64c7a229368b415e44743b97d5fbf920839ac1db11d5a8a7f91ebd34ba2b09d0e8a659003c59
 review/commit_request.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:ba895a47dc65aeed05c97e9fd1c8f338dc0c7a5689c6a19b2799da6f075072709c22874b10a8d752e7fc2fa63f6da78e
-tuf/package_paths.wy: nothing ; no unchecked ; digest sha384:b93945cec3fc7ffedb939076fa72459bc448d0998ad02d4ff025a6fc58085202262269f8c3d14825b48ecdc5f481284a
+tuf/package_paths.wy: nothing ; no unchecked ; digest sha384:d80a703cb405541d7968182b1f80abad0a455d835209120fdfd308e526d81032473264e8f41711f107af542287e91c86
 tuf/package_record.wy: Allocator ; no unchecked ; digest sha384:976fd989471214ba826e13101930689802324defe5544a3550021d4b32c83a9ac8941c2d85287a382e227c9ef1f250d7
-tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:1b2367a7e083bc25846812a3b665ee57e0e6ce7e4757b5517d636170a9adaf5708c651e203b2076b46c68ce0d5d0f3a6
+tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:09bd3ec560f90668193b3211469fbe0add625e48a4d2b0613e3298ff88c9acec83d44ff1f3143624e8b70b21b7f235be
 tuf/package.wy: Allocator ; no unchecked ; digest sha384:1a74d6912c83952ae6bd29cc986c1a48a284358d312c9b1c93ee48fe2f4ba5aad301f21fee0752e1f8a2b87b428f6589
 review/receipt_record.wy: Allocator, Console<Write> ; no unchecked ; digest sha384:9b901de514bd54c2d648e8b6b791cc38fe23bf1c058d41228b5b6aab16645ce838d0f61780c8c66a82b56e72fbaa0f25
 @sqlite3: Dir<Write> ; c ; digest sha384:6648915aaa874c261b59c5cd68d13e31153f2d805d006deb4ff0068e73397bc24397964646c05486ba2b06fb1c68409b

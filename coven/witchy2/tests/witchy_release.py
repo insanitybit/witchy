@@ -34,7 +34,7 @@ MAX_FILES = 64
 MAX_COMPONENTS = 8
 MAX_PATH_BYTES = 255
 MAX_COMPONENT_BYTES = 64
-# A source. Any other file of a release is text that a source embeds.
+# A source. Any other file of a release is text that a source embeds, or C code in `c/`.
 SUFFIX = ".wy"
 NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
 VERSION = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
@@ -215,10 +215,16 @@ def resolved_import(importer, written, embedded=False):
     return "/".join(parts)
 
 
+def is_c(path):
+    """Whether the compiler takes this file as the package's C code, which no source names."""
+    return path.startswith("c/") and not path.endswith(SUFFIX)
+
+
 def check_closure(requires, entry, files):
-    """Every file of the release is reached from the entry by imports that stay inside it, and
-    nothing else is imported: a release is exactly the files its entry builds from."""
-    reached, queue = {entry}, [entry]
+    """Every file of the release is reached from the entry by imports that stay inside it, or is
+    the package's C code, and nothing else is imported: a release is exactly the files its entry
+    builds from."""
+    reached, queue = {entry} | {path for path in files if is_c(path)}, [entry]
     while queue:
         importer = queue.pop()
         for written, embedded in imports(files[importer]) if importer == entry or importer.endswith(SUFFIX) else []:

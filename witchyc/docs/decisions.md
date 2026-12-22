@@ -10424,6 +10424,9 @@ What a build takes in besides Witchy source. The whole design, with build script
 - **A release may hold files its sources embed.** They are `file` rows of format 2 whose names need not end in
   `.wy`. The closure check follows embeds as it does imports, so an unused file is still refused, and data names no
   other file. A release without them keeps its bytes. Tools from before this refuse one that has them.
+- **A release carries the package's C code whole.** The compiler takes everything in `c/`, so the closure check
+  counts those files as reached. Coven used to pack such a package without its C, and nobody could build the
+  result. The 1 MiB limit stays: raising it for `@sqlite3` would touch every store and frame a release passes through.
 - **A build script's `main` is fixed, and Grimoire writes its launch manifest.** Letting the project grant it more
   would make a clone's first build as risky as running the program. It reads copies of the listed inputs, so what
   it can read is what the key covers. A dependency's script never runs.

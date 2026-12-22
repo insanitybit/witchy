@@ -1,4 +1,4 @@
-"""Take a library that embeds a file from `coven pack` to a program that `grimoire build` makes."""
+"""Take a library with an embedded file and C code from `coven pack` to a program that `grimoire build` makes."""
 
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -31,8 +31,10 @@ const fn total(text: &str) -> U64:
 
 const TOTAL: U64 = total(TABLE)
 
+trusted extern fn lib_twice(value: U64) -> U64
+
 pub fn answer() -> U64:
-    return TOTAL
+    return lib_twice(TOTAL)
 '''
 
 
@@ -63,9 +65,13 @@ def exercise(coven, grimoire, extractor, crypto):
         (library / "data").mkdir(parents=True)
         (library / "witchy.toml").write_text('[package]\nname = "lib"\nversion = "1.0.0"\nsource = "lib.wy"\n')
         (library / "lib.wy").write_text(LIBRARY)
-        (library / "data/table.txt").write_text("9 9 9\n9 6\n")
+        (library / "data/table.txt").write_text("9 9\n3\n")
+        (library / "c/inner").mkdir(parents=True)
+        (library / "c/twice.c").write_text('#include "inner/twice.h"\nuint64_t lib_twice(uint64_t value) { return value * TIMES; }\n')
+        (library / "c/inner/twice.h").write_text("#include <stdint.h>\n#ifdef DOUBLE\n#define TIMES 2\n#endif\n")
+        (library / "c/flags").write_text("-DDOUBLE\n")
         packed = run(coven, "pack", library)
-        assert b"data/table.txt" in packed and b"9 9 9\n9 6\n" in packed, packed
+        assert b"data/table.txt" in packed and b"9 9\n3\n" in packed, packed
         sign_and_seal(extractor, crypto, work / "release", coven=coven, packed=packed)
 
         # The registry's roles sign the metadata, and the operator publishes it.
@@ -108,13 +114,19 @@ def exercise(coven, grimoire, extractor, crypto):
                 assert run(grimoire, "lock", cwd=project) == b"witchy.lock\n"
                 assert pin(packed) in (project / "witchy.lock").read_text()
                 run(grimoire, "review", "--write-policy", cwd=project)
-                assert "@lib: nothing" in (project / "main.policy").read_text()
+                policy = project / "main.policy"
+                reviewed = policy.read_text()
+                assert "@lib: nothing ; c ; digest sha384:" in reviewed, reviewed
                 run(grimoire, "build", cwd=project)
                 assert run(project / "target/main") == b"42\n"
+                # A dependency's C code is built only for a reader who approved it.
+                policy.write_text(reviewed.replace(" ; c ;", " ;"))
+                refused = subprocess.run([grimoire, "build"], cwd=project, env=env, capture_output=True, timeout=125)
+                assert refused.returncode and b"@lib includes C code that Witchy can't check" in refused.stderr, refused
             finally:
                 http.shutdown()
                 thread.join(5)
-    print("A library that embeds a file was packed, signed, sealed, published, fetched, locked, reviewed and built")
+    print("A library with an embedded file and C code was packed, signed, sealed, published, fetched, locked, reviewed and built")
 
 
 if __name__ == "__main__":

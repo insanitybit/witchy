@@ -66,7 +66,7 @@ Every reader applies all of these, to every path, before it opens or creates any
   files names them in lower case. Collision under case folding and NFC is also checked on its
   own, so the rule survives a later change of grammar;
 - the entry and every imported file end in `.wy`. Any other file is data that a source embeds
-  (`embed NAME = "PATH"`), and must be UTF-8;
+  (`embed NAME = "PATH"`) or C code in the top-level `c/`, and must be UTF-8;
 - no path twice, none out of order, and no file that is a directory of another (`a.wy` and
   `a.wy/b.wy`);
 - 2 to 64 files (the compiler bundles at most 64 files into a program), each at most 1 MiB,
@@ -79,14 +79,19 @@ Every reader applies all of these, to every path, before it opens or creates any
   files are those reached through `import "relative.wy"` and `embed NAME = "relative"` lines,
   read as the compiler reads a source's header, resolved by text inside the package's directory.
   Text inside embedded data names no other file.
+- **The package's C code.** Every file below `c/` beside the entry is in the release, except a
+  `.wy` file that nothing imports: the compiler takes that whole directory, so no source has to
+  name its files. They follow the path and size rules above, so a file named in upper case, a
+  link or more than 1 MiB is refused when packing. Whoever builds the release must approve its C
+  with `; c` in their policy ([C bindings](../../witchyc/docs/c-bindings.md)).
 - **Every reader checks the same closure.** An import that leaves the directory (`..` above it,
   an absolute path), an import or embed of a file the release does not list, a listed
-  file nothing imports or embeds, an import of a file that is not a source, and an `import "@other"` of a package the record does not require are each refused,
+  file nothing imports or embeds (C code apart), an import of a file that is not a source, and an `import "@other"` of a package the record does not require are each refused,
   at pack time, on upload, on fetch and before staging. A release therefore builds from its
   own files only and holds nothing that is not compiled: no file that a review of the
   program's files would not show.
-- **Tools from before embedded files refuse a release that has one**, because it lists a path that
-  is not `.wy`. A release without embedded files has the bytes it always had.
+- **Tools from before embedded files and C code refuse a release that has either**, because it
+  lists a path that is not `.wy`. A release with neither has the bytes it always had.
 - **A build script is not run.** `coven pack` takes generated files as they are. Run
   `grimoire generate --check` before it ([build scripts](build-scripts.md)).
 - **Never a test member.** `test.wy`, `tests/` and anything only they import are not in a
