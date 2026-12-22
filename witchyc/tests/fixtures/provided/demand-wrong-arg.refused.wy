@@ -1,0 +1,29 @@
+import console
+
+trait Map<A>:
+    type Unused
+    type Item
+    type Second
+    fn get(self: &Self) -> Self.Item
+    fn apply<F: fn(U64) -> U64 nosuspend>(self: &Self, f: F) -> U64
+    fn choose<B>(self: &Self, b: B) -> B:
+        return b
+    fn with_item<B>(self: &Self, i: Self.Item, b: B) -> B:
+        return b
+type Slot<T>:
+    value: T
+impl<T> Map<Bool> for Slot<T>:
+    type Unused = Bool
+    type Item = T
+    type Second = U8
+    fn get(self: &Slot<T>) -> T:
+        return self.value
+    fn apply<F: fn(U64) -> U64 nosuspend>(self: &Slot<T>, f: F) -> U64:
+        return f(21)
+fn carry<I: Map<U8>>(v: &I) -> U64:
+    let answer = v.apply(fn(n: U64) -> U64: n + 21)
+    return v.choose(answer)
+
+fn main(out: Console<Write>):
+    let x: Slot<U64> = Slot(4)
+    out.print_int(carry(&x))

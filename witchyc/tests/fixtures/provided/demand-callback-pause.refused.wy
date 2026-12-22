@@ -1,0 +1,19 @@
+import console
+import tasks
+import scheduler
+trait Scale:
+    type Extra
+    fn scaled<F: fn(U64) -> U64 nosuspend>(self: &Self, f: F) -> U64:
+        f(42)
+type Card:
+    n: U64
+impl Scale for Card:
+    type Extra = U64
+fn slow(n: U64) -> U64 suspends:
+    pass()
+    n
+fn run<I: Scale>(i: &I) -> U64:
+    i.scaled(fn(n: U64) -> U64: slow(n))
+fn main(console: Console<Write>):
+    let i = Card(4)
+    console.print_int(run(&i))

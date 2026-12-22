@@ -9467,9 +9467,8 @@ storage family with an inline or boxed implementation.
 For plain bounded records, sums and aliases, collect prefixes of
 the written field paths. A caller that merely forwards such a type
 needs its representation paths with the caller's parameter names.
-For chains of receiver-only calls, include all immediate outputs of
-each required signature and follow the output used by the next
-receiver. Other calls and unresolved layouts retain the full
+For chains of receiver-only calls, include the outputs each
+required signature uses and follow the next receiver's path. Other calls and unresolved layouts retain the full
 expansion. The branching test counts witnesses at three depths and
 requires a sibling substitution to fail with both paths named.
 
@@ -9894,7 +9893,7 @@ Read a nested record, sum or alias in its own scope before transferring
 its field paths under the actual arguments. Collect function headers
 before visiting calls. Transfer the callee's demanded paths along the
 arguments. Include local annotations, where clauses, field receivers,
-the selected method's immediate outputs and both sides of an equation.
+the outputs of the chosen signature and both sides of an equation.
 Check every implementation's declared obligations even when the caller
 uses just one output. If an indirect call, recursive dependency or
 unresolved shape prevents determining the paths, retain the full
@@ -10151,9 +10150,10 @@ completeness of constraint collection still require justification.
 
 A generic method call supplies the method's declared inputs to its
 selected implementation. The implementation may use an additional
-projection inside its body. For example, a call of `x.key()` on
-`D: Side` can need both of Side's immediate outputs even if the
-enclosing signature returns just `D.Key`. Preserve the body's scoped
+projection inside its body. For example, `x.key(x.spare())` needs
+both outputs of `D: Side` even when the enclosing signature returns
+just `D.Key`. A reader `x.key()` with no other obligations needs
+only `D.Key`. Preserve the body's scoped
 equations and complete them after substituting the receiver, trait
 inputs and method inputs. Effect analysis uses the same substitution.
 When a caller cannot resolve an open slot it must allow everything
@@ -10294,3 +10294,23 @@ chosen impl's prerequisites. [Crossing patterns](../tests/fixtures/associated-co
 overlap even when the two independent slots take different values.
 [Two nominal receivers](../tests/fixtures/associated-constants/pointee-distinct.wy)
 can have the same layout and still be disjoint.
+
+
+### Demands of a trait method
+
+Collect a required method's associated outputs from its parameters,
+result, premises and the transitive bounds of those outputs. Its
+callers use that same summary. An associated constant's scalar
+accessor has a further dependency on the resolved value for proofs.
+Without it [the proof client](../tests/fixtures/associated-constants/proof-client.wy)
+lost the connection between each qualified read and the chosen
+projection. Where the declaration has clauses that the summary cannot
+represent, keep the full set.
+
+Declared method parameters follow the leading projections of this
+signature. They have the same meaning for effects, instance planning
+and [callback authority](../tests/fixtures/provided/demand-authority.wy).
+An implementation can declare other outputs in any order. Their total
+count cannot locate the callback. The type-level comparison in
+[Method.lean](../type-model/Method.lean) records a separate read for
+the optional operand and checks both uses against the selected pair.

@@ -1,0 +1,39 @@
+import console
+
+trait Scored:
+    type Extra
+    fn score(self: &Self) -> U64
+
+    fn beats<T: Any + Scored>(self: &Self, other: &T) -> Bool:
+        return self.score() > other.score()
+
+    fn scaled<F: fn(U64) -> U64 nosuspend>(self: &Self, f: F) -> U64:
+        return f(self.score())
+
+type Card:
+    rank: U64
+
+type Die:
+    face: U64
+
+impl Scored for Card:
+    type Extra = U64
+    fn score(self: &Card) -> U64:
+        return self.rank
+
+impl Scored for Die:
+    type Extra = Bool
+    fn score(self: &Die) -> U64:
+        return self.face * 2
+
+fn better<A: Any + Scored, B: Any + Scored>(a: &A, b: &B) -> Bool:
+    return a.beats(b)
+
+fn main(console: Console<Write>):
+    let card = Card(rank: 9)
+    let die = Die(face: 5)
+    console.print(if card.beats(&die): "card" else: "die")
+    console.print(if better(&die, &card): "die" else: "card")
+    let by: U64 = 3
+    console.print_int(card.scaled(fn(n: U64) -> U64: n * by))
+    console.print_int(Scored.scaled(&die, fn(n: U64) -> U64: n + by))

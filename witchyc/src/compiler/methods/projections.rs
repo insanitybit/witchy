@@ -348,6 +348,53 @@ fn demand(paths: &mut BTreeSet<String>, t: &a::Type, data: &[a::DataBounds]) -> 
     })
 }
 
+// A required method exposes only the outputs used by its own interface.
+// A provided body is a separately checked function with its own demands.
+// Keep all outputs when the signature has expressions we cannot summarize.
+pub(super) fn interface(f: &a::Function, owner: &super::Trait, data: &[a::DataBounds]) -> Option<Paths> {
+    if !f.requires.is_empty() || !f.ensures.is_empty() { return None; }
+    let mut paths = Paths::new();
+    // The accessor's result is an ordinary scalar, but the value used
+    // by the proof language is exactly this associated output.
+    if let Some(key) = f.name.strip_prefix("#const#") {
+        paths.insert(format!("Self.#extent#{key}"));
+        paths.insert(format!("Self.#flag#{key}"));
+    }
+    for ty in f.parameters.iter().map(|(_, t)| t).chain([&f.result]) {
+        demand(&mut paths, ty, data)?;
+    }
+    predicates(&f.predicates, &mut |ty| demand(&mut paths, ty, data))?;
+    header(&mut paths, &f.generics, &f.bounds, data)?;
+    header(&mut paths, &owner.generics, &owner.input_bounds, data)?;
+    // Trait input and supertrait bounds can mention an output independently
+    // of the method parameters. Close over the selected output bounds too.
+    for bound in &owner.supers {
+        bound_terms(bound, &mut |ty| demand(&mut paths, ty, data))?;
+    }
+    let mut pending: Vec<_> = paths.iter().cloned().collect();
+    let mut items = Paths::new();
+    while let Some(path) = pending.pop() {
+        let Some(key) = path.strip_prefix("Self.") else { continue };
+        let Some(item) = owner.outputs.iter().find(|o| o.name == key) else { continue };
+        if !items.insert(key.to_string()) { continue; }
+        for bound in &item.bounds {
+            let mut needed = Paths::new();
+            bound_terms(bound, &mut |ty| demand(&mut needed, ty, data))?;
+            pending.extend(needed);
+        }
+    }
+    Some(items)
+}
+
+fn bound_terms(b: &str, read: &mut dyn FnMut(&a::Type) -> Option<()>) -> Option<()> {
+    if b.contains('<') {
+        let (_, args, bindings) = crate::parser::parse_bound(b).ok()?;
+        for t in &args { read(t)?; }
+        for (_, t) in &bindings { read(t)?; }
+    }
+    Some(())
+}
+
 // An obligation on a constructed type uses its receiver and all
 // supplied inputs. Scalar clauses have their own encoded references.
 fn predicates(list: &[(a::Type, Vec<String>)], read: &mut dyn FnMut(&a::Type) -> Option<()>) -> Option<()> {
@@ -355,10 +402,7 @@ fn predicates(list: &[(a::Type, Vec<String>)], read: &mut dyn FnMut(&a::Type) ->
         read(receiver)?;
         for b in bounds {
             if b.starts_with("#range:") || b.starts_with("Witchy#Compare#") { return None; }
-            if !b.contains('<') { continue; }
-            let (_, args, bindings) = crate::parser::parse_bound(b).ok()?;
-            for t in &args { read(t)?; }
-            for (_, t) in &bindings { read(t)?; }
+            bound_terms(b, read)?;
         }
     }
     Some(())
@@ -747,6 +791,21 @@ impl<'a> Uses<'a, '_> {
             }
             E::Call(callee, args) => match &callee.kind {
                 E::Field(x, method) => {
+                    // Constant preparation turns T.WIDTH into a static
+                    // accessor. It has no value receiver to infer. A
+                    // comparison can still depend on its size witness.
+                    if args.is_empty() && let Some((head, key)) = method.rsplit_once("#const#")
+                        && let E::Name(root) = &x.kind {
+                        if let Some(bound) = head.strip_prefix("#from#") {
+                            bound_terms(bound, &mut |ty| self.annotation(ty))?;
+                        }
+                        if let Some(bounds) = self.bounds(root)
+                            && crate::parser::const_generics::scalar_bound(bounds).is_none() {
+                            self.paths.insert(format!("{root}.#extent#{key}"));
+                            self.paths.insert(format!("{root}.#flag#{key}"));
+                        }
+                        return Some(None);
+                    }
                     let path = self.value(x)?;
                     let mut given = Vec::new();
                     for arg in args {
@@ -909,9 +968,11 @@ impl<'a> Uses<'a, '_> {
             }
             mapped = Some(super::for_type(&sig.result, &map));
         }
-        // The lifted method takes its trait's immediate output slots.
-        // Only an actual use of an output demands the next level.
+        // Use the same summary as the lifted signature, including
+        // any outputs reached through the bounds of other outputs.
+        let needed = decl.interfaces.get(method);
         for item in &decl.outputs {
+            if needed.is_some_and(|set| !set.contains(&item.name)) { continue; }
             if !item.parameters.is_empty() || !item.lifetimes.is_empty() { return None; }
             self.paths.insert(format!("{path}.{}", item.name));
         }

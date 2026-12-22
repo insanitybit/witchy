@@ -1041,3 +1041,19 @@ that the item accepts the same key as the source. A function bounded by
 implementation of `Source<U64>` must supply an item implementing
 `Convert<U64>`. An output bound may refer to the implementing type as
 `Self`. See `traits/head-bound.wy` and `traits/head-self.wy`.
+
+
+## Outputs used by a method
+
+A method can use just one of a trait's associated types. In the
+[generic callback example](../tests/fixtures/provided/demand-authority.wy),
+`Execute` declares `Item` and `Extra`. The method `run` takes
+`Self.Item` and a callback. The caller only needs an `Execute`
+bound. It can pass `v.get()` directly to `v.run`. The callback
+retains its own effect restriction and its captured console authority.
+
+The [higher-ranked example](../tests/fixtures/where/witness-upper-unused.wy)
+uses a trait on a borrowed value for every lifetime. The generic
+helper can use the trait's number and constant without choosing a
+concrete type for an unrelated output. The bound is still required
+at the call.

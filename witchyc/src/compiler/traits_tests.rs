@@ -803,14 +803,19 @@ fn main():
         let signature = &declarations.signatures["leaf"];
         assert_eq!(signature.params[1],signature.result);
         assert!(declarations.signatures["unused"].projections.is_empty());
-        assert_eq!(declarations.signatures["again"].projections.len(), 2);
-        for name in ["leaf", "read", "carry", "forward", "pass", "via_folder"] {
-            assert_eq!(declarations.signatures[name].projections.len(), depth + 1);
-        }
-        // Each trait method has two immediate output slots. The
-        // unselected sibling's descendants should never be needed.
-        for name in ["deep", "through"] {
-            assert_eq!(declarations.signatures[name].projections.len(), depth * 2 + 1, "{name}");
+        let again = &declarations.signatures["again"].projections;
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].name, "Left");
+        // Each step uses just the projection its signature names.
+        // Check the whole chain, including the parent slot and head.
+        for name in ["leaf", "read", "carry", "forward", "pass", "via_folder", "deep", "through"] {
+            let projections = &declarations.signatures[name].projections;
+            assert_eq!(projections.len(), depth + 1, "{name}");
+            for (i, p) in projections.iter().enumerate() {
+                assert_eq!(p.trait_name, format!("T{i}"), "{name}");
+                assert_eq!(p.name, if i == depth { "Value" } else { "Left" }, "{name}");
+                if i != 0 { assert_eq!(p.receiver, projections[i - 1].ty, "{name}"); }
+            }
         }
         super::check::program(&program).unwrap();
         let other = source.replacen("d.left()", "d.right()", 1);

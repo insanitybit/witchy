@@ -92,7 +92,9 @@ fn for_type(ty: &a::Type, names: &BTreeMap<String, a::Type>) -> a::Type {
     }
 }
 
-struct Trait { input_bounds: Vec<Vec<String>>, constraints: Vec<(a::Type, Vec<String>)>, alias: bool, type_defaults: Vec<a::Type>, generics: Vec<String>, supers: Vec<String>, outputs: Vec<a::AssociatedType>, methods: Vec<a::Function>, defaults: Vec<String> }
+struct Trait {
+    interfaces: BTreeMap<String, BTreeSet<String>>,
+    input_bounds: Vec<Vec<String>>, constraints: Vec<(a::Type, Vec<String>)>, alias: bool, type_defaults: Vec<a::Type>, generics: Vec<String>, supers: Vec<String>, outputs: Vec<a::AssociatedType>, methods: Vec<a::Function>, defaults: Vec<String> }
 
 /// The supertraits of each trait among one type parameter's bounds, added to them, and theirs
 /// in turn: `T: Ordered` with `trait Ordered: Eq + Before` is `T: Ordered + Eq + Before`. A
@@ -892,7 +894,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
             }
             if outputs[..index].iter().any(|other| other.name == output.name) || generics.contains(&output.name) { return Err(refuse(&output.span, "a trait declares each associated type once, under a name none of its type parameters has")); }
         }
-        if traits.insert(name.clone(), Trait { input_bounds: input_bounds.clone(), constraints: constraints.clone(), alias: *alias, type_defaults: type_defaults.clone(), generics: generics.clone(), supers: supers.clone(), outputs: outputs.clone(), methods: listed, defaults: defaults.clone() }).is_some() { return Err(refuse(span, "a trait is declared once")); }
+        if traits.insert(name.clone(), Trait { interfaces: BTreeMap::new(), input_bounds: input_bounds.clone(), constraints: constraints.clone(), alias: *alias, type_defaults: type_defaults.clone(), generics: generics.clone(), supers: supers.clone(), outputs: outputs.clone(), methods: listed, defaults: defaults.clone() }).is_some() { return Err(refuse(span, "a trait is declared once")); }
     }
     // A supertrait is a declared trait, and no trait is its own, however far up.
     for declaration in &program.declarations {
@@ -983,6 +985,13 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
             if let a::Declaration::Record { name, generics, fields, invariants, conditions, .. } = d
                 && views.contains(name.as_str()) {
                 records.insert(name.clone(), (generics.clone(), fields.clone(), !invariants.is_empty() || !conditions.is_empty()));
+            }
+        }
+    }
+    for owner in traits.values_mut().filter(|t| !t.outputs.is_empty()) {
+        for method in &owner.methods {
+            if let Some(items) = projections::interface(method, owner, &program.data_bounds) {
+                owner.interfaces.insert(method.name.clone(), items);
             }
         }
     }
@@ -1168,6 +1177,8 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 // After `Self` and the trait's parameters, its associated types: `Self.Item`.
                 let associated = |output: &a::AssociatedType| format!("Self.{}", output.name);
                 for (mut method, _) in methods {
+                    let needed = traits[&trait_name].interfaces.get(&method.name);
+                    let outputs = outputs.iter().filter(|item| needed.is_none_or(|set| set.contains(&item.name))).collect::<Vec<_>>();
                     method.name = name(&trait_name, &method.name);
                     let prefix = 1 + generics.len() + outputs.len();
                     if !method.generics.is_empty() || !method.predicates.is_empty() {
@@ -1177,9 +1188,9 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         method.inherited = prefix;
                         method.nosuspend.splice(..0, std::iter::repeat_n(false, prefix));
                     }
-                    method.generics.splice(..0, std::iter::once("Self".to_string()).chain(generics.iter().cloned()).chain(outputs.iter().map(associated)));
+                    method.generics.splice(..0, std::iter::once("Self".to_string()).chain(generics.iter().cloned()).chain(outputs.iter().copied().map(associated)));
                     method.any.splice(..0, std::iter::repeat_n(true, 1 + generics.len()).chain(outputs.iter().map(|o| o.any)));
-                    method.bounds.splice(..0, std::iter::once(of_self.clone()).chain(traits[&trait_name].input_bounds.iter().cloned()).chain(outputs.iter().map(kinds)));
+                    method.bounds.splice(..0, std::iter::once(of_self.clone()).chain(traits[&trait_name].input_bounds.iter().cloned()).chain(outputs.iter().copied().map(kinds)));
                     method.projections.splice(..0, outputs.iter().map(|output| a::Projection { receiver: a::ProjectionRoot::Slot(0), trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty: a::Type::Named(associated(output), Vec::new()) }));
                     if has_families {
                         let mut apps = families::Applications { data: &program.data_bounds, traits: &traits,

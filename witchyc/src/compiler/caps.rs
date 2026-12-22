@@ -548,7 +548,7 @@ pub(super) fn footprint(program: &Program, main_parameters: usize) -> Footprint 
                         changed |= reached.insert(target);
                         // A generic method can receive a callback carrying authority.
                         // Keep its slot separate from the implementing type's slots.
-                        let start = 1 + found.arguments.len() + found.outputs.len();
+                        let start = found.method_start(f);
                         for source in start..f.type_parameters.len() {
                             let slot = found.parameters.len() + source - start;
                             for argument in given.get(&(at, source as u32)).cloned().unwrap_or_default() {
@@ -912,6 +912,22 @@ fn main(clock: Clock):
             }
         }
     }
+    #[test]
+    fn method_arguments_follow_only_the_outputs_in_the_signature() {
+        let file = include_str!("../../tests/fixtures/provided/demand-authority.wy");
+        let source = file.strip_prefix("import console\n").unwrap();
+        let syntax = crate::compiler::parse(source).unwrap();
+        let program = super::super::check::program(&syntax).unwrap();
+        let f = program.functions.iter().find(|f| f.name == "Execute.run").unwrap();
+        let slots = f.type_parameters.iter().map(|p| p.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(slots, ["Self", "Self.Item", "F"]);
+        let report = super::footprint(&program, 1);
+        for name in ["carry", "Execute.run", "Slot.run"] {
+            assert!(report.functions.get(name).is_some_and(|c|
+                c.contains("Console<Write> (in a closure) (through a type argument)")), "{name}");
+        }
+    }
+
     /// A lent callback's authority is the receiver's, through its type argument.
     #[test]
     fn a_callback_carries_its_makers_authority_to_the_receiver() {

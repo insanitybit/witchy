@@ -1,0 +1,21 @@
+import console
+trait Execute:
+    type Extra
+    type Item
+    fn get(self: &Self) -> Self.Item
+    fn run<F: Any + fn(U64) -> () nosuspend>(self: &Self, x: Self.Item, f: &F)
+type Slot<T>:
+    value: T
+impl<T> Execute for Slot<T>:
+    type Extra = Bool
+    type Item = T
+    fn get(self: &Slot<T>) -> T:
+        return self.value
+    fn run<G: Any + fn(U64) -> () nosuspend>(self: &Slot<T>, x: T, f: &G):
+        f(42)
+fn carry<I: Execute, F: Any + fn(U64) -> () nosuspend>(v: &I, f: &F):
+    v.run(v.get(), f)
+fn main(out: Console<Write>):
+    let x: Slot<U64> = Slot(4)
+    let log = fn(n: U64) -> (): out.print_int(n)
+    carry(&x, &log)

@@ -182,11 +182,19 @@ pub(super) struct Impl {
     pub header: String,
 }
 impl Impl {
+    /// An impl knows all its outputs, but each method signature takes
+    /// only those it uses. Count the leading projection slots of that
+    /// signature before transferring method inputs to the impl.
+    pub fn method_start(&self, method: &super::logical_body::Function) -> usize {
+        let first = 1 + self.arguments.len();
+        first + method.type_parameters.iter().skip(first).take_while(|p| p.projected).count()
+    }
+
     /// After Self and the trait's own inputs and outputs come the
     /// method inputs. Projections after these belong to the interface.
     /// A body can need different outputs in a different order.
     pub fn method_arguments<'a>(&self, method: &super::logical_body::Function, after_self: &'a [Ty]) -> Result<&'a [Ty]> {
-        let start = self.arguments.len() + self.outputs.len();
+        let start = self.method_start(method) - 1;
         let extra = method.type_parameters.iter().skip(start + 1).rev().take_while(|p| p.projected).count();
         let end = after_self.len().checked_sub(extra).ok_or_else(|| error("missing family outputs".into()))?;
         after_self.get(start..end)

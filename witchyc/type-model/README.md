@@ -403,21 +403,24 @@ remain separate obligations.
 [Method.lean](Method.lean) checks a provider selected by receiver,
 a required method or an inherited or overridden default, and the
 operation that reads a field from a copyable pair. The interface
-needs one associated output. The reader needs two, in declaration
-order. A direct implementation and a forwarded body have distinct
+needs one associated output. A reader with no additional argument
+uses only the selected field. In the other half of the grid the reader
+takes the other field as an argument and needs both outputs in
+declaration order. A direct implementation and a forwarded body have distinct
 slot numbers. A reader for the other field fails the generic contract
 even if both fields happen to have the same closed scalar type.
 
 The [Rust producer](../src/compiler/traits_tests/method_evidence.rs)
-writes one `method-v1 N reject` line for each refusal and two lines
+writes one `method-v2 N reject` line for each refusal and two lines
 for each acceptance. The call line records the required signature and
 selected implementation. The body line records a separately reached
-default or a dash, the field operation, receiver arguments, field
-ordinal and result. Each slot gives the parameter index, trait,
+default or a dash, an argument read or a dash, and the final
+field operation. A read records the receiver arguments, ordinal
+and result type. Each slot gives the parameter index, trait,
 item and output index within that definition. The independently
 constructed source family fixes the meaning of each case number.
 Extra, missing or changed evidence is an error. Use the offline
-comparison command above to replay all 144 cases.
+comparison command above to replay all 288 cases.
 
 For a two-line acceptance, `Method.accepted` establishes selection,
 output paths and an execution property. For every pair with those

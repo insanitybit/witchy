@@ -39,8 +39,21 @@ diff -u "$dir/opaque-lean" "$dir/opaque-rust"
 echo 'opaque-v1 216 comparisons agree'
 "$lean_bin/lean" -R witchyc/type-model -o "$dir/Projection.olean" witchyc/type-model/Projection.lean
 t/test rust --incremental --lib compiler::traits_tests::method_evidence::body_outputs -- --ignored --exact --nocapture >"$dir/method-test" || { cat "$dir/method-test"; exit 1; }
-grep '^method-v1 ' "$dir/method-test" >"$dir/method-rows"
+grep '^method-v2 ' "$dir/method-test" >"$dir/method-rows"
 LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Method.lean "$dir/method-rows"
+sed '1s/Key=1:/Key=1,0.Side.Spare=2:/' "$dir/method-rows" >"$dir/method-extra"
+sed '/^method-v2 144 call /s/,0.Side.Spare=2:/:/' "$dir/method-rows" >"$dir/method-missing"
+sed '/^method-v2 148 call /s/Spare=1,0.Side.Key=2/Key=1,0.Side.Spare=2/' "$dir/method-rows" >"$dir/method-order"
+sed '/^method-v2 144 body /s/Pair.spare:U64,U64:1:U64/-/' "$dir/method-rows" >"$dir/method-input"
+sed '2s/:0:U64$/:1:U64/' "$dir/method-rows" >"$dir/method-index"
+for mutation in extra missing order input index; do
+    if cmp -s "$dir/method-rows" "$dir/method-$mutation" ||
+        LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Method.lean "$dir/method-$mutation" >"$dir/method-refusal-$mutation" 2>&1; then
+        echo "method $mutation mutation missing or accepted" >&2
+        exit 1
+    fi
+    grep -q 'method-v2 mismatch at case' "$dir/method-refusal-$mutation"
+done
 t/test rust --incremental --lib compiler::traits_tests::alias_evidence::comparisons -- --ignored --exact --nocapture >"$dir/alias-test" || { cat "$dir/alias-test"; exit 1; }
 grep '^alias-v1 ' "$dir/alias-test" >"$dir/alias-rows"
 "$lean_bin/lean" --run witchyc/type-model/AliasSize.lean "$dir/alias-rows"
