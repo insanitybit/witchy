@@ -180,6 +180,18 @@ if "$lean_bin/lean" --run witchyc/type-model/Extent.lean "$dir/extent-wrong" >"$
     exit 1
 fi
 grep -q 'invalid extent transcript' "$dir/extent-refusal"
+t/test rust --incremental --lib compiler::check::sizes::matrix_evidence::grid -- --ignored --exact --nocapture >"$dir/matrix-test" || { cat "$dir/matrix-test"; exit 1; }
+grep '^matrix-v1 ' "$dir/matrix-test" >"$dir/matrix-rust"
+"$lean_bin/lean" --run witchyc/type-model/Matrix.lean "$dir/matrix-rust"
+sed 's/^matrix-v1 1 1 1 2 3 1 2 1$/matrix-v1 1 1 1 2 3 1 1 2/' "$dir/matrix-rust" >"$dir/matrix-order"
+sed 's/^matrix-v1 1 2 1 1 0 reject$/matrix-v1 1 2 1 1 0 1 1 1/' "$dir/matrix-rust" >"$dir/matrix-rows"
+for mutation in order rows; do
+    if "$lean_bin/lean" --run witchyc/type-model/Matrix.lean "$dir/matrix-$mutation" >"$dir/matrix-refusal" 2>&1; then
+        echo "incorrect matrix $mutation accepted" >&2
+        exit 1
+    fi
+    grep -q 'invalid matrix transcript' "$dir/matrix-refusal"
+done
 t/test rust --incremental --lib compiler::traits_tests::header_grid -- --ignored --exact --nocapture >"$dir/header-test" || { cat "$dir/header-test"; exit 1; }
 grep '^header-v2 ' "$dir/header-test" >"$dir/header-rust"
 "$lean_bin/lean" --run witchyc/type-model/Headers.lean "$dir/header-rust"

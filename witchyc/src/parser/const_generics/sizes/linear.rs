@@ -94,13 +94,6 @@ impl Domains {
         self.inconsistent(Some(if upper { (&max, term) } else { (term, &zero) }))
     }
 
-    pub(super) fn equalities(&self, rows: &mut Vec<Vec<i128>>) -> Option<()> {
-        for (l, op, r) in &self.facts {
-            if *op == "==" { rows.push(row(self.ranges.len(), l, r, false)?); }
-        }
-        Some(())
-    }
-
     // A row stores sum(a[i] * x[i]) <= b, with b in the last column.
     // Add the strict negation of the requested bound. Ignoring a disequality
     // here only enlarges the domain. The concrete check retains it.

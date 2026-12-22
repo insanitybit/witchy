@@ -1,0 +1,7 @@
+import console
+import "parts/columns.wy"
+
+fn main(console: Console<Write>):
+    let g = grid()
+    let h = g
+    console.print_int(h[0][0])

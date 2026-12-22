@@ -1,0 +1,7 @@
+import console
+fn value<const N: U64>() -> U64 where N == 42:
+    return N
+fn forward<const K: U64>() -> U64:
+    return value()
+fn main(console: Console<Write>):
+    console.print_int(forward<1>())

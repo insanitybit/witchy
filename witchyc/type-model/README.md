@@ -108,6 +108,17 @@ definedness under each arm's guard. `infer_unique` proves uniqueness
 for a successful inversion of one nonnegative affine length. General
 elimination, collecting equations and interval refinement remain open.
 
+`Matrix.lean` proves that dimension equality preserves the leaf,
+permission and origin of nested array views under a satisfying
+substitution. It assumes the supplied equality test is sound. For
+appending columns it proves the inferred row count and two widths
+are the unique solution, and every result index maps to an in-bounds
+input. The `matrix-v1` comparison checks 384 tuples of input sizes
+and modes. Modes 0–5 omit the result, supply it, constrain it later,
+reverse the operands, change the result width or change its height.
+Mutations exchange widths with the same sum and accept different
+row counts. The proof leaves general elimination and code emission open.
+
 `Lending.lean` models a finite lifetime for a local iterator and two
 implementation domains. `check_iff` and `use_at` characterize universal
 coverage for legal steps. `no_escape` excludes a later name from a

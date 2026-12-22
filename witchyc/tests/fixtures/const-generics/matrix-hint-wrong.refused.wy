@@ -1,0 +1,9 @@
+import console
+import "parts/columns.wy"
+
+fn main(console: Console<Write>):
+    let g = grid()
+    let h = g
+    let sized: [[U64; 2]; 4] = h
+    let incompatible: [[U64; 3]; 4] = h
+    console.print_int(sized[0][0])

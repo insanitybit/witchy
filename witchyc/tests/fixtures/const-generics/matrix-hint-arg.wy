@@ -1,0 +1,10 @@
+import console
+import "parts/columns.wy"
+
+fn second(x: &[[U64; 2]; 4]) -> U64:
+    return x[1][1]
+
+fn main(console: Console<Write>):
+    let g = grid()
+    let h = g
+    console.print_int(second(&h))

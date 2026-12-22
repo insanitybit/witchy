@@ -154,6 +154,15 @@ impl Checker<'_> {
             _ => self.layouts.type_name(*ty).unwrap_or_else(|_| "_".into()),
         }).collect::<Vec<_>>();
         let head = if inputs.is_empty() { premise.name.clone() } else { format!("{}<{}>", premise.name, inputs.join(", ")) };
+        let mut evidence = self.predicates.iter().filter(|p|
+            p.receiver == ty && p.name == premise.name && p.arguments == arguments).peekable();
+        if self.layouts.nominal(ty).is_some() && evidence.peek().is_some()
+            && !evidence.any(|p| p.interval.as_ref().is_some_and(|i| i.item == required.item)) {
+            let who = self.show_type(ty);
+            return Err(Diagnostic::new("W0402", 0..0, format!(
+                "the bound on `{who}` provides no evidence for the required `{}.{}` relation (expected `{head}.{}` in {}..={})",
+                premise.name, required.item, required.item, required.lo, required.hi)));
+        }
         Err(Diagnostic::new("W0402", 0..0, format!(
             "associated constant `{head}.{}` expected evidence for {}..={}, found no sufficient bound",
             required.item, required.lo, required.hi)))

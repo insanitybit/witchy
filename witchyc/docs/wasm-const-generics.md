@@ -49,6 +49,20 @@ guarantee every bound on this argument. See
 [array-affine.wy](../tests/fixtures/const-generics/array-affine.wy)
 and [array-simultaneous.wy](../tests/fixtures/const-generics/array-simultaneous.wy).
 
+In [columns](../tests/fixtures/const-generics/parts/columns.wy),
+the two operands have types `&[[U64; M]; R]` and `&[[U64; N]; R]`.
+The result has type `[[U64; M + N]; R]`. Two rows of width two and
+two rows of width three [give two rows of width five](../tests/fixtures/const-generics/matrix-match.wy).
+Every dimension counts. A different number of rows in the second
+operand [prevents a solution](../tests/fixtures/const-generics/matrix-conflict.refused.wy).
+A [later use](../tests/fixtures/const-generics/matrix-hint-arg.wy)
+can determine both lengths of an array returned from a call.
+
+A caller can establish equal dimensions by a `where` clause or within
+the [selected arm](../tests/fixtures/const-generics/matrix-guard.wy)
+of `static if`. That equality preserves the element type, the
+permission of a reference and [the original loan](../tests/fixtures/const-generics/matrix-result-lent.refused.wy).
+
 Write the numbers explicitly if the equations do not determine
 a unique integer solution or the argument's length is unavailable here.
 A type name still needs all required arguments.
@@ -71,6 +85,10 @@ premise using the bounds already in scope. A comparison cannot justify
 overflowing arithmetic within its own operands. At a call the supplied
 lengths must satisfy every premise. An equality such as `N == M` also
 contributes an equation when inferring lengths.
+If the signature [fixes a parameter](../tests/fixtures/const-generics/domain-fixed.wy)
+to one value, a caller can omit it even when the call takes no operands.
+An [interval with two possible values](../tests/fixtures/const-generics/domain-range.refused.wy)
+requires another equation or an explicit argument.
 
 Multiplication requires a fixed factor. Final array layout must still
 fit the target. If the checker cannot establish a bound within its

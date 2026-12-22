@@ -3,7 +3,6 @@
 //! Substitution and normal argument checking validate the entire solution.
 use super::*;
 use crate::parser::const_generics::scalar_bound;
-use crate::parser::const_generics::sizes::infer::solve_system;
 
 fn add(x: &mut i128, k: i128, v: i128) -> Option<()> {
     *x = x.checked_add(k.checked_mul(v)?)?;
@@ -54,14 +53,18 @@ impl Checker<'_> {
         Ok(())
     }
 
+    // A contradictory projection can also be diagnosed as a mismatch
+    // against a particular trait item, argument or declared relation.
+    // In that case supply the tentative substitution for diagnosis and
+    // keep the error pending until those checks have run.
     pub(in crate::compiler::check) fn infer_sizes(
         &mut self, sig: &Signature, args: &[a::Expr], expected: Option<Ty>,
         solved: &mut [Option<Ty>], depth: usize, visits: &mut usize,
-    ) -> Result<()> {
+    ) -> Result<Option<Diagnostic>> {
         let mut slots: Vec<_> = solved.iter().zip(&sig.bounds).enumerate()
             .filter_map(|(i,(ty,b))| (ty.is_none() && scalar_bound(b) == Some("U64")).then_some(i)).collect();
         let n = slots.len();
-        let failed = || error("this function has const parameters and the array lengths do not determine one whole-number solution");
+        let failed = || error("this function has const parameters. Its bounds and the supplied array lengths do not determine one whole-number solution");
         if n > 64 || self.generics.len() > 256 { return Err(failed()); }
         let row = || vec![0i128; n + 1 + self.generics.len()];
         let mut inputs = Vec::new();
@@ -129,7 +132,7 @@ impl Checker<'_> {
         // A trait input can instead be fixed by the single bound or
         // implementation of the receiver once that receiver is known.
         if rows.is_empty() && sig.predicates.iter().any(|p| !p.arguments.is_empty()) {
-            return Ok(());
+            return Ok(None);
         }
         if rows.len() > 128 { return Err(failed()); }
         // A receiver can determine an associated length even when
@@ -145,8 +148,9 @@ impl Checker<'_> {
                 for row in &mut rows { row.remove(i); }
             }
         }
-        if slots.is_empty() { return Ok(()); }
-        let result = solve_system(rows, slots.len(), false).ok_or_else(failed)?;
+        if slots.is_empty() { return Ok(None); }
+        let (result, contradiction) = solve_system(rows, slots.len()).ok_or_else(failed)?;
+        if contradiction && heads.is_empty() { return Err(failed()); }
         let empty = Domains::default();
         let env = self.sizes.as_deref().unwrap_or(&empty);
         for (slot, answer) in slots.into_iter().zip(result) {
@@ -168,6 +172,81 @@ impl Checker<'_> {
             };
             solved[slot] = Some(self.layouts.intern_constant(c)?);
         }
-        Ok(())
+        Ok(contradiction.then(failed))
+    }
+}
+
+// Fraction-free elimination. Refuse overflow, missing pivots and
+// fractional roots. A constant column and one column per caller slot
+// share the same elimination. A residual equation between caller
+// parameters can hold under its premises. Substitution and ordinary
+// argument checking establish these equations at the use.
+fn solve_system(mut rows: Vec<Vec<i128>>, n: usize) -> Option<(Vec<Vec<i128>>, bool)> {
+    if rows.len() < n { return None; }
+    let width = rows.first()?.len();
+    if n == 0 || width <= n || rows.iter().any(|r|r.len()!=width) { return None; }
+    for col in 0..n {
+        let pivot = (col..rows.len()).find(|&i| rows[i][col] != 0)?;
+        rows.swap(col, pivot);
+        for i in col + 1..rows.len() {
+            let factor = rows[i][col];
+            if factor == 0 { continue; }
+            for j in col+1..width {
+                rows[i][j] = rows[i][j].checked_mul(rows[col][col])?
+                    .checked_sub(factor.checked_mul(rows[col][j])?)?;
+            }
+        }
+    }
+    let contradiction = rows[n..].iter().any(|r| r[n] != 0 && r[n+1..].iter().all(|&x| x == 0));
+    let mut result = vec![vec![0i128; width - n]; n];
+    for i in (0..n).rev() {
+        for k in 0..width - n {
+            let mut rhs = rows[i][n+k];
+            for j in i+1..n {
+                rhs = rhs.checked_sub(rows[i][j].checked_mul(result[j][k])?)?;
+            }
+            if rhs.checked_rem(rows[i][i])? != 0 { return None; }
+            result[i][k] = rhs.checked_div(rows[i][i])?;
+        }
+    }
+    Some((result, contradiction))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::solve_system;
+
+    fn solve(rows: Vec<Vec<i128>>, n: usize) -> Option<Vec<u64>> {
+        let (answers, false) = solve_system(rows, n)? else { return None; };
+        answers.into_iter().map(|r| r[0].try_into().ok()).collect()
+    }
+
+    #[test]
+    fn caller_constraints_can_explain_only_symbolic_residuals() {
+        let known = vec![1, 4, 2];
+        let mismatch = vec![1, 3, 2];
+        let depends = vec![1, 3, 3];
+        assert_eq!(solve_system(vec![known.clone(), mismatch], 1), Some((vec![vec![4, 2]], true)));
+        assert_eq!(solve_system(vec![known, depends], 1), Some((vec![vec![4, 2]], false)));
+    }
+
+    #[test]
+    fn equations_require_a_unique_nonnegative_integer_solution_in_either_order() {
+        for a in -2..=2 {
+            for b in -2..=2 {
+                for c in -2..=2 {
+                    for d in -2..=2 {
+                        let x = vec![a, b, a * 3 + b * 7];
+                        let y = vec![c, d, c * 3 + d * 7];
+                        let want = (a*d != b*c).then(|| vec![3, 7]);
+                        assert_eq!(solve(vec![x.clone(), y.clone()], 2), want);
+                        assert_eq!(solve(vec![y, x], 2), want);
+                    }
+                }
+            }
+        }
+        assert_eq!(solve(vec![vec![2, 3]], 1), None);
+        assert_eq!(solve(vec![vec![1, -1]], 1), None);
+        assert_eq!(solve(vec![vec![2, 4], vec![1, 1]], 1), None);
     }
 }

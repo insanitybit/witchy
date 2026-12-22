@@ -9368,6 +9368,27 @@ once and retain the array's loans. This lets a list of borrowed rules
 use the same helper as an individual rule, including through a closure.
 The separate rules for reborrowing a unique slot still apply.
 
+## Array inference in the caller's scope (2026-12-22)
+
+Keep omitted scalar arguments open until ordinary call checking. A
+token scan of an array recovers its outer length but misses dimensions
+inside the element, a second argument known by type or a later call
+that fixes the result. Remove that scan and its separate index of
+bindings. Solve all visible equations over checked types, including
+conditions on the caller's own parameters. A residual constant
+contradiction rules out a solution. Recheck symbolic residuals by
+substitution under the caller's assumptions.
+
+Use the callee's declared scalar parameters to decide whether to
+collect equations. A fixed interval can determine the first scalar
+in a program. Interning a constant elsewhere cannot affect that
+decision. A bound that permits several lengths does not choose one.
+
+Compare each fixed array dimension even when an outer size is a
+literal. Only the lengths can use contextual equality. Preserve
+the leaf type and borrow permission. The matrix tests include two
+different widths with the same sum and a live result loan.
+
 ## Effects through borrowed dynamic views (2026-12-22)
 
 Check a caller against the declared permissions of the method it uses.

@@ -1,0 +1,8 @@
+import console
+import "parts/columns.wy"
+
+fn main(console: Console<Write>):
+    let g = grid()
+    if true:
+        let sized: [[U64; 2]; 4] = g
+        console.print_int(sized[0][0])

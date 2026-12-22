@@ -1,0 +1,11 @@
+import console
+import "parts/columns.wy"
+
+fn join<const H: U64, const A: U64, const B: U64>(left: &[[U64; A]; H], right: &[[U64; B]; H]) -> [[U64; A + B]; H] where H <= 16, A <= 64, B <= 64:
+    return columns(left, right)
+
+fn main(console: Console<Write>):
+    let left: [[U64; 2]; 2] = [[1, 2], [10, 11]]
+    let right: [[U64; 3]; 2] = [[3, 4, 5], [12, 13, 31]]
+    let result = join(&left, &right)
+    console.print_int(result[1][1] + result[1][4])

@@ -1,0 +1,8 @@
+import console
+import "parts/columns.wy"
+
+fn main(console: Console<Write>):
+    let left: [[U64; 2]; 2] = [[1, 2], [10, 11]]
+    let right: [[U64; 3]; 2] = [[3, 4, 5], [12, 13, 31]]
+    let result: [[U64; 6]; 2] = columns(&left, &right)
+    console.print_int(result[1][1] + result[1][4])

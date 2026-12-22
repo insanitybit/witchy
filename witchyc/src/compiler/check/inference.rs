@@ -375,10 +375,12 @@ impl Checker<'_> {
         let mut solved=vec![None;sig.generics.len()];
         solved[0]=this;
         if let Some(given)=given{for (slot,ty) in written.into_iter().zip(given){solved[slot]=Some(ty);}}
-        if self.layouts.has_constants() && solved.iter().zip(&sig.bounds).any(|(ty, bounds)|
+        // A fixed domain in the signature can determine the first
+        // scalar in the program, before the layout table interns any.
+        let size_conflict = if solved.iter().zip(&sig.bounds).any(|(ty, bounds)|
             ty.is_none() && crate::parser::const_generics::scalar_bound(bounds) == Some("U64")) {
-            self.infer_sizes(sig, args, expected, &mut solved, depth, visits)?;
-        }
+            self.infer_sizes(sig, args, expected, &mut solved, depth, visits)?
+        } else { None };
         // A scalar context may read the base of a refined associated
         // output. Select that output first, then convert the value in expect.
         let projected_scalar = !sig.projections.is_empty() && matches!(sig.result, Ty::Param{..})
@@ -631,6 +633,15 @@ impl Checker<'_> {
             }
         }
         let solved=solved.into_iter().collect::<Option<Vec<_>>>().ok_or_else(||error("generic call has ambiguous type arguments"))?;
+        if let Some(conflict) = size_conflict {
+            for p in &sig.predicates {
+                if p.name == "Witchy#Compare#eq" {
+                    let (ty, args) = p.apply(self.layouts, sig.definition, &solved)?;
+                    self.require_premise(p, ty, &args)?;
+                }
+            }
+            return Err(conflict);
+        }
         // A call trait's own `call`: `Self` bounded by exactly `WitchyFn<n><A0, .., R>` over the
         // method's other type parameters (closure.rs writes these traits).
         let call_trait=sig.generics.len()>=2&&sig.generics.first().is_some_and(|g|g=="Self")&&sig.bounds.first().is_some_and(|b|matches!(b.as_slice(),[only] if *only==format!("WitchyFn{}<{}>",sig.generics.len()-2,sig.generics[1..].join(", "))||(sig.generics.len()>2&&*only==format!("WitchyOnce{}<{}>",sig.generics.len()-2,sig.generics[1..].join(", ")))));

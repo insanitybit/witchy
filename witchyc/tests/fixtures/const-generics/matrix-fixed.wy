@@ -1,0 +1,12 @@
+import console
+
+fn pair<const C: U64>(x: &[[U64; C]; 4], y: &[[U64; C]; 4]) -> U64:
+    return 40 + C
+
+fn shared<const A: U64, const B: U64>(x: &[[U64; A]; 4], y: &[[U64; B]; 4]) -> U64 where A == B:
+    return pair(x, y)
+
+fn main(console: Console<Write>):
+    let x: [[U64; 2]; 4] = [[10, 11]; 4]
+    let y: [[U64; 2]; 4] = [[12, 13]; 4]
+    console.print_int(shared(&x, &y))

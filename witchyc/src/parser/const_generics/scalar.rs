@@ -301,7 +301,7 @@ impl Expansion<'_> {
             }
             let domains = sizes::domains(&mut tokens, &consts, self.constants)?;
             let sizes = sizes::check(&tokens, &consts, &domains, self.constants, &BTreeSet::new())?;
-            let method = Pattern { tokens, consts, domains, sizes, projected: false, name: Some(1) };
+            let method = Pattern { tokens, consts, domains, sizes, infer: false, name: Some(1) };
             if !method.has_parameters() {
                 return Err(refuse(&ts[i+1], "expected the parameters of a method"));
             }

@@ -1,0 +1,6 @@
+import console
+fn value<const N: U64>() -> U64:
+    let x: [U64; N] = [0; N]
+    return N
+fn main(console: Console<Write>):
+    console.print_int(value())

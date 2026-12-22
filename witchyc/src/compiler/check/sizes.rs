@@ -3,6 +3,8 @@
 //! is a premise of the selected signature, including at a method call.
 use super::*;
 mod inference;
+#[cfg(test)]
+mod matrix_evidence;
 use crate::compiler::semantic_types::Constant;
 use crate::parser::const_generics::sizes::Form;
 pub(super) use crate::parser::const_generics::sizes::Domains;
@@ -290,13 +292,20 @@ impl Checker<'_> {
     // the permission of a reference can change by proving a size fact.
     pub(super) fn same_array(&self, a: Ty, b: Ty) -> bool {
         if self.sizes.is_none() { return false; }
-        let (a,b) = match (a,b) {
+        let (mut a, mut b) = match (a, b) {
             (Ty::Borrow { mutable: m, pointee: a }, Ty::Borrow { mutable: n, pointee: b })
                 if m == n => (a.ty(), b.ty()),
             pair => pair,
         };
-        let (Some(a), Some(b)) = (self.layouts.get(a), self.layouts.get(b)) else { return false };
-        matches!((&a.kind, &b.kind), (Kind::Array(x,m),Kind::Array(y,n)) if x == y && self.equal_lengths(*m,*n))
+        // A matrix may differ in any number of dimensions. Peel only
+        // arrays, so the leaf types still have to be identical.
+        while let (Some(left), Some(right)) = (self.layouts.get(a), self.layouts.get(b))
+            && let (Kind::Array(x, m), Kind::Array(y, n)) = (&left.kind, &right.kind) {
+            if !self.equal_lengths(*m, *n) { return false; }
+            if x == y { return true; }
+            (a, b) = (*x, *y);
+        }
+        false
     }
 
     // A signature's length uses its own slots. Substitute them before
@@ -310,12 +319,14 @@ impl Checker<'_> {
                 if !m || n => (p.ty(), a.ty()),
             pair => pair,
         };
-        if let Some(x) = self.layouts.get(p) && let Kind::Array(element, len @ Extent::Open(_)) = x.kind
+        if let Some(x) = self.layouts.get(p) && let Kind::Array(element, len) = x.kind
             && let Some(y) = self.layouts.get(a) && let Kind::Array(given, count) = y.kind {
-            let args: Vec<_> = solved.iter().enumerate().map(|(i,t)| t.unwrap_or(Ty::Param {
-                owner: sig.definition, index: i as u32,
-            })).collect();
-            let wanted = self.layouts.sub_extent(len, sig.definition, &args)?;
+            let wanted = if let Extent::Open(_) = len {
+                let args: Vec<_> = solved.iter().enumerate().map(|(i,t)| t.unwrap_or(Ty::Param {
+                    owner: sig.definition, index: i as u32,
+                })).collect();
+                self.layouts.sub_extent(len, sig.definition, &args)?
+            } else { len };
             if !self.equal_lengths(wanted, count) {
                 if let Some(target) = self.layouts.partial(pattern, sig.definition, solved)? {
                     if !result && let Ty::Borrow { mutable, pointee } = target {

@@ -1,0 +1,6 @@
+import console
+fn value<const N: U64>() -> U64 where N == 42:
+    return N
+fn main(console: Console<Write>):
+    let already = value<42>()
+    console.print_int(value())

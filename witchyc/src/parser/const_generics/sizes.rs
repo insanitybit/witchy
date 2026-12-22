@@ -1,6 +1,5 @@
 //! Affine size expressions. Prove definedness at every operator in source
 //! order before retaining a normalized form for substitution.
-pub(crate) mod infer;
 mod linear;
 pub(crate) use linear::Domains;
 

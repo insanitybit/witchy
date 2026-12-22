@@ -1,0 +1,5 @@
+import console
+fn value<const N: U64, const M: U64>() -> U64 where N <= 41, M <= 42, M == N + 1, M == 42:
+    return M
+fn main(console: Console<Write>):
+    console.print_int(value())

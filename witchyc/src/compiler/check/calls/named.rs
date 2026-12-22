@@ -79,7 +79,19 @@ impl Checker<'_> {
         }
         for premise in &sig.predicates {
             let (receiver, arguments) = premise.apply(self.layouts, sig.definition, &substitutions)?;
-            self.require_premise(premise, receiver, &arguments)?;
+            if let Err(mut d) = self.require_premise(premise, receiver, &arguments) {
+                // Include the resolved argument and its source binder even
+                // when the call supplied the length only through an array.
+                if premise.name == "Witchy#ConstU64" && let Some(range) = &premise.interval
+                    && range.item == "VALUE"
+                    && let Ty::Param { owner, index } = premise.receiver
+                    && owner == sig.definition
+                    && let Some(param) = sig.generics.get(index as usize).filter(|s| !s.contains('#'))
+                    && let Some(crate::compiler::semantic_types::Constant::Number(n)) = self.layouts.constant(receiver) {
+                    d.message = format!("const argument `{n}` does not meet the size bounds on `{param}` (expected {}..={}, found {n})", range.lo, range.hi).into();
+                }
+                return Err(d);
+            }
         }
         let params=sig.params.iter().map(|t|self.layouts.substitute(*t,sig.definition,&substitutions)).collect::<Result<Vec<_>>>()?;
         let result=self.layouts.substitute(sig.result,sig.definition,&substitutions)?;

@@ -1,0 +1,11 @@
+pub fn columns<const R: U64, const M: U64, const N: U64>(x: &[[U64; M]; R], y: &[[U64; N]; R]) -> [[U64; M + N]; R] where R <= 16, M <= 64, N <= 64:
+    let mut out: [[U64; M + N]; R] = [[0; M + N]; R]
+    for i in 0..R:
+        for j in 0..M:
+            out[i][j] = x[i][j]
+        for k in 0..N:
+            out[i][M + k] = y[i][k]
+    return out
+
+pub fn grid<const R: U64, const C: U64>() -> [[U64; C]; R] where R <= 8, C <= 8:
+    return [[R * 10 + C; C]; R]
