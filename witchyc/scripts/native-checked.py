@@ -12,7 +12,8 @@ accesses also check the generated address against independent runtime state).
 What each must do is decided by its name and by scripts/native-checked.list, never by the
 builds agreeing ("both builds" below is all three):
 
-  FIXTURE.wy            all builds exit 0 with empty standard error. Output must equal
+  FIXTURE.wy            all builds exit with the .flags status (default 0) and empty
+                        standard error. Output must equal
                         FIXTURE.native.expected if present, otherwise FIXTURE.expected.
   FIXTURE.traps.wy      both builds are accepted and stop with a trap (SIGILL or SIGTRAP on
                         macOS) having printed nothing. A native trap says nothing of its
@@ -125,6 +126,19 @@ def run_flags(fixture, scratch):
                 scratch.mkdir(exist_ok=True)
                 words += rest.replace('{dir}', str(fixture.parent.resolve())).replace('{scratch}', str(scratch)).split()
     return [word for word in words if not word.startswith(METERING)]
+
+def expected_status(fixture):
+    """A Result entry point may return Err(code) after writing output."""
+    flags = fixture.with_suffix('.flags')
+    if not flags.exists():
+        return 0
+    values = [line.partition(':')[2].strip() for line in flags.read_text().splitlines()
+              if line.partition(':')[0].strip() == 'status']
+    if not values:
+        return 0
+    if len(values) != 1 or not values[0].isdecimal() or int(values[0]) > 255:
+        raise ValueError(f'{flags}: expected one exit status from 0 through 255')
+    return int(values[0])
 
 def messages(stderr):
     # As scripts/run-fixtures.py: only the messages count, not the path or the source line.
@@ -335,7 +349,8 @@ def one(index, fixture, scratch):
     elif kind == 'traps':
         natural = all_ways(lambda r: r[0] in TRAPS and r[1] == b'')
     else:
-        natural = all_ways(lambda r: ran(r) and r[1] == expected)
+        status = expected_status(fixture)
+        natural = all_ways(lambda r: r[0] == status and r[1] == expected and r[2] == b'')
     if rule:
         how, text = rule
         if natural:
@@ -359,7 +374,7 @@ def one(index, fixture, scratch):
     if kind != 'refused' and all_ways(lambda r: r[0] == 'refused'):
         found = re.search(r'W\d{4}[^:]*: ((?:macos-arm64 native target: )?[^`\n]{0,60})', results['default'][1])
         if found: suggestion = f'{key} build-refused {found.group(1).strip()}'
-    elif kind != 'refused' and all_ways(lambda r: r[0] == 2 and r[1] == b'') and len(texts) == 1:
+    elif kind != 'refused' and all_ways(lambda r: r[0] == 2 and r[1] == b'' and r[2].strip()) and len(texts) == 1:
         suggestion = f'{key} launch-refused {next(iter(texts)).strip().splitlines()[0][:60].strip()}'
     elif all_ways(ran) and len({r[1] for r in results.values()}) == 1:
         suggestion = f"{key} {'accepted' if kind == 'refused' else 'differs'} REASON"

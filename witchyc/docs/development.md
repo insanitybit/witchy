@@ -24,6 +24,11 @@ scripts/run-fixtures.py --compiler BIN --runtime HOST [--binding READY_BINDING] 
 Each `NAME.wy` is compiled, run in Wasmtime and compared with `NAME.expected`;
 every proof obligation must be freshly kernel checked. `NAME.refused.wy` must
 fail to compile with each line of its `.expected` in the diagnostics.
+For an entry point that returns `Err(3)`, put `status: 3` in
+`NAME.flags`. The Wasm and native fixture runners check that status
+and all output printed before the return. With no status line they
+require a successful exit.
+
 `tests/pending/` holds fixtures, in the same layout, for features not built yet:
 each states the verdict its feature must give, in the syntax the design proposes.
 The fixture run leaves them out; `scripts/run-pending.py` (same options) runs them
