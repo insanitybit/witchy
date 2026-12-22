@@ -10367,6 +10367,25 @@ a brand inside the call. The closure must still justify each use and
 the caller must supply the enclosing premises. Ordinary loan rules
 apply [through the last call](../tests/fixtures/closures/where-write.refused.wy).
 
+### Constructed associated outputs and borrowed origins
+
+A qualified projection retains its whole receiver, selected trait and
+scoped type and constant inputs until the selected output is resolved.
+Requirements on the constructed receiver are checked when the type is
+formed. A visible impl can determine the output while its const argument
+remains symbolic. The result of an associated output tied to a borrowed
+subject carries the subject's actual loan. A distinct reference with the
+same pointee type cannot supply that origin. A reference passed through a
+local reference retains the referent loan after the local storage ends.
+The accepted and refused cases are in `lifetimes/constructed-associated-*`
+and `lifetimes/nested-reference-*`.
+
+The offline `type-model/Origin.lean` checks trait identity, inputs,
+output, pointee and region when selecting a modeled origin. Its source
+arguments remain supplied evidence. A source elaboration transcript and
+proof connecting the compiler's lowering to those inputs remain open.
+The ordinary compiler and loan comparison use their existing paths.
+
 ## Build inputs (2026-12-21)
 
 What a build takes in besides Witchy source. The whole design, with build scripts and releases, is
