@@ -477,6 +477,10 @@ fn restrict_in_process_syscalls(dials: bool, output_link: bool, public_output: b
         ] {
             code.syscall(number, &[result(ALLOW)]);
         }
+        #[cfg(target_arch = "x86_64")]
+        for number in abi::PLAIN_FILE_CALLS {
+            code.syscall(number, &[result(ALLOW)]);
+        }
     }
     // Entropy grants nothing: the runtime names temporary files with it and
     // the crypto provider seeds from it. The program reaches it only through

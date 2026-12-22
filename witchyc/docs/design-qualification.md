@@ -115,7 +115,7 @@ it with 256 pages.
 | Wasmtime, macOS ARM64 host | whole corpus, 2,156 | HTTP server (`tests/http_server/run.py`), HTTPS client, `t/test rust`, `t/test python` | qualified |
 | Native, macOS ARM64 | borrowed tasks, shared cell, task groups, closures, effects, exchanges, HTTP server: 108, each built three ways by `scripts/native-checked.py` | HTTP server `--native`, HTTPS client, the native Rust tests | qualified |
 | Native, Linux ARM64 | 19 directories this work touches, 310 fixtures: 292 pass, 3 unsupported, 13 trap fixtures not run, 2 fail (below); the changed directories again after the last library change, 90 pass | HTTP server `--native` | qualified, with the two exceptions |
-| Native, Linux x86-64 | 25 refusal fixtures pass; no fixture that runs could be built | none | not qualified: blocker below |
+| Native, Linux x86-64 | 25 refusal fixtures pass; of those that run, only `static-eval/embed.wy` was tried, and passes | Coven and Grimoire's release and build witnesses, in an emulated machine (below) | partly qualified |
 
 Linux ARM64 ran in a container on the same machine (Debian 12, glibc, kernel with
 Landlock and seccomp, `--security-opt seccomp=unconfined` so the program can install its
@@ -180,7 +180,9 @@ T14 are met as before. Against the server before this change, measured in interl
 pairs on Wasmtime, the rate is within 1%, p99 is lower, and the median latency is about
 8% higher (576 to 622 us); that rise was not explained.
 
-### Linux x86-64: the blocker
+### Linux x86-64
+
+#### Under user-mode emulation
 
 The compiler builds a native program only for its own host (`W0401: linux-x86-64 requires
 witchyc built for that host`), so an x86-64 build needs x86-64 execution. The only kind on
@@ -197,5 +199,28 @@ this machine is user-mode emulation in a container, and two things stop there:
 
 What was done: the compiler cross-builds for `x86_64-unknown-linux-gnu`; that compiler,
 emulated, refuses all 25 refusal fixtures of those directories with the expected messages.
-Qualifying the target needs an x86-64 Linux machine with Landlock and seccomp; the commands
-are those used for ARM64.
+Those are limits of user-mode emulation, not of the target.
+
+#### In an emulated machine
+
+QEMU's full-system emulation (`qemu-system-x86_64`, TCG) boots a real x86-64 kernel, which
+has Landlock and seccomp: Debian's 6.12.117, Landlock ABI 6, with a Debian 12 userland. The
+compiler was cross-built with proof limits 300 (CPU) and 100 (elapsed) times longer, since Lean
+exceeds 10 seconds of CPU time on the larger programs under emulation. It compiled the tools
+under user-mode emulation, except Coven's SQLite workers, whose C needs the compiler's own
+sandbox and so was compiled in the machine. There:
+
+- `static-eval/embed.wy` built in about two minutes and gave the expected output. The
+  compiler with its normal limits also builds it, under user-mode emulation.
+- `native_review_c_witness.py`, `native_build_script_witness.py`, `native_stage_witness.py`
+  (with the prepared builder), `native_pack_witness.py` and
+  `native_embedded_release_witness.py` passed as an ordinary user, with their own timeouts 60
+  times longer. The last one packs, signs, seals, publishes,
+  fetches, locks, reviews, builds and runs a library with an embedded file and C code.
+
+This found one defect, since fixed: the filter for programs with package C code allowed
+`readlinkat`, `faccessat` and `unlinkat` but not `readlink`, `access` and `unlink`, which
+glibc still calls on x86-64, so `@sqlite3` could not open a database there.
+
+The rest of the corpus and the HTTP harnesses have not run on x86-64, and nothing here
+measures speed. That needs an x86-64 machine; the commands are those used for ARM64.
