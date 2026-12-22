@@ -1,0 +1,10 @@
+import console
+import "parts/fixed-output.wy"
+
+fn active<Element>(p: &Packet<Element>) -> Bool where Packet<Element>: Flag<Output = Bool>:
+    return p.flag()
+
+fn main(c: Console<Write>):
+    let data: Packet<U64> = Packet(42)
+    if active(&data):
+        c.print_int(data.value)

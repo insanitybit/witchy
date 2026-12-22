@@ -10862,3 +10862,13 @@ This proof does not give a uniform resource bound. Keep the compiler
 walk bounded and reject a required consistency check on exhaustion.
 The proof excludes source resolution, the choice of implementation,
 open rows and symbolic arithmetic. It runs with the offline comparison.
+
+## Name the generic receiver of a fixed output (2026-12-22)
+
+An imported implementation can fix a concrete output on an open
+receiver. The declaration that asks for a different output has the
+parameter names needed to display that receiver. Use them in the
+error for type and scalar arguments, including nested applications.
+A generated placeholder cannot stand in for a name written by the
+author. The decision and the rule for checking an implementation
+are unchanged.

@@ -1,0 +1,11 @@
+pub type Packet<T>:
+    value: T
+
+pub trait Flag:
+    type Output
+    fn flag(self: &Self) -> Self.Output
+
+impl<T> Flag for Packet<T>:
+    type Output = Bool
+    fn flag(self: &Packet<T>) -> Bool:
+        return true

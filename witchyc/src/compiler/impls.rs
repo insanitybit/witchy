@@ -443,7 +443,20 @@ impl Impls {
 
 /// Why a type does not meet a bound that binds an associated type.
 pub(super) fn bound_mismatch(types: &Types, of: Ty, name: &str, actual: Ty, bound: Ty) -> String {
-    let shown = |t: Ty| types.type_name(t).unwrap_or_else(|_| "a type parameter".into());
+    bound_mismatch_in(types, of, name, actual, bound, None)
+}
+
+/// A declaration can have a known output on a receiver that still
+/// mentions its binders. Render them in that declaration's scope.
+pub(super) fn bound_mismatch_in(types: &Types, of: Ty, name: &str, actual: Ty, bound: Ty,
+    scope: Option<(FunctionId, &[String])>) -> String {
+    let shown = |t: Ty| {
+        if let Some((owner, names)) = scope && !types.concrete(t)
+            && let Ok(text) = types.display_type(t, owner, names) && !text.contains(['#', '?']) {
+            return text;
+        }
+        types.type_name(t).unwrap_or_else(|_| "a type parameter".into())
+    };
     if let Some(item) = name.strip_prefix("#extent#") {
         if matches!(actual, Ty::Param { .. }) || types.constant(actual).is_some_and(|v| !v.closed()) {
             return format!("the associated constant `{item}` is still symbolic where length {} is required", shown(bound));
