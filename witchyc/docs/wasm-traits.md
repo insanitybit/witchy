@@ -282,6 +282,34 @@ or [from the key](../tests/fixtures/traits/database-equation-reverse.wy).
 An [impossible equation](../tests/fixtures/traits/database-equation-unreachable.refused.wy)
 fails even if nobody calls that function.
 
+### Equations on a constructed receiver
+
+The [example library](../tests/fixtures/where/parts/output-constraints.wy)
+implements `Family` for `Container<T>` with `Item = Entry<T>` and
+`Other = T`. A function may restrict which containers it accepts.
+
+```witchy
+fn read<T>(data: &Container<T>) -> U64 where Container<T>: Family<Item = Entry<U64>, Other = U64>:
+    return data.item().value
+```
+
+The [whole program](../tests/fixtures/where/output-equation-through-method.wy)
+passes a container of numbers. Its caller checks the equations for that
+particular container. The body can use `item()` as an `Entry<U64>`.
+The equation gives no conversion for a
+[separate field](../tests/fixtures/where/output-equation-unrelated-nested.refused.wy)
+whose type is `T`. A [different caller](../tests/fixtures/where/output-equation-caller.refused.wy)
+cannot choose a conflicting result.
+
+All equations in the same declaration must hold together. Requiring
+`Item = Entry<U64>` and `Other = Bool` would require two different
+values for `T`. Requiring `Item = T` would make `T` contain itself as
+a type argument. Both [conflicting requirements](../tests/fixtures/where/output-equation-conflict.refused.wy)
+and [cycles across receivers](../tests/fixtures/where/output-equation-mutual.refused.wy)
+fail when the compiler checks the declaration.
+
+### Type arguments and projected outputs
+
 Every argument to a trait alias must itself be a valid type. For
 example, `trait Ignore<V> = Core` makes no use of `V`, but
 `Ignore<Bounded<U64>>` still requires the bound of `Bounded`.

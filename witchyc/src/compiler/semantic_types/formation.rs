@@ -37,6 +37,7 @@ impl Types {
         items: &[a::Projection]) -> Result<Vec<Associated>> {
         self.remember_bounds(owner, names, bounds);
         let mut projections: Vec<Associated> = Vec::with_capacity(items.len());
+        let mut equations = None;
         for item in items {
             let p = Associated::read(self, item, owner, names)?;
             // Reference implementations cannot dispatch by lifetime.
@@ -54,16 +55,24 @@ impl Types {
             // declaration's types. Keep the equation and its slot intact
             // so the caller still checks the premise and supplies evidence.
             let reduced = if owner != IMPL && self.nominal(p.receiver).is_some()
-                && (slot(p.ty) || self.concrete(p.ty))
                 && let Some(impls) = self.formation.as_ref().and_then(|e| e.implementations.clone())
                 && let Ok(actual) = impls.project(self, p.receiver, &p.trait_name, &p.arguments, &p.name, None, 0) {
-                if let Ty::Param { index, .. } = p.ty {
+                if let Ty::Param { index, .. } = p.ty && slot(p.ty) {
                     Some((index as usize, actual))
                 } else {
-                    // Two closed answers cannot become equal through
-                    // any later substitution, even in an unused header.
-                    if self.concrete(actual) && actual != p.ty {
-                        return Err(error(crate::compiler::impls::bound_mismatch(self, p.receiver, &p.name, actual, p.ty)));
+                    if actual != p.ty {
+                        if self.concrete(actual) && self.concrete(p.ty) {
+                            return Err(error(crate::compiler::impls::bound_mismatch(self, p.receiver, &p.name, actual, p.ty)));
+                        }
+                        // All written equations must hold at the same
+                        // instantiation. Keep this check local to the
+                        // header. No caller or body learns a substitution.
+                        let check = equations.get_or_insert_with(|| coherence::Comparison::outputs(owner, names.len()));
+                        if !check.equate(self, actual, p.ty)? {
+                            let shown = |t| self.display_type(t, owner, names).unwrap_or_else(|_| "a type parameter".into());
+                            return Err(error(format!("conflicting or circular binding for `{}.{}`: this implementation gives `{}` where the declaration requires `{}`",
+                                shown(p.receiver), p.name, shown(actual), shown(p.ty))));
+                        }
                     }
                     None
                 }
@@ -91,6 +100,15 @@ impl Types {
             return *ty;
         }
         Ty::Param { owner, index: index as u32 }
+    }
+
+    /// Only an explicit equation can further constrain the implementation's
+    /// answer. A fresh output slot for a constructed subject has no such fact.
+    pub(in crate::compiler) fn written_output(&self, owner: FunctionId, ty: Ty) -> bool {
+        if owner == IMPL { return false; }
+        let Some(scope) = self.formation.as_ref().and_then(|e| e.scopes.get(&owner.0)) else { return false };
+        !matches!(ty, Ty::Param { owner: who, index } if who == owner
+            && scope.names.get(index as usize).is_some_and(|n| n.contains("#subject#")))
     }
 
     /// Add the family's own scalar and type binders only while reading

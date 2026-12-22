@@ -1,0 +1,12 @@
+import console
+import "parts/output-constraints.wy"
+
+fn read<T>(data: &Container<T>) -> U64 where Container<T>: Family<Other = U64>:
+    return data.other()
+
+fn relay<T>(c: &Container<T>) -> U64 where Container<T>: Family<Other = U64>:
+    return read(c)
+
+fn main(c: Console<Write>):
+    let data: Container<Bool> = Container(true)
+    c.print_int(relay(&data))

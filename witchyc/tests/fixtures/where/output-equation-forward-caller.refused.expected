@@ -1,0 +1,1 @@
+`Container<Bool>` gives `Bool` as its `Other`, and a `U64` is asked for here

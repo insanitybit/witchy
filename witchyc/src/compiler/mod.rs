@@ -93,6 +93,8 @@ mod input_tests;
 #[cfg(test)]
 mod carry_tests;
 #[cfg(test)]
+mod equation_tests;
+#[cfg(test)]
 mod invariant_tests;
 mod record_contract;
 mod record_value;

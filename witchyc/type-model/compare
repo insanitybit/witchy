@@ -360,6 +360,29 @@ for mutation in receiver owner input substitution result call alias argument con
     grep -q 'invalid projection path transcript' "$dir/carry-refusal"
 done
 
+t/test rust --incremental --lib compiler::equation_tests::equation_grid -- --ignored --exact --nocapture >"$dir/equation-test" || { tail -35 "$dir/equation-test"; exit 1; }
+grep '^equations-v1 ' "$dir/equation-test" >"$dir/equations-rust"
+test "$(wc -l <"$dir/equations-rust")" -eq 1944
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Equations.olean" witchyc/type-model/Equations.lean
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/EquationsGrid.lean "$dir/equations-rust"
+sed '/^equations-v1 0 0 4 false 0 /s/Container<T>/Container<U>/' "$dir/equations-rust" >"$dir/equations-receiver"
+sed '/^equations-v1 0 0 4 false 0 /s/Family/Another/' "$dir/equations-rust" >"$dir/equations-owner"
+sed '/^equations-v1 0 0 4 false 0 /s/Item=/Other=/' "$dir/equations-rust" >"$dir/equations-item"
+sed '/^equations-v1 0 0 4 false 0 /s/Entry<U64>/Entry<Bool>/' "$dir/equations-rust" >"$dir/equations-binding"
+sed '/^equations-v1 0 0 4 false 1 /s/U64|U64/Bool|U64/' "$dir/equations-rust" >"$dir/equations-call"
+sed '/^equations-v1 0 0 4 false 3 /s/caller/inconsistent/' "$dir/equations-rust" >"$dir/equations-stage"
+sed '1s/inconsistent/exhausted/' "$dir/equations-rust" >"$dir/equations-budget"
+sed '1d' "$dir/equations-rust" >"$dir/equations-missing"
+sed '1p' "$dir/equations-rust" >"$dir/equations-duplicate"
+for mutation in receiver owner item binding call stage budget missing duplicate; do
+    if cmp -s "$dir/equations-rust" "$dir/equations-$mutation" ||
+        LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/EquationsGrid.lean "$dir/equations-$mutation" >"$dir/equations-refusal" 2>&1; then
+        echo "output equations $mutation mutation missing or accepted" >&2
+        exit 1
+    fi
+    grep -q 'invalid output equation transcript' "$dir/equations-refusal"
+done
+
 t/test rust --incremental --lib compiler::traits_tests::capture_evidence::environments -- --ignored --exact --nocapture >"$dir/capture-test" || { tail -12 "$dir/capture-test"; exit 1; }
 grep '^capture-v1 ' "$dir/capture-test" >"$dir/capture-rows"
 LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Capture.lean "$dir/capture-rows"

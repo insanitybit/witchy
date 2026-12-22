@@ -800,3 +800,28 @@ The grid supplies normalized input equations and the concrete row
 implementation's output. It leaves source elaboration, validation of
 the implementation bodies and completeness of general normalization
 open. The ordinary compiler never runs this model.
+
+## Simultaneous equations on constructed receivers
+
+[Equations.lean](Equations.lean) interprets scoped slots and applications
+of free constructors as finite trees. The independent solver substitutes
+an equation into the remaining constraints, recording a list of
+bindings. A successful plan describes exactly the satisfying assignments.
+A conflict precludes every assignment. Permuting the constraints preserves
+the solution set on completed runs. Exhaustion has a separate result.
+
+[EquationsGrid.lean](EquationsGrid.lean) checks the caller separately.
+The `equations-v1` comparison observes two written outputs on one or
+two receivers, in both orders, with nine alternatives for each answer.
+Each declaration is also tried with three concrete callers. Rust emits
+the scoped receiver, trait, item, binding and caller substitutions on
+success. The 1,944 decisions include 288 successes, 1,200 inconsistent
+headers and 456 failures at the call. Nine mutations alter fields or
+the refusal stage, claim exhaustion, omit or duplicate a record.
+
+The model assumes the scoped constructor identities and the output
+terms supplied by a single known implementation. Its soundness results
+cover completed walks on those terms. Recovering the terms from source,
+selecting the implementation, checking what each body does, proving
+termination within resource limits and combining the rule with open
+rows and arithmetic remain separate obligations.

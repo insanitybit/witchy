@@ -1,0 +1,8 @@
+import console
+import "parts/output-constraints.wy"
+
+fn read<T>(data: &Container<T>) -> U64 where Container<T>: Family<Item = Bool>:
+    return 42
+
+fn main(c: Console<Write>):
+    c.print_int(42)

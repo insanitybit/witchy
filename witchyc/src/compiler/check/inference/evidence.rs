@@ -105,7 +105,7 @@ impl<'scope> Checker<'scope> {
         };
         if self.layouts.unify(projection.ty,actual,sig.definition,solved).is_err() {
             let asked=self.layouts.partial(projection.ty,sig.definition,solved)?.unwrap_or(projection.ty);
-            if let (Ty::Param { owner: a, index: i }, Ty::Param { owner: b, index: j }) = (actual, asked)
+            let scoped = if let (Ty::Param { owner: a, index: i }, Ty::Param { owner: b, index: j }) = (actual, asked)
                 && a == self.definition && b == self.definition
                 && let (Some(found), Some(wanted)) = (self.generics.get(i as usize), self.generics.get(j as usize))
             {
@@ -113,9 +113,12 @@ impl<'scope> Checker<'scope> {
                     return Err(error(format!("associated family mismatch: the call requires `{}` but was given `{}`",
                         self.show_type(actual), self.show_type(asked))));
                 }
-                let (found, wanted) = (self.show_type(actual), self.show_type(asked));
-                if !found.contains('#') && !wanted.contains('#') {
-                    let receiver = self.show_type(of);
+                true
+            } else { false };
+            if scoped || (!self.layouts.concrete(of) && self.layouts.nominal(of).is_some()
+                && !projection.name.starts_with('#')) {
+                let (receiver, found, wanted) = (self.show_type(of), self.show_type(actual), self.show_type(asked));
+                if [&receiver, &found, &wanted].iter().all(|s| !s.contains(['#', '?'])) {
                     return Err(error(format!("associated type mismatch in what `{receiver}` supplies as its `{}`: expected `{wanted}`, found `{found}`", projection.name)));
                 }
             }

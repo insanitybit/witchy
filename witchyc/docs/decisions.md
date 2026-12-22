@@ -10741,3 +10741,37 @@ obligations. Lean proves that the result of a checked path is unique
 and the carried bounds are well formed. Transferring their truth to
 a caller requires the input facts and the parent and output contracts
 to hold. Validation of a transcript leaves those obligations explicit.
+
+## Check output equations together in the declaring scope (2026-12-22)
+
+A selected nominal implementation may determine a visible output such
+as `Entry<T>` even before the caller supplies `T`. Two different closed
+answers already conflict. Comparing only closed answers overlooked
+`Entry<T> = Bool`, `Entry<T> = T` and contradictions involving multiple
+outputs of the same receiver.
+
+The comparison in `semantic_types/coherence.rs` separates the parameter
+slots of two implementation headers. For equations within one declaration
+it gives both sides the same slots and retains the bindings across
+equations. Constructor comparisons descend into arguments. A slot
+cannot occur in its own replacement. The check allocates its binding
+table on the first unequal open pair. Exhausting the 16,384-step walk
+budget fails the declaration. The corresponding limit on checking
+implementation overlap conservatively retains possible overlap.
+Open arithmetic and row tails still need their own checks at application.
+
+Temporary bindings are local to that consistency check. The written
+equation is available on its receiver, trait application and output.
+For example, a method whose result is the constrained output can pass
+it to a function of that type. A direct field of the generic parameter
+keeps its original type. At a call the selected implementation must
+still satisfy every written binding. Replacing an unconstrained output
+slot with a known answer and admitting a written constraint are separate
+operations. See `where/output-equation-*`.
+
+The offline equation model proves a characterization of all solutions
+on finite terms over free constructors when its evaluator finishes.
+It also proves that an accepted caller may use each supplied equation.
+This assumes the chosen implementation, declared terms and scope. The
+work bounds of the Rust traversal, translation, visibility, body proofs,
+open rows and symbolic arithmetic are outside that result.
