@@ -682,11 +682,15 @@ and the [Wasmtime host](wasm-production-build.md).
 | Literal defaults, argument labels and caller-site defaults | [functions](wasm-functions.md), [package tests](#package-tests) |
 | Type arguments written at a call (`zero<U64>()`, `value.method<Bool>(x)`) | [Generic functions](wasm-generic-functions.md#type-arguments-written-at-a-call) |
 | Generic functions and records, the kind `Any`, `T: 'static`, type arguments that borrow (a view, a closure or generator that borrows, a sum that holds a reference), trait bounds, associated types with lifetimes (`type Item<'a>`), `impl Trait`, and blanket implementations | [Generic functions](wasm-generic-functions.md), [generic records](wasm-generic-records.md), [traits](wasm-traits.md), [type arguments that borrow](wasm-views.md#a-view-as-a-type-argument) |
-| Const parameters: a function, a type, a trait or an impl generic over a whole number, written out for each use | [Const parameters](wasm-const-generics.md) |
+| U64 and Bool parameters, defaults, inferred array lengths and checked linear sizes | [Const parameters](wasm-const-generics.md) |
+| Bounds on data declarations, aliases, qualified projections, associated constants and output defaults | [Traits](wasm-traits.md#constructed-receivers-in-data-and-impl-declarations), [constants](wasm-generic-functions.md#associated-constants) |
+| Families with type, lifetime and const arguments, higher-ranked lifetime bounds and opaque results | [Families](wasm-generic-functions.md#associated-families-with-type-and-constant-arguments), [lending](wasm-generic-functions.md#a-bound-for-every-step), [opaque aliases](wasm-generic-functions.md#giving-an-opaque-result-a-name) |
+| Record and sum rows, named scalar refinements | [Rows](wasm-generic-functions.md#rows-of-fields-and-tags), [refinements](wasm-generic-functions.md#named-ranges-and-nonzero-values) |
+| Borrowed dynamic views and static extension methods, exact and structural specialization | [Dynamic interfaces](wasm-generic-functions.md#borrowing-a-dynamic-interface), [concrete cases](reference-dispatch.md#choose-a-body-after-substitution) |
 | Traits with type parameters and associated types, several impls of one trait for a type chosen by the trait's arguments, and lifetimes on a trait's method | [Traits](wasm-traits.md) |
 | Methods, equality, ordering, and operators through traits with an `Output` | [Methods](wasm-methods.md), [traits and operators](wasm-traits.md#operators) |
 | Nominal records, aliases, tuples, structural records, sums, and anonymous unions | [Data types](#records-sums-and-tuples), [sums](wasm-sums.md), [anonymous unions](wasm-unions.md) |
-| Target-dependent branches with `static if` | [Target selection](wasm-derive.md#target-selection-in-ordinary-code) |
+| Target and generic constant branches with `static if` | [Target selection](wasm-derive.md#target-selection-in-ordinary-code), [generic arms](wasm-const-generics.md#selecting-an-arm) |
 | Derives, imported recipes, `by:` and `for:`, and compile-time iteration over fields and variants | [Derive recipes](wasm-derive.md#recipes-from-a-module), [sum recipe fixture](../tests/fixtures/derive/recipe-variants.wy) |
 | `HashKey`, `Equivalent<K>`, and query types by reference | [Key law](wasm-derive.md#the-key-law), [KeyMap](library-collections.md#import-keymap-librarywasm-keymapwy) |
 | Match guards, nested patterns, `if let`, `while let`, conditional expressions, and value-producing blocks | [Sums and matching](wasm-sums.md), [value-producing blocks](wasm-choose.md) |
@@ -698,7 +702,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | Values made in place and never moved (`impl !Move`, `T: ?Move`, `memory.try_box_with`, `memory.address`) | [Values that never move](wasm-references.md#values-that-never-move-move), [the wait queue](wasm-scheduler-waiters.md), [fixtures](../tests/fixtures/immovable/) |
 | Records whose fields borrow a sibling's heap contents (`'self.field`), and `StableDeref` | [Self-borrowing records](wasm-references.md#a-record-that-borrows-its-own-field), [`StableDeref`](library-stable-deref.md), [fixtures](../tests/fixtures/self-reference/) |
 | Arrays, indexed places, slice and sub-slice loans, and views that carry loans | [Indexing](wasm-index.md), [slices](design-slices.md), [views](wasm-views.md) |
-| `brand`, `Fresh` issuance, `Brand` inference, restricted escape, and graph nodes and tables | [Brands](#brands-and-scoped-type-identity), [graph API](design-brands.md#the-graph-library), [proposals](design-brands.md#proposed-extensions) |
+| `brand`, `Fresh` issuance, `Brand` inference, restricted escape, and graph nodes and tables | [Brands](#brands-and-scoped-type-identity), [graph API](design-brands.md#the-graph-library), [storage and reuse](design-brands.md#storage-reuse-and-ownership) |
 | Pools of values reached by storable, branded ids with 32-bit generations (`import pool`: `Pool<G, T>`, `Id<G>`) | [Pools](library-pool.md), [pool fixtures](../tests/fixtures/pool/) |
 | Arenas: values lent `&mut` through `&arena`, disposed of together (`import arena`: `Arena<T>`) | [Arenas](library-arena.md), [arena fixtures](../tests/fixtures/arena/) |
 | One aliased structure changed through a single branded token (`import ghost`: `GhostToken<G>`, `GhostCell<G, T>`, `borrow_mut2`) | [GhostToken and GhostCell](library-ghost.md), [ghost fixtures](../tests/fixtures/ghost/) |
@@ -707,6 +711,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | Sealed types, constructor privacy, and representation invariants | [Sealed types](#sealed-types-and-invariants) |
 | Function values, inferred closure types, captures, closures used once, `fn` and `once fn` as bounds and as the trait of an impl (several on one type), and `nosuspend` on a function's, impl's or `gen fn`'s type parameter | [Closures](wasm-closures.md) |
 | `gen fn`, `yield`, generator methods, nested generators, and generators that hold a sequence or a function value | [Generators](wasm-generators.md) |
+| `noalloc`, `noblock`, `noreentry` and `nosuspend` on calls and callbacks | [Checking execution effects](#checking-execution-effects) |
 | Tasks, suspension, and `nosuspend` | [Tasks](wasm-tasks.md), [task groups and the scheduler](wasm-task-groups.md), [channel](wasm-channel.md), [task exchange](wasm-task-exchange.md), [HTTP server](wasm-http-server.md), [HTTPS client](wasm-http-client.md), [tasks that borrow](wasm-borrowed-tasks.md), [shared cells](wasm-shared.md), [suspension rules](design-async.md) |
 | Parallel work, transfer and sharing | [Threads, scoped slices, worker queues, `!Send` and `!Sync`](parallel.md), [movable tasks and thread channels](cores.md) |
 | Contracts, `old`, loop invariants, `assert`, lemmas, named predicates, and guarded clauses | [Contracts](#contracts-and-proofs), [proof models](wasm-proofs.md), [named predicates](wasm-spec-predicates.md) |
@@ -732,16 +737,16 @@ settings. [Wasm memory limits](wasm-memory-sizes.md) · [Native target](native-b
 | Declarations in a program | 4096 | |
 | Record, array, sum and pointee layouts (every instance of a generic type counts) | 4096 | fewer distinct instances |
 | Fields of a record | 32 | nest a record |
-| Numbers a record holds in all (a slot each: an array field counts per element) | 256 | keep a long array in a `Vec` |
-| Elements of a fixed array | 256 | a `Vec` |
+| Scalar slots in a record, including array fields | 256 | an array of more than 256 bytes uses one slot per group of eight |
+| Elements of a fixed array | 1 through 256, plus multiples of eight through 1024 for `U8` | use a `Vec` for other lengths |
 | Numbers a sum value holds, every variant's and the tag | 256 | box the large variant, or hold a `Vec` |
 | Numbers in a function's parameters, and in its result | 256 each | pass a reference; return through `&mut` |
-| Locals outside the frame | 256 numbers | index a large array in place |
+| Wasm locals outside the frame | 1024 numbers | index a large array in place |
 | Nesting of blocks and expressions | about 60 levels | name the inner part |
 | Module the engine loads by default | 64 KiB (`--module-bytes`) | |
 
 [Nested references and concrete dispatch](reference-dispatch.md) covers borrowing a slot,
-implicit receiver reads, shared projections and exact generic cases.
+implicit receiver reads, shared projections and exact and structural generic cases.
 
 A closure that holds a capability is not given to generic code as a type argument: the generic
 signature would not show what it may do. So an adapter over an adapter whose closure holds one is

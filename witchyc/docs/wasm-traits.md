@@ -63,17 +63,17 @@ implements no trait of the program's
 
 ## How
 
-There is no dictionary and no dynamic dispatch. A trait method is a function
-`Trait.method<Self>` with no body. Generic functions are checked once against
-it, like any generic call. When the compiler makes the concrete instance of a
-generic function, `Self` and the trait's arguments are known, and the call
-becomes a call of that impl's method. The emitted Wasm has only direct calls.
+An ordinary generic call uses static dispatch. The compiler checks the
+caller against the trait signature, including the declared inputs,
+outputs, contracts and effects. It checks each implementation against
+that signature. When the arguments become concrete, the selected call
+uses the implementing method or an applicable default. Constraints
+alone cannot choose between two overlapping implementations.
 
-`src/compiler/methods.rs` checks an impl against its trait (same parameters and
-result with `Self` replaced, every method present, none extra).
-`src/compiler/impls.rs` holds every impl by its trait and type and finds the
-one for a type and argument list; `check/traits.rs` asks it at calls and
-`instances.rs` when it replaces them.
+A [borrowed dynamic view](wasm-generic-functions.md#borrowing-a-dynamic-interface)
+requires a `dyn trait` declaration. A call through the view chooses the
+implementation at runtime, including when a generic helper forwards it.
+The type of the view fixes the interface and its operations.
 
 ## Refusals
 
@@ -400,10 +400,11 @@ impl<T: Any + Area> Area for &T:
         return inner.area()
 ```
 
-A trait is implemented for every `&T`, and separately for every `&mut T`, with the bounds on
-`T` an impl for `Vec<T>` would have. It is found by the kind of reference, as another is by
-the type's name, so there is one of each and it stays a lookup. An impl for `&U64` alone is
-refused, as one for `Vec<U64>` alone is. A slice is its own type: `&[T]` is not `&T`.
+A trait can have a generic implementation for `&T` and a separate
+one for `&mut T`. The same overlap checks apply as for named types.
+An [implementation for one reference type](../tests/fixtures/traits/one-instance.wy)
+cannot coexist with a blanket one covering the same inputs.
+A slice `&[T]` has its own type.
 
 `r.area()` on an `r: &Square` still calls `Square`'s, the nearer one; the reference's own is
 used where a type parameter is given the reference (`twice(&r)` of `twice<T: Area>(x: &T)`)
@@ -413,10 +414,11 @@ kinds, doing nothing, which is how a container of references is discarded
 
 ## What traits leave out
 
-No trait objects: every call names the body it runs, so its cost and what it may do are known where
-it is compiled. A trait
-method's contract speaks of its numbers, its result and pure methods of `self` ("Contracts on
-trait methods" below).
+A bound alone provides no runtime view. Dynamic dispatch requires a
+borrow and an interface whose methods can be called through it.
+Generic methods and methods returning `impl Trait` require static
+dispatch. A contract can refer to scalar arguments, the result and
+pure methods of `self`. See [contracts on trait methods](#contracts-on-trait-methods-2026-11-17).
 
 ## `Eq` and `==` (2026-11-15)
 
@@ -952,8 +954,8 @@ is refused at once (`generic inference complexity limit`: give its parts names w
 
 ## Concrete cases
 
-A [specialized function or inherent method](reference-dispatch.md#choose-a-body-for-an-exact-type)
-can supply a body for a concrete argument list. The generic declaration determines
+A [specialized function or inherent method](reference-dispatch.md#choose-a-body-after-substitution)
+can supply an exact or structural case. The generic declaration determines
 the caller's bounds and result type. Trait lookup still chooses one implementation.
 The source authority report conservatively follows every case of a reachable fallback.
 
@@ -1000,7 +1002,13 @@ can pass its own guarantee to `emit`. A caller with `Event<U64>` must
 supply `Encode` for that event. An implementation for `U64` alone would
 leave the call unsatisfied. A reference can have its own requirement,
 as in `where &T: Tag`. See `where/constructed.wy` and `where/ref-dot.wy`.
-This form currently accepts trait inputs and excludes output bindings.
+A bound can also fix an output. For example, `Parcel<M>: Mark<Output = Bool>`
+[refuses a parcel producing U64](../tests/fixtures/lifetimes/constructed-associated-conflict.refused.wy).
+For a projected result from a reference, keep the subject's lifetime.
+[This function](../tests/fixtures/lifetimes/nested-reference-projection.wy)
+can return a value from the first reference. Substituting the
+[second reference](../tests/fixtures/lifetimes/nested-reference-projection-wrong.refused.wy)
+would lend the wrong input.
 
 ### Constructed receivers in data and impl declarations
 

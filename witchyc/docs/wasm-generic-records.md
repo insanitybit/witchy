@@ -1,85 +1,80 @@
-# Generic copyable records in direct Wasm
+# Generic records
 
-Source record templates can be specialized with the existing non-unit copyable
-scalar, record and fixed-array types. Constructors use a concrete expected type:
+A record can name its type arguments, take them from the fields of a
+constructor or get them from a later use.
 
-```text
-type Box<T>:
+```wy
+import console
+
+type Packet<T>:
     value: T
 
 type Pair<A, B>:
     first: A
     second: B
 
-fn boxed(x: U8) -> Box<U8>:
-    return Box(x)
+fn packet(x: U8) -> Packet<U8>:
+    return Packet(x)
 
 fn main(console: Console<Write>):
-    let p: Pair<Box<U8>, [U16; 2]> = Pair(boxed(3), [10, 20])
+    let p: Pair<Packet<U8>, [U16; 2]> = Pair(packet(3), [10, 20])
     console.print_int(U8.to_u64(p.first.value))
+    let q = Packet(42)
+    let n: U8 = q.value
+    console.print_int(U8.to_u64(n))
 ```
 
-The same descriptor supplies field types, scalar slots, aligned layout metadata,
-and direct-call argument/result shapes. Records execute as Wasm locals and
-multi-value calls. No additional runtime representation, allocation or memory
-access is introduced. The source names `Box` and `Pair` have no special meaning.
+Here the result of `packet` specifies its constructor's argument.
+The field read fixes the type of `q`. Removing both uses of `q` leaves
+an undetermined record parameter. A bare number in a constructor
+doesn't choose that parameter's width on its own. Once a typed local
+supplies the value, `Packet(n)` works without any later use.
+See [typed fields](../tests/fixtures/generic/constructed.wy) and
+[undetermined fields](../tests/fixtures/generic/constructed-open.refused.wy).
+`Packet<U8>` and `Packet<U16>` are distinct. Records of different
+names are distinct even when they have the same fields.
 
-A local annotation, function parameter/result, or an enclosing aggregate field
-can supply constructor context. Without one, the field values settle the type
-when their own types are known: `Pair(first, flag)` with `first: U64` and
-`flag: Bool` is a `Pair<U64, Bool>`, and `Pack(data, 0)` with
-`data: Allocation<U64>` is a `Pack<U64>` (2026-11-15,
-`tests/fixtures/generic/constructed.wy`). A bare literal settles nothing, so
-`let x = Box(1)` is still refused and asks for the type to be written.
-Existing bound values keep their concrete widths. `Box<U8>` and `Box<U16>` are
-distinct types even when a particular value fits both. Different record names
-remain nominally distinct. Repeated identical applications share one concrete
-layout; argument identity includes scalar width and nested aggregate identity.
-The specialization sequence and resulting descriptor IDs are deterministic for
-the same source, not stable across unrelated source edits.
+## Bounds and storage
 
-## Template validation and specialization
+An ordinary type parameter supplies a copied value. Use `T: Any` to
+admit a move-only value. The record's fields determine what it owns,
+what it borrows and how it can be used. Follow the rules for
+[owners](language.md#owners) and [borrowed fields](wasm-views.md).
+An indirection such as a vector permits a
+[recursive tree](../tests/fixtures/generic/unused-tree.wy).
+A [cycle in inline storage](../tests/fixtures/generic/unused-cycle.refused.wy)
+fails even when unused.
 
-Every selected template is structurally validated, including unused templates.
-Validation checks duplicate/reserved names, distinct parameters, duplicate fields,
-reference existence and arity, supported field forms and recursive dependencies.
-Parameter names cannot collide with declared record names or the supported
-reserved scalar/Console/main names. Substitution uses a separate local parameter
-environment, never textual replacement. Borrowed, owning, slice, unit-field,
-invariant and unknown types fail closed. Recursive template dependencies are
-unsupported, including conservative refusals where a phantom parameter could
-otherwise make a cycle finite. Finite nested applications such as
-`Box<Box<U8>>` are supported.
+```wy
+type Request<I: Read<K>, K>:
+    source: I
+    key: K
+    saved: I.Out
+```
 
-Template validation uses symbolic minimum slot counts: a non-unit copyable
-parameter occupies at least one scalar slot. It does not manufacture layouts
-using arbitrary parameter choices and does not assert that every possible
-specialization satisfies the limits. Concrete requested specializations must
-also pass the complete existing flat-shape and storage-layout checks. An unused
-`Pair<T>` can be valid while a later `Pair<[U8; 129]>` exceeds the 256-slot bound.
+The bound lets the field name the output of this particular
+`Read<K>`. Forming the type checks the bound. Receiving a request
+provides the same guarantee after substitution. A single reader can
+supply [different outputs for different keys](../tests/fixtures/where/bounded-head.wy).
+A [where clause](wasm-traits.md#constructed-receivers-in-data-and-impl-declarations)
+can require a trait on a whole constructed type. Records, sums and
+aliases also accept [constant arguments](wasm-const-generics.md#records-sums-and-aliases)
+and [trailing defaults](wasm-const-generics.md#defaults).
 
-Template limits are eight parameters, 1..32 fields, nesting depth 16 and 4096
-type visits per selected template. Concrete source-type nesting is bounded by
-16, and the existing active-record nesting bound remains 16. An array on its own
-holds 1..256 elements; a record or sum, and a function's parameters and result, hold at most
-256 numbers.
-At most 128 concrete aggregate descriptors exist across records and arrays;
-this also bounds record specialization count. Limits fail closed before emission.
+## Checking and layout
 
-`selected_types` continues to list all selected record names. The coordinator's
-additive `generic_record_templates` receipt field records each generic template's
-name, parameters and `structural-copyable-template` validation status. Concrete
-specializations alone appear in `aggregate_layouts`, with record identities
-containing every concrete argument. Unused generic templates create no aggregate
-layout. The additive field is omitted when there are no generic templates, so
-existing nongeneric receipts retain their format. Template coverage is not a
-proof admission or a proof that all possible specializations are executable.
+The compiler checks a template's parameter scope, field names, type
+applications and minimum storage even if the program never requests a
+layout. It checks the complete shape again for each concrete layout.
+A template can be valid while one application exceeds a layout limit.
+Template validation allows eight type parameters, 1 to 32 fields,
+depth 16 and 4096 type visits. See the [layout limits](language.md#limits-that-remain)
+for arrays, slots and the shared descriptor budget.
 
-## Remaining work
-
-Generic functions, owning storage, regions/loans, unsafe primitives, allocation,
-Vec/String and reusable generic proof admission remain unsupported. Runtime
-contracts and unsupported proof forms still fail closed through their existing
-checks. This change neither weakens those checks nor establishes the full
-Witchy-to-Wasm ownership or proof milestones. The separate scalar lemma slice
-retains its own exact supported scope.
+The Wasm layout records flattened slots, storage alignment and offsets.
+A repeated application reuses the descriptor. The receipt's
+`generic_record_templates` lists the template validation result
+(`structural-copyable-template` or `structural-owning-template`).
+`aggregate_layouts` contains the requested concrete layouts.
+Validating a template does not establish a program contract or
+guarantee every application fits.

@@ -1,11 +1,10 @@
-# Generic functions over Copy storage
+# Generic functions
 
-Generic functions extend the existing logical-body path. Each selected source
-body is checked once, including unused generic definitions and unchosen branches.
-Concrete clients instantiate that checked body without reparsing, AST retyping,
-ownership replay or Lean invocation per instance. Focused Rust/Node checks and
-independent review qualify this local slice, including a real scalar-proof
-artifact control. That control does not prove generic function or Vec contracts.
+The compiler checks a generic body against its declared bounds, even if
+the program never calls it. A concrete call instantiates the checked
+body. Instance selection, target layouts and any remaining obligations
+must succeed before publication. Repeated calls with the same arguments
+can share code.
 
 ```text
 fn id<T>(value: T) -> T:
@@ -17,30 +16,34 @@ fn main():
     let same_word = id(word)
 ```
 
-Type parameters are scoped by FunctionId and parameter index. The fixed initial
-family is Copy, non-unit/nonzero storage with alignment at most eight. A parameter
-has these semantic constraints, never a guessed U8/zero-width layout. Under `T: Any`
-owners are type arguments too, and `()` is one. A `&` reference or a view is a type argument
-for any type parameter not bounded `'static`, and the body reads a value of `T` as one that
-borrows what its caller lent ([wasm-views.md](wasm-views.md#a-view-as-a-type-argument)). Record template parameter
-scope remains separate. Duplicate/conflicting parameter names and generic main
-refuse. Existing source function contracts, invariants and unsafe features remain
-refused; generic ownership checking does not prove Vec functional contracts.
+Type parameters belong to the declaring function and have a position
+in its parameter list. Renaming a parameter preserves its identity.
+A plain `T` permits copying. Use `T: Any` to allow owners and `()`.
+A parameter can also stand for a [borrowed value](wasm-views.md#a-view-as-a-type-argument)
+unless a bound such as `'static` excludes the borrow. A body may use
+the operations guaranteed by its bounds. Copying alone gives no method
+for arithmetic, equality or field access.
+
+A generic function can have contracts. The checker distinguishes
+the caller's obligation from the proof of the body, including on
+[trait methods](wasm-traits.md#contracts-on-trait-methods-2026-11-17).
+A successful type check alone establishes neither.
 
 ## Inference without argument effects
 
-Calls gather unique substitutions from expected result and all argument semantic
-types before actual argument checking. An earlier literal can receive its type
-from a later typed argument. Nested calls can use the surrounding expected type.
-An uncontextual literal-only `id(1)` refuses ambiguity rather than guessing a
-width. Phantom result parameters that no context/argument constrains also refuse.
-Conflicting typed arguments refuse as a type mismatch.
+A result annotation, a typed argument or a later use can supply a
+type. For example, `let x = id(1)` followed by `let b: U8 = x`
+makes the argument a byte. With no other constraint, `id(1)` uses
+the default number type U64. A parameter that occurs only in an
+unconstrained result needs an annotation or an explicit type
+argument. See also [constructor inference](wasm-generic-records.md)
+and [later uses](#type-arguments-from-a-later-use).
 
-Inference changes no Flow/loan state and performs no source evaluation. Actual
-arguments are checked once in source order under the solved types and existing
-call loans. Generic record constructors retain their requirement for matching
-expected record context. No numeric/equality operation or field access on an
-arbitrary T is justified by the Copy-storage family; carrying/copying T is valid.
+Inference gathers constraints without evaluating expressions or
+changing loans. Once a type is known, only constraints that depend on
+it need another look. Ordinary argument checking still happens once
+in source order. A conflicting argument or later use fails even if
+another use has already determined the type.
 
 ## Constraints and recursive instances
 
