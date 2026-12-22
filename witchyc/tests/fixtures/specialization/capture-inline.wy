@@ -1,0 +1,19 @@
+import console
+type Hold<T>:
+    item: T
+
+type Wrap<T: Any>:
+    item: T
+
+fn tag<T>(value: &T) -> U64:
+    0
+
+specialize<Wrap<Hold<T>>> fn tag<T>(value: &Wrap<Hold<T>>) -> U64:
+    let item: T = value.item.item
+    1
+fn forward<T>(v: &T) -> U64:
+    tag(v)
+
+fn main(console: Console<Write>):
+    let w: Wrap<Hold<Bool>> = Wrap(Hold(true))
+    console.print_int(forward(&w))

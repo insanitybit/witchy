@@ -1,0 +1,10 @@
+type Wrap<T: Any>:
+    number: U64
+
+fn tag<T>(value: &T) -> U64:
+    0
+
+specialize<Wrap<T>> fn tag<T>(value: &Wrap<T>) -> U64:
+    1
+fn main():
+    return

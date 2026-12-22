@@ -1,0 +1,10 @@
+type Pair<T, U>:
+    left: T
+    right: U
+
+fn tag<A, B: Any>(x: &A, y: &B) -> U64:
+    0
+specialize<Pair<T, Bool>, V> fn tag<T, V>(x: &Pair<T, Bool>, y: &V) -> U64:
+    1
+fn main():
+    return

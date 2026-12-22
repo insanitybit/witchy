@@ -242,6 +242,14 @@ impl Types {
         crate::parser::const_generics::scalar_bound(data.bounds.get(i)?)
     }
 
+    /// Only a checked formation premise can supply the Copy fact on
+    /// its own. Ordinary unbounded storage slots can contain owners.
+    pub(in crate::compiler) fn data_requires_copy(&self, name: &str, i: usize) -> bool {
+        let Some(data) = self.formation.as_ref().and_then(|env| env.declarations.get(name)) else { return false };
+        data.bounds.get(i).is_some_and(|bounds| !bounds.is_empty()
+            && !data.any[i] && crate::parser::const_generics::scalar_bound(bounds).is_none())
+    }
+
     fn scalar_kind(&self, ty: Ty) -> Option<&'static str> {
         if let Ty::Param { index, .. } = ty {
             let (_, scope) = self.formation_scope(ty)?;

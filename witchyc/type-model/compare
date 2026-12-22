@@ -7,7 +7,21 @@ lean_bin=$(sh witchyc/scripts/bootstrap-lean.sh)
 "$lean_bin/lean" -R witchyc/type-model -o "$dir/Scope.olean" witchyc/type-model/Scope.lean
 "$lean_bin/lean" -R witchyc/type-model -o "$dir/Size.olean" witchyc/type-model/Size.lean
 "$lean_bin/lean" witchyc/type-model/Bytes.lean
-"$lean_bin/lean" witchyc/type-model/Dispatch.lean
+"$lean_bin/lean" -R witchyc/type-model -o "$dir/Dispatch.olean" witchyc/type-model/Dispatch.lean
+t/test rust --incremental --lib compiler::instances::cases::evidence::grid -- --ignored --exact --nocapture >"$dir/case-test" || { cat "$dir/case-test"; exit 1; }
+grep '^case-v1 ' "$dir/case-test" >"$dir/case-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/CaseSlot.lean "$dir/case-rust"
+sed 's/^case-v1 4 exact$/case-v1 4 case U64/' "$dir/case-rust" >"$dir/case-order"
+sed 's/^case-v1 8 case Bool$/case-v1 8 case U64/' "$dir/case-rust" >"$dir/case-slot"
+sed 's/^case-v1 64 copy$/case-v1 64 fallback Bool/' "$dir/case-rust" >"$dir/case-copy"
+sed 's/^case-v1 256 move$/case-v1 256 fallback Bool/' "$dir/case-rust" >"$dir/case-move"
+for mutation in order slot copy move; do
+    if LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/CaseSlot.lean "$dir/case-$mutation" >"$dir/case-refusal" 2>&1; then
+        echo "incorrect specialization $mutation accepted" >&2
+        exit 1
+    fi
+    grep -q 'invalid case transcript' "$dir/case-refusal"
+done
 "$lean_bin/lean" --run witchyc/type-model/Inference.lean >"$dir/infer-lean"
 t/test rust --incremental --lib compiler::traits_tests::inference_grid -- --ignored --exact --nocapture >"$dir/infer-test" || { cat "$dir/infer-test"; exit 1; }
 grep '^infer-v1 ' "$dir/infer-test" >"$dir/infer-rust"

@@ -1,0 +1,14 @@
+import console
+type Node:
+    mark: U64
+impl !Move for Node
+
+type Probe<T: ?Move>:
+    n: U64
+fn tag<A: Any>(value: &A) -> U64:
+    0
+specialize<Probe<T>> fn tag<T: Any>(value: &Probe<T>) -> U64:
+    value.n
+fn main(console: Console<Write>):
+    let p: Probe<Node> = Probe(42)
+    console.print_int(tag(&p))

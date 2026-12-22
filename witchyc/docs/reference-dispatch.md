@@ -77,7 +77,18 @@ An empty `Vec<U8>` gives 2, an empty `Vec<U64>` gives 1 and a Boolean
 gives 0. Structural parameters bind once within the input patterns.
 Two structural cases cannot intersect, even when an exact case would win
 at the intersection. Scope identities, lifetimes and authority cannot
-select a case. Use `Any` to admit elements that own storage.
+select a case.
+
+Every type that could bind a case parameter must be allowed by that
+parameter. For example, `Vec<T>` can hold owners, so the case above
+needs `T: Any` even if all current calls use bytes. When a fallback
+requires a copied value, each [inline field](../tests/fixtures/specialization/capture-inline.wy)
+and sum payload of the value is copied. A [marker](../tests/fixtures/specialization/capture-phantom.refused.wy)
+that only names `T` supplies no such guarantee. If a marker also admits
+types that cannot move, use [`T: Any + ?Move`](../tests/fixtures/specialization/capture-pinned.wy).
+The case can use [bounds established by the input](../tests/fixtures/specialization/capture-bounded.wy).
+Adding an independent trait requirement to the case is an error, even
+if the program never calls it.
 
 The fallback supplies the preconditions and postconditions. Each case must
 prove the inherited guarantees and may add no preconditions. Purity and

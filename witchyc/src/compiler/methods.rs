@@ -1634,7 +1634,8 @@ fn check_cases(declarations: &mut [a::Declaration]) -> Result<(), Diagnostic> {
         if base.module != case.module || base.required || base.generics.iter().filter(|n| !n.contains('.')).count() != keys.len() {
             return Err(refuse(&case.span, "specialize all parameters of a generic fallback in this module"));
         }
-        if case.bounds.iter().any(|b| !b.is_empty()) || !case.predicates.is_empty() || case.nosuspend.contains(&true) {
+        if case.bounds.iter().take(case.inherited).any(|b| !b.is_empty())
+            || (case.inherited != 0 && !case.predicates.is_empty()) || case.nosuspend.contains(&true) {
             return Err(refuse(&case.span, "structural case parameters cannot add requirements"));
         }
         if base.bounds.iter().flatten().any(|b| matches!(b.as_str(), "Brand" | "Fresh")) {

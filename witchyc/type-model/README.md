@@ -42,6 +42,19 @@ for a valid table. The table assumes the structural predicates and exact
 keys. Checking a structural pattern, ruling out intersections and proving
 the selected body meets its interface remain separate obligations.
 
+`CaseSlot.lean` models copy and move permissions for structural
+specialization. `check_sound` proves by induction on the storage
+pattern that every admitted, well-formed argument satisfies all the
+captured slots. This includes inline pairs, marker arguments, data
+formation premises and immovable arguments. `selected_body` transports
+a supplied body predicate through coherent selection. The proof
+requires that each possible body satisfies the predicate. The
+`case-v1` comparison reads the compiler's reached definition and
+concrete argument for 512 direct and forwarded examples. It mutates
+priority, substitution and each of the two refusal reasons. Deriving
+storage shapes from declarations and proving the bodies' contracts
+remain outside this comparison.
+
 `Inference.lean` describes one slot after collecting equalities. Integer
 hints request fallback only. Literal admissibility and representation
 checks follow slot selection. The lemmas `read_neutral`, `solved_iff` and

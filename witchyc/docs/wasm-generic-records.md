@@ -36,9 +36,14 @@ names are distinct even when they have the same fields.
 
 ## Bounds and storage
 
-An ordinary type parameter supplies a copied value. Use `T: Any` to
-admit a move-only value. The record's fields determine what it owns,
-what it borrows and how it can be used. Follow the rules for
+In a function, plain `T` supplies a copied value. Use `T: Any` to
+accept a move-only value. An unbounded storage slot in a data
+declaration can already hold an owner, as in `Vec<Vec<U64>>`.
+For a trait bound on the slot, write `T: Any + Trait` to admit owners
+implementing that trait. The record's fields determine what it owns,
+what it borrows and how it can be used. A
+[marker](../tests/fixtures/specialization/capture-marker.wy) can name
+an owner without storing it. Follow the rules for
 [owners](language.md#owners) and [borrowed fields](wasm-views.md).
 An indirection such as a vector permits a
 [recursive tree](../tests/fixtures/generic/unused-tree.wy).

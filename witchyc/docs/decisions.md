@@ -9259,6 +9259,19 @@ Cases inherit the fallback's contracts. The proof checker sees the
 inherited obligations even on an uncalled exact case. Existing suspension,
 authority and scoped identity restrictions remain in force.
 
+### Storage permissions of structural cases (2026-12-22)
+
+A structural case has to work for every permitted match. Reject a
+stronger copy or move requirement when collecting the declarations.
+Waiting until a particular caller selected the case made an otherwise
+valid call fail when an owner appeared. A copied input guarantees that
+its inline fields and variant payloads can be copied. That implication
+stops at a marker or indirection. A checked data bound can separately
+establish copying. Admit the premises of a well-formed input after
+checking the case's written requirements. Use `T: Any + ?Move` for a
+marker that can name both owners and immovable types. These tests never
+choose the body by ownership. Exact keys still win first.
+
 ## Constraints from direct bindings (2026-12-20)
 
 Use later constraints on a direct constructor call even when its

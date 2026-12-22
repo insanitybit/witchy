@@ -1,0 +1,15 @@
+type Reader:
+    n: U64
+type Wrap<T: Any>:
+    item: T
+
+impl Reader:
+    fn tag<T: Any>(self: &Reader, value: &T) -> U64:
+        self.n
+
+    specialize<Wrap<T>> fn tag<T>(self: &Reader, value: &Wrap<T>) -> U64:
+        let item = value.item
+        self.n + 1
+
+fn main():
+    return

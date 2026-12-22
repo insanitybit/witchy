@@ -1,0 +1,20 @@
+import console
+trait Marker:
+    fn mark(self: &Self) -> U64
+
+impl Marker for U64:
+    fn mark(self: &U64) -> U64:
+        42
+
+type Wrap<T>:
+    item: T
+
+fn tag<T: Any>(value: &T) -> U64:
+    0
+
+specialize<Wrap<T>> fn tag<T: Marker>(value: &Wrap<T>) -> U64:
+    let item: T = value.item
+    1
+fn main(console: Console<Write>):
+    let w: Wrap<U64> = Wrap(42)
+    console.print_int(tag(&w))

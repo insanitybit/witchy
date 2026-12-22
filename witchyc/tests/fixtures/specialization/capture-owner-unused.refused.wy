@@ -1,0 +1,11 @@
+type Wrap<T: Any>:
+    item: T
+
+fn tag<T: Any>(value: &T) -> U64:
+    0
+
+specialize<Wrap<T>> fn tag<T>(value: &Wrap<T>) -> U64:
+    let item: T = value.item
+    1
+fn main():
+    return

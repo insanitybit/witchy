@@ -1860,7 +1860,7 @@ impl Parser {
         if self.keyword("fn") {
             let at = self.token().span.clone();
             let mut function = self.function()?;
-            if let Some(suffix) = case { function.name.push_str(&suffix); }
+            if let Some(suffix) = case { Self::mark_case(&mut function, &suffix)?; }
             function.const_fn = const_fn;
             function.pure = pure;
             function.nopanic = nopanic;
@@ -2181,7 +2181,7 @@ impl Parser {
                     return Err(self.error(format!("expected method declaration: an `impl` holds methods, each starting with `fn`; found {found}")));
                 }
                 let mut method = self.function()?;
-                if let Some(suffix) = case { method.name.push_str(&suffix); }
+                if let Some(suffix) = case { Self::mark_case(&mut method, &suffix)?; }
                 method.const_fn = const_fn;
                 method.pure = pure;
                 method.nopanic = nopanic;
@@ -2819,6 +2819,15 @@ impl Parser {
     fn module(&self) -> u32 {
         let at = self.token().span.start;
         self.modules.iter().filter(|start| **start <= at).count().saturating_sub(1) as u32
+    }
+    // Check written requirements before elaboration adds the premises
+    // implied by well-formed inputs. Those are available in every call.
+    fn mark_case(f: &mut Function, suffix: &str) -> Result<(), Diagnostic> {
+        if f.bounds.iter().flatten().any(|b| b != "?Move") || !f.predicates.is_empty() || f.nosuspend.contains(&true) {
+            return Err(Diagnostic::new("W0401", f.span.clone(), "structural case parameters cannot add requirements"));
+        }
+        f.name.push_str(suffix);
+        Ok(())
     }
     // '$' cannot be spelled in a source identifier.
     fn specialization(&mut self) -> Result<Option<String>, Diagnostic> {
