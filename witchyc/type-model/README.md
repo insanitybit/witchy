@@ -513,3 +513,21 @@ kinds, quantified reference requirements and direction of the
 inequality. Five altered transcripts must fail. The model assumes
 the supplied dependencies. It does not prove parsing, closure body
 checking, capture loans or the implementation of any callee.
+
+## Borrowed projection origins
+
+`Origin.lean` models a request with a trait identity, trait inputs, an
+associated item, a pointee type and a lifetime binder. It filters
+reference arguments to the origins a projected output may borrow.
+`source_sound` proves every selected origin is an input satisfying the
+request. `named_origin_exact` proves a named lifetime selects the exact
+region even when another argument has the same pointee type. A closure
+capture is selected only when the matching field is unique. The examples
+include a pair of different regions, a universal binder and an ambiguous
+capture. The ordinary offline comparison compiles these proofs.
+
+This model receives a request and arguments. Establishing that the source
+checker elaborates every applied projection and every captured reference
+into those inputs remains a source translation obligation. The model
+checks origin selection. It does not prove loan propagation through calls
+or machine code.
