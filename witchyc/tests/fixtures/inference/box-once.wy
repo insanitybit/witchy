@@ -1,0 +1,14 @@
+import console
+fn step(count: &mut U64) -> U64:
+    *count += 1
+    return 1
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let mut count: U64 = 40
+    let boxed = memory.try_box(&allocator, step(&mut count))
+    match boxed:
+        Ok(b):
+            let value = memory.unbox(b)
+            out.print_int(count + value)
+        Err(back):
+            out.print_int(count + back)

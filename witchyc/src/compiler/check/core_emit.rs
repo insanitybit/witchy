@@ -77,8 +77,31 @@ pub(super) fn record_loan(what: Counted) {
 enum Argument {
     Constant(crate::compiler::semantic_types::Constant),
     Concrete(String),
+    // The spelling Box can name a user record. Preserve the built-in
+    // constructor independently of the name visible at the call.
+    Owned(Box<Argument>),
+    BoxResult(Box<Argument>),
     // An index has a meaning only within the calling definition.
     Parameter(u32),
+}
+
+impl Argument {
+    fn checked(layouts: &Types, owner: FunctionId, ty: Ty, depth: usize) -> Option<Self> {
+        if depth > 16 { return None; }
+        let inner = |t| Self::checked(layouts, owner, t, depth + 1).map(Box::new);
+        match ty {
+            Ty::Param { owner: f, index } if f == owner => Some(Self::Parameter(index)),
+            Ty::Const(_) => layouts.constant(ty).cloned().map(Self::Constant),
+            Ty::OwnedBox(i) => inner(layouts.element_layouts()[i as usize].element).map(Self::Owned),
+            _ => {
+                if let Some([Ty::OwnedBox(i), t]) = layouts.result_sum(ty).map(|s| s.arms)
+                    && layouts.element_layouts()[i as usize].element == t {
+                    return inner(t).map(Self::BoxResult);
+                }
+                layouts.type_name(ty).ok().map(Self::Concrete)
+            }
+        }
+    }
 }
 
 /// What the checker settled, as types are written (a type's number may differ in the copy of the
@@ -90,7 +113,7 @@ struct Settled {
     // A lifted expression may share its span with the original or with
     // another instance. Identify the expression within its function.
     conversions: Vec<(FunctionId, a::Expr, Option<Conversion>)>,
-    types: BTreeMap<(usize, usize), Option<String>>,
+    types: BTreeMap<(FunctionId, (usize, usize)), Option<Argument>>,
     arguments: BTreeMap<(FunctionId, (usize, usize), String), Option<Vec<Argument>>>,
     direct: BTreeMap<(FunctionId, (usize, usize)), Option<String>>,
     /// The call the checker read a method call, `v[i]`, `&v[i]` or an operator as.
@@ -177,17 +200,13 @@ pub(super) fn record_conversion(owner: FunctionId, expr: &a::Expr, layouts: &Typ
         }
     });
 }
-pub(super) fn record_type(layouts: &Types, at: &std::ops::Range<usize>, ty: Ty) {
-    let Ok(written) = layouts.type_name(ty) else { return };
-    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { settle(&mut r.settled.types, (at.start, at.end), written); });
+pub(super) fn record_type(layouts: &Types, owner: FunctionId, at: &std::ops::Range<usize>, ty: Ty) {
+    let Some(written) = Argument::checked(layouts, owner, ty, 0) else { return };
+    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { settle(&mut r.settled.types, (owner, (at.start, at.end)), written); });
 }
 pub(super) fn record_arguments(layouts: &Types, owner: FunctionId, call: &std::ops::Range<usize>, name: &str, given: &[Ty], direct: bool) {
     let at = (call.start, call.end);
-    let written = given.iter().map(|t| match *t {
-        Ty::Param { owner: f, index } if f == owner => Some(Argument::Parameter(index)),
-        Ty::Const(_) => layouts.constant(*t).cloned().map(Argument::Constant),
-        _ => layouts.type_name(*t).ok().map(Argument::Concrete),
-    }).collect::<Option<Vec<_>>>();
+    let written = given.iter().map(|t| Argument::checked(layouts, owner, *t, 0)).collect::<Option<Vec<_>>>();
     RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() {
         if direct { settle(&mut r.settled.direct, (owner, at), name.to_string()); }
         let key = (owner, at, name.to_string());
@@ -1334,35 +1353,43 @@ impl<'e, 'p> Body<'e, 'p> {
 
     /// The type the checker gave the call or variant written here.
     fn settled(&mut self, at: &std::ops::Range<usize>) -> Option<Ty> {
-        let written = self.e.settled.types.get(&(at.start, at.end))?.clone()?;
-        let written = crate::parser::parse_type(&written).ok()?;
-        self.ty(&written).ok()
+        let written = self.e.settled.types.get(&(self.owner, (at.start, at.end)))?.clone()?;
+        self.recover_type(&written)
     }
     /// The type arguments the checker gave the call being lowered.
     fn settled_arguments(&mut self, key: &str) -> Option<Vec<Ty>> {
         let at = *self.calls.last()?;
         let written = self.e.settled.arguments.get(&(self.owner, at, key.to_string()))?.clone()?;
-        // A brand is a type no source can write: a record of no fields, equal only to itself.
-        written.iter().map(|arg| {
-            let t = match arg {
-                Argument::Parameter(index) => {
-                    self.generics.get(*index as usize)?;
-                    return Some(Ty::Param { owner: self.owner, index: *index });
-                }
-                Argument::Constant(c) => {
-                    if !c.scoped(self.owner, self.generics.len()) { return None; }
-                    return self.e.layouts.intern_constant(c.clone()).ok();
-                }
-                Argument::Concrete(t) => t,
-            };
-            if t.starts_with("Brand#") {
+        written.iter().map(|arg| self.recover_type(arg)).collect()
+    }
+
+    fn recover_type(&mut self, arg: &Argument) -> Option<Ty> {
+        match arg {
+            Argument::Parameter(index) => {
+                self.generics.get(*index as usize)?;
+                Some(Ty::Param { owner: self.owner, index: *index })
+            }
+            Argument::Constant(c) => {
+                if !c.scoped(self.owner, self.generics.len()) { return None; }
+                self.e.layouts.intern_constant(c.clone()).ok()
+            }
+            Argument::Owned(item) => {
+                let t = self.recover_type(item)?;
+                self.e.layouts.boxed_value(t).ok()
+            }
+            Argument::BoxResult(item) => {
+                let t = self.recover_type(item)?;
+                self.e.layouts.box_result(t).ok()
+            }
+            // A brand is a type no source can write, equal only to itself.
+            Argument::Concrete(t) if t.starts_with("Brand#") => {
                 if let Some(brand) = self.e.brands.get(t) { return Some(*brand); }
                 let brand = self.e.layouts.brand(t.clone());
                 self.e.brands.insert(t.clone(), brand);
-                return Some(brand);
+                Some(brand)
             }
-            let t = crate::parser::parse_type(t).ok()?; self.ty(&t).ok()
-        }).collect()
+            Argument::Concrete(t) => self.ty(&crate::parser::parse_type(t).ok()?).ok(),
+        }
     }
 
     /// The call the checker read this expression as.
@@ -2623,11 +2650,22 @@ impl<'e, 'p> Body<'e, 'p> {
                         return self.temp(format!("(call {name} {bytes} {work})"), made);
                     }
                     // `memory.try_box(&allocator, value)`: the box, or the value back.
-                    if n == "memory" && method == "try_box" && let [grant, value] = args && let Some(made) = expected {
+                    if n == "memory" && method == "try_box" && let [grant, value] = args {
                         let grant = self.expr(grant, None)?;
                         let grant = self.operand(grant, Use::Pass)?;
-                        let item = self.layout_error(made)?;
-                        let value = self.expr(value, Some(item))?;
+                        let known = expected.map(|made| self.layout_error(made)).transpose()?;
+                        let value = self.expr(value, known)?;
+                        let item = known.unwrap_or_else(|| self.val_ty(&value));
+                        let made = match expected {
+                            Some(t) => t,
+                            None => self.e.layouts.box_result(item)
+                                .map_err(|e| Out { reason: "type", detail: e.message.to_string() })?,
+                        };
+                        let Some([Ty::OwnedBox(id), failure]) = self.e.layouts.result_sum(made).map(|s| s.arms)
+                            else { return out("compiler operation", "try_box result"); };
+                        if self.e.layouts.element_layouts()[id as usize].element != item || failure != item {
+                            return out("compiler operation", "try_box element");
+                        }
                         if self.e.local_ty(self.val_ty(&value))? != self.e.local_ty(item)? { return out("argument coercion", self.e.show(item)); }
                         let value = self.operand(value, Use::Pass)?;
                         let names: Vec<String> = (0..self.e.slots(item)?).map(|i| format!("a{i}")).collect();
@@ -3543,6 +3581,18 @@ mod visited_tests {
         assert!(!core.contains("(extern #refine#"));
         assert!(!core.contains("(extern convert"));
         assert!(fixture("refinements/free.refused.wy").contains("main outside=refinement-constructor"));
+    }
+
+    #[test]
+    fn inferred_boxes_preserve_the_prelude_owner_and_both_payload_origins() {
+        let core = fixture("inference/box-forward.wy");
+        assert!(core.contains("function main core=main"));
+        assert!(core.contains("(struct Box<U8> (item int))"));
+        assert!(core.contains("(call forward<Box<Box<U8>>> (move b))"));
+        assert!(core.contains("(extern unbox (params (b int)) (result Box<U8>))"));
+        let borrowed = fixture("inference/box-borrow.wy");
+        assert!(borrowed.contains("(x (&mut a0 int))) (result (Result<Box<&mutU64>,&mutU64> a0 a0))"));
+        assert!(borrowed.contains("(extern unbox (lt a0) (params (b (Elements a0))) (result (&mut a0 int)))"));
     }
 
     #[test]

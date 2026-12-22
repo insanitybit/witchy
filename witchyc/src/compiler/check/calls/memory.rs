@@ -513,20 +513,31 @@ impl Checker<'_> {
                 (Ty::U64, Value::BoxOp(crate::compiler::operations::BoxOp::AddressOf, id, vec![loan]))
             }
             "try_box" => {
-                let Some(ty) = expected else { return Err(error("try_box requires a result type such as Result<Box<T>, T>")); };
-                let Some([box_ty, item]) = self.layouts.result_sum(ty).map(|s| s.arms) else {
-                    return Err(error("try_box requires a result type such as Result<Box<T>, T>"));
-                };
                 use crate::compiler::operations::BoxOp;
-                let Ty::OwnedBox(id) = box_ty else {
-                    return Err(error("try_box requires a box in the success arm"));
-                };
-                if self.layouts.element_layouts()[id as usize].element != item { return Err(error("try_box returns the original item on failure")); }
                 let [grant, value] = args else { return Err(error("try_box takes an allocator loan and a value")); };
-                self.element_limits.push(item);
+                let known = if let Some(ty) = expected {
+                    let Some([owner, item]) = self.layouts.result_sum(ty).map(|s| s.arms) else {
+                        return Err(error("try_box requires a result type such as Result<Box<T>, T>"));
+                    };
+                    let Ty::OwnedBox(id) = owner else {
+                        return Err(error("try_box requires a box in the success arm"));
+                    };
+                    if self.layouts.element_layouts()[id as usize].element != item { return Err(error("try_box returns the original item on failure")); }
+                    Some((ty, id, item))
+                } else { None };
                 let (saved, mark) = (self.lent(), self.carried.len());
                 let grant = self.argument(grant, Ty::Borrow { mutable: false, pointee: Pointee::Allocator })?;
-                let value = self.expect(value, item)?;
+                // Check the payload exactly once in source order. In an
+                // open context both arms follow from that same payload.
+                let (ty, id, value) = if let Some((ty, id, item)) = known {
+                    (ty, id, self.expect(value, item)?)
+                } else {
+                    let value = self.expr(value)?;
+                    let owner = self.layouts.boxed_value(value.ty)?;
+                    let Ty::OwnedBox(id) = owner else { unreachable!() };
+                    (self.layouts.result([owner, value.ty])?, id, value)
+                };
+                self.element_limits.push(value.ty);
                 self.keep(saved, mark, ty);
                 (ty, Value::BoxOp(BoxOp::AllocateOwned, id, vec![grant, value]))
             }

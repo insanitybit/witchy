@@ -1,0 +1,10 @@
+import console
+
+fn main(out: Console<Write>, allocator: Allocator):
+    match memory.try_box(&allocator, 42):
+        Ok(b):
+            let value = memory.unbox(b)
+            let q: U8 = value
+            out.print_int(U8.to_u64(q))
+        Err(back):
+            let _ = back

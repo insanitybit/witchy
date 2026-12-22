@@ -1,0 +1,10 @@
+// A `!Move` payload has to be constructed in place with `memory.try_box_with`.
+import console
+
+type Node:
+    mark: U64
+impl !Move for Node
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made = memory.try_box(&allocator, Node(1))
+    console.print_int(1)

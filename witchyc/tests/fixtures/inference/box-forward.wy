@@ -1,0 +1,16 @@
+import console
+type Box<T>:
+    item: T
+
+fn forward<T: Any>(payload: T) -> T:
+    return payload
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let n: U8 = 42
+    let boxed = memory.try_box(&allocator, Box(n))
+    match boxed:
+        Ok(b):
+            let value = memory.unbox(forward(b))
+            out.print_int(U8.to_u64(value.item))
+        Err(back):
+            let _ = back

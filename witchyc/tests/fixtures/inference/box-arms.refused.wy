@@ -1,0 +1,11 @@
+import console
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let n: U64 = 42
+    let boxed: Result<Box<U8>, U64> = memory.try_box(&allocator, n)
+    match boxed:
+        Ok(b):
+            let value = memory.unbox(b)
+            out.print_int(value)
+        Err(back):
+            out.print_int(back)

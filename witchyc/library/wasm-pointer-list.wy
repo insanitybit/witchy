@@ -98,7 +98,7 @@ impl<T: Any> DoublyLinkedList<T>:
             auto
         let nil: Pointer<Node<T>> = Pointer.null()
         let previous = (*list).tail.take()
-        let allocation: Result<Box<Node<T>>, Node<T>> = memory.try_box(a, Node(value, previous, nil))
+        let allocation = memory.try_box(a, Node(value, previous, nil))
         match allocation:
             Err(back):
                 let Node(original, restored, next) = back

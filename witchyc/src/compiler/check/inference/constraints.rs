@@ -17,6 +17,9 @@ enum Rule<'a> {
     Equal(Id, Id),
     Scalar(Id, Id),
     Reference(Id, bool, Id),
+    // The optional result is present for try_box. Unboxing relates
+    // the same two slots without constructing a result sum.
+    Boxed(Option<Id>, Id, Id),
     Array(Id, Id, Extent),
     Record(Id, &'a str, Vec<Id>),
     Field(Id, &'a str, Id),
@@ -56,6 +59,11 @@ impl<'a> Equations<'a> {
         let mut watch = |id: Id| self.slots[id].readers.push(index);
         match &rule {
             Rule::Call(_, terms, _) => for &(_, id) in terms { watch(id); },
+            Rule::Boxed(sum, owner, item) => {
+                if let Some(id) = sum { watch(*id); }
+                watch(*owner);
+                watch(*item);
+            }
             Rule::Record(id, _, fields) => {
                 watch(*id);
                 for &i in fields { watch(i); }
@@ -124,6 +132,22 @@ impl<'a> Equations<'a> {
                         supply(s, *y, Some(pointee.ty()));
                     } else if let Some(pointee) = s[*y].ty.and_then(Pointee::from_ty) {
                         supply(s, *x, Some(Ty::Borrow { mutable: *mutable, pointee }));
+                    }
+                }
+                Rule::Boxed(sum, owner, item) => {
+                    if let Some(ty) = sum.and_then(|id| s[id].ty)
+                        && let Some(result) = layouts.result_sum(ty) {
+                        supply(s, *owner, Some(result.arms[0]));
+                        supply(s, *item, Some(result.arms[1]));
+                    }
+                    if let Some(Ty::OwnedBox(id)) = s[*owner].ty {
+                        supply(s, *item, Some(layouts.element_layouts()[id as usize].element));
+                    } else if let Some(t) = s[*item].ty {
+                        supply(s, *owner, layouts.boxed_value(t).ok());
+                    }
+                    if let (Some(id), Some(Ty::OwnedBox(b)), Some(t)) = (*sum, s[*owner].ty, s[*item].ty)
+                        && s[id].ty.is_none() && layouts.element_layouts()[b as usize].element == t {
+                        supply(s, id, layouts.result([Ty::OwnedBox(b), t]).ok());
                     }
                 }
                 Rule::Array(x, y, n) => {
@@ -260,6 +284,11 @@ impl<'a> Equations<'a> {
     }
 
     fn payload(&mut self, layouts: &Types, value: Id, tag: &'a str) -> Id {
+        if let Some(made) = self.slots[value].made
+            && let Rule::Boxed(Some(id), owner, item) = self.rules[made] && id == value {
+            if tag == "Ok" { return owner; }
+            if tag == "Err" { return item; }
+        }
         if let Some(made) = self.slots[value].made
             && let Rule::Variant(_, _, name, item) = self.rules[made] && name == tag {
             return item;
@@ -440,6 +469,23 @@ impl<'a> Equations<'a> {
         if let E::Field(on, _) = &callee.kind && !labels {
             let method = written;
             if let E::Name(owner) = &on.kind && !c.scope.contains_key(owner) && self.lookup(owner).is_none() {
+                if owner == "memory" && given.is_none() {
+                    match (method, inputs.as_slice()) {
+                        ("try_box", [_, item]) => {
+                            let sum = self.slot(None);
+                            let boxed = self.slot(None);
+                            self.slots[sum].made = Some(self.rules.len());
+                            self.rule(Rule::Boxed(Some(sum), boxed, *item));
+                            return sum;
+                        }
+                        ("unbox", [boxed]) => {
+                            let item = self.slot(None);
+                            self.rule(Rule::Boxed(None, *boxed, item));
+                            return item;
+                        }
+                        _ => {}
+                    }
+                }
                 let mut candidates = c.signatures.implementations(owner, method);
                 if let Some((_, sig)) = candidates.next() && candidates.next().is_none() {
                     return self.signature(c, sig, &inputs, given);
@@ -747,6 +793,16 @@ pub(super) fn collect(c: &mut Checker<'_>, body: &[a::Statement], start: usize) 
     for stmt in &body[start..] { results.push(equations.stmt(c, stmt)); }
     equations.solve(c.layouts);
     results.into_iter().map(|slot| slot.and_then(|i| equations.slots[i].ty)).collect()
+}
+
+// The result of an intrinsic can depend on both of its arms. Collect
+// them together before giving a literal its fallback width.
+pub(super) fn matched(c: &mut Checker<'_>, value: &a::Expr, arms: &[a::MatchArm]) -> Option<Ty> {
+    let mut equations = Equations { closures: c.capture_bodies, result: Some(c.result), ..Equations::default() };
+    let sum = equations.expr(c, value);
+    for arm in arms { equations.arm(c, sum, arm); }
+    equations.solve(c.layouts);
+    equations.slots[sum].ty
 }
 
 pub(super) fn arm(c: &mut Checker<'_>, name: &str, value: &a::Expr, arm: &a::MatchArm) -> Option<Ty> {

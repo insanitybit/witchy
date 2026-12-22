@@ -72,7 +72,7 @@ impl<T: 'static + Any + Discard> Channel<T>:
             return Err(2)
         let Ok(made): Deque<T> = Deque.new(allocator, capacity) else Err(code):
             return Err(1)
-        let held: Result<Box<Deque<T>>, Deque<T>> = memory.try_box(allocator, made)
+        let held = memory.try_box(allocator, made)
         let Ok(values): Box<Deque<T>> = held else Err(back):
             back.discard()
             return Err(1)

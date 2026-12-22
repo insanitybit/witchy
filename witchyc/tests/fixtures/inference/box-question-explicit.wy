@@ -1,0 +1,11 @@
+import console
+fn run(allocator: &Allocator) -> Result<U64, U8>:
+    let owner: Box<U8> = memory.try_box(allocator, 42)?
+    let number: U8 = memory.unbox(owner)
+    return Ok(U8.to_u64(number))
+fn main(out: Console<Write>, allocator: Allocator):
+    match run(&allocator):
+        Ok(n):
+            out.print_int(n)
+        Err(n):
+            out.print_int(U8.to_u64(n))

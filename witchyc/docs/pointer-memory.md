@@ -22,6 +22,12 @@ Witchy uses allocation provenance when authorizing raw access. A function can ca
 
 The compiler provides `Box<T>` as a prelude type. A user-defined type named `Box` follows ordinary name lookup. A successful `memory.try_box` with result type `Result<Box<T>, T>` moves the payload into owned storage. Failure returns the input value. `memory.box_ref` and `memory.box_mut` borrow the payload directly. `memory.unbox` consumes the owner, releases the storage and returns the payload. An optional owner is expressed with `Option<Box<T>>`.
 
+You can omit the result annotation in `let made = memory.try_box(&allocator, value)`.
+The type of `value` fixes both arms. A [later use](wasm-generic-functions.md#type-arguments-from-a-later-use)
+can supply missing information. An inferred box still carries any
+[borrow held by its contents](../tests/fixtures/inference/box-borrow.wy).
+For a value that must be constructed in place, use `memory.try_box_with`.
+
 The implementation supports the existing storable element types and the zero-sized unit type `()`. A box of unit owns a non-null, aligned sentinel and consumes zero payload bytes. Separate zero-sized allocations can share that address. Their proof identities remain separate. The native owner points to a separately allocated payload and is charged to the allocator's byte budget. On Wasm the allocator manages extents in linear memory and records their boundaries in private allocator memory. The compiler reserves one byte per allocation quantum plus allocator hints to track extents. Collection initialization is tracked by proofs and by the collection’s own fields. Both targets lower borrowing to a direct payload address and represent an optional box in one pointer-sized word. Zero represents the empty variant. Optional shared and exclusive references to sized data also use one target pointer. Matching an optional value reads only its own bytes.
 
 ## Typed raw pointers

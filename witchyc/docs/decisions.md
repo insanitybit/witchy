@@ -10193,6 +10193,14 @@ retry an initializer after checking has begun. A provisional type
 creates no loan and moves no value. Proof search, brand openings,
 trait selection and cleanup remain in the ordinary pipeline.
 
+For `memory.try_box`, relate the input `T`, success owner `Box<T>`
+and returned input `T` in one equation. A direct match and a match
+through a local supply the same demands. Unboxing uses the same
+owner and element equation. Check the allocator and payload once in
+source order. Both outcomes keep the payload's lifetime ties. Record
+the owning constructor separately from a user declaration named `Box`
+when exporting an inferred call to the loan core.
+
 The [inference fixtures](../tests/fixtures/inference) exercise the
 resulting widths and refusals. The independent [slot model](../type-model/Inference.lean)
 checks connected equalities and literal ranges. Its inputs already

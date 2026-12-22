@@ -139,6 +139,15 @@ fails in [either](../tests/fixtures/inference/uses-branch.refused.wy)
 [order](../tests/fixtures/inference/uses-swapped.refused.wy). With no
 use that determines `T`, annotate the record binding.
 
+With `let made = memory.try_box(&allocator, value)`, the input and
+the failure arm have the same type `T`. The success arm holds
+`Box<T>`. Either a [use after unboxing](../tests/fixtures/inference/box-direct-match.wy)
+or a [use of the returned input](../tests/fixtures/inference/box-later-err.wy)
+can determine an integer literal's width. The same rule applies
+[through `?`](../tests/fixtures/inference/box-question-inferred.wy).
+[Conflicting widths](../tests/fixtures/inference/box-conflict.refused.wy)
+fail even if the allocator always succeeds at run time.
+
 The context can pass through a [chain of calls](../tests/fixtures/inference/uses-chain.wy),
 through [separate field reads](../tests/fixtures/inference/uses-pair.wy)
 or back from an [indexed element](../tests/fixtures/inference/uses-indexed.wy).

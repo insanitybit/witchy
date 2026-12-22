@@ -34,6 +34,22 @@ impl Checker<'_> {
         (!sig.generics.is_empty() && sig.params.len() == count + skip).then_some((sig, skip))
     }
 
+    fn open_box(&self, call: &a::Expr) -> bool {
+        use a::Expression as E;
+        let E::Call(callee, args) = &call.kind else { return false };
+        let E::Field(base, method) = &callee.kind else { return false };
+        // A local already has its type, including any constraints
+        // propagated into its initializer. No further scan is needed.
+        method == "try_box" && args.len() == 2
+            && matches!(&base.kind, E::Name(n) if n == "memory" && !self.scope.contains_key(n))
+            && !matches!(&args[1].kind, E::Name(n) if self.scope.contains_key(n))
+    }
+
+    pub(in crate::compiler::check) fn matched_box(&mut self, value: &a::Expr, arms: &[a::MatchArm]) -> Option<Ty> {
+        if !self.open_box(value) { return None; }
+        super::constraints::matched(self, value, arms)
+    }
+
     pub(in crate::compiler::check) fn initializer(&mut self, value: &a::Expr, body: &[a::Statement],
         at: usize, answers: &mut Option<Vec<Option<Ty>>>) -> Option<Ty> {
         use a::Expression as E;
@@ -69,6 +85,9 @@ impl Checker<'_> {
                     return self.planned(body, at, answers).filter(|t| self.built(key, Some(*t)).is_ok());
                 }
                 if !matches!(call.kind, E::Call(..)) { return None; }
+                if self.open_box(call) {
+                    return self.planned(body, at, answers).filter(|t| self.layouts.result_sum(*t).is_some());
+                }
                 if let E::Name(n) = &callee.kind && !self.scope.contains_key(n) {
                     if self.layouts.has_record(n) {
                         if self.layouts.named_record(n).is_some() || n.starts_with("Closure#") { return None; }

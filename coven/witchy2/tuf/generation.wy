@@ -67,7 +67,7 @@ fn verify_after_timestamp(root: &TrustedRoot, timestamp: &Metadata, timestamp_by
                 targets.close()
                 snapshot.close()
                 return Err(MalformedGeneration)
-            let boxed: Result<Box<Metadata>, Metadata> = memory.try_box(allocator, snapshot)
+            let boxed = memory.try_box(allocator, snapshot)
             match boxed:
                 Ok(owner):
                     return Ok(VerifiedTopLevel(owner, targets, version, now_ms))

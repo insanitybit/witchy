@@ -1567,6 +1567,8 @@ fn main():
 
 mod method_evidence;
 
+mod box_evidence;
+
 mod alias_evidence;
 
 mod subject_evidence;

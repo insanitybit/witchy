@@ -48,6 +48,7 @@ impl Checker<'_> {
                 let expected = self.layouts.result([held, own.unwrap_or(error)])?;
                 self.expect(value, expected)?
             }
+            _ if let Some(ty) = self.matched_box(value, arms) => self.expect(value, ty)?,
             _ => {
                 // `let name: Type = match call(): Variant(x): move x ...` says what `Variant` holds.
                 self.held = if matches!(&value.kind, a::Expression::Call(..)) { arms.iter().find_map(|arm| {

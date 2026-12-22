@@ -958,6 +958,10 @@ impl Types {
     pub(super) fn boxed_value(&mut self, element: Ty) -> Result<Ty> {
         Ok(Ty::OwnedBox(self.element_layout_id(element, element == Ty::Unit)?))
     }
+    pub(super) fn box_result(&mut self, element: Ty) -> Result<Ty> {
+        let owner = self.boxed_value(element)?;
+        self.result([owner, element])
+    }
     fn element_layout_id(&mut self, element: Ty, direct: bool) -> Result<u32> {
         // A `Box<Waiter>` is a place a `!Move` value is made in (`memory.try_box_with`); storage
         // reached otherwise (an allocation's cells, a raw pointer, a token) moves values in and out.

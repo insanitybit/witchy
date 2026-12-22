@@ -67,6 +67,24 @@ from the supplied structure and the two literals. The tool checks
 widths of accepted programs and agrees on refusal, without equating
 proof of that relation with proof of the compiler's collection pass.
 
+`Boxing.lean` gives the equation for `memory.try_box` with an unsigned
+literal. The input, the unboxed value and the returned input on failure
+all have type `T`. The success owner has type `Box<T>`. A complete result
+demand must match both arms. `infer_iff` proves that the selected width
+fits the literal, respects every demand and uses U64 in their absence.
+`unique` and `permute` establish uniqueness and order independence.
+The model assumes name resolution, a valid allocator argument, a
+storable scalar and correct extraction of each demand from the source.
+
+`box-v1` compares 2,048 programs. Successive pairs of bits from the
+low end select a width or no annotation for the input, success use,
+failure use and call result. Bit 8 selects 42 or 256 and bit 9 reverses
+the arms. Bit 10 places a success demand on the unboxed value or its
+owner and varies whether an unannotated result passes through a local.
+Rust reports the checked operand, success and failure types, or a refusal.
+Allocation, disposal, element lifetimes and runtime behavior are separate
+obligations. See [the box fixtures](../tests/fixtures/inference).
+
 `Effects.lean` models one effect at a time over a list of dependencies.
 `join_possible` and `substitution` relate summary operations to Boolean
 evaluation. `filter_sound` requires the caller to establish the absence

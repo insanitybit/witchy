@@ -28,7 +28,7 @@ impl<T: Any> Shared<T>:
     // A cell holding `value`. Err(the value): no memory.
     pub fn new(allocator: &Allocator, value: T) -> Result<Shared<T>, T>:
         let slot: Slot<T> = Slot(0, value)
-        let boxed: Result<Box<Slot<T>>, Slot<T>> = memory.try_box(allocator, slot)
+        let boxed = memory.try_box(allocator, slot)
         match boxed:
             Ok(made):
                 return Ok(Shared(made))

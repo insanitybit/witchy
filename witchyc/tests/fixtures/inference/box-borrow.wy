@@ -1,0 +1,13 @@
+// An inferred box retains the exclusive loan until the last use of its contents.
+import console
+fn main(out: Console<Write>, allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    let made = memory.try_box(&allocator, &mut a)
+    match made:
+        Ok(b):
+            let r = memory.unbox(b)
+            *r = 6
+        Err(r):
+            return Err(1)
+    out.print_int(a)
+    return Ok(())

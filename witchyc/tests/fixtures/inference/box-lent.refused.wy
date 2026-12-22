@@ -1,0 +1,12 @@
+// The source stays lent while the result holds the exclusive reference.
+fn main(allocator: Allocator) -> Result<(), U64>:
+    let mut a: U64 = 1
+    let made = memory.try_box(&allocator, &mut a)
+    a = 2
+    match made:
+        Ok(b):
+            let r = memory.unbox(b)
+            *r = 6
+        Err(r):
+            return Err(1)
+    return Ok(())
