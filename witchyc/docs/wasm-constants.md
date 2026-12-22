@@ -102,6 +102,15 @@ Witchy exposes only shared access.
 at any depth, and gives a shared static reference to it. Its methods that take
 `&self` work on it as on any other value.
 
+Type arguments work the same way inside an initializer. For example,
+[this table](../tests/fixtures/static-eval/inputs-inferred.wy) uses
+`Rows<E: Entry, V = E.Data>` to store a `Vec<V>`. Calling `len()`
+before the first push is fine. The push and the table type determine
+the element type together. After freezing the table, a reader can
+[borrow an element](../tests/fixtures/static-eval/inputs-borrowed.wy)
+through the shared reference. Declaring the binding `let mut` still
+leaves the table itself read-only.
+
 ```witchy
 import vec
 

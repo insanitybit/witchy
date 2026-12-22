@@ -10547,6 +10547,16 @@ requires equal types. Comparing only the erased representation of
 an alias that carries a loan would lose an origin. Keep that case
 restricted to matching spellings until origin comparison covers it.
 
+Form the complete type before freezing a constant. This includes
+projected defaults of a record with owned fields and inferred lengths
+of arrays nested in a vector. A later constant can use such a length
+to select a generic `static if` arm. Freezing confers only shared
+access, including through a generic reader. Keep the
+[inferred](../tests/fixtures/static-eval/inputs-length.wy) and
+[explicit](../tests/fixtures/static-eval/inputs-length-explicit.wy)
+forms together with the refusals for a conflicting length, a missing
+bound, a different element type, a move and a mutable borrow.
+
 ### Native pass build boundary
 
 The Cranelift IR passes that use only finalized native IR are compiled

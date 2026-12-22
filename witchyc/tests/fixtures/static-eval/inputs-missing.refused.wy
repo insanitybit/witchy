@@ -1,0 +1,27 @@
+import console
+import vec
+
+trait Entry:
+    type Data
+
+type Item:
+    n: U64
+
+
+
+type Rows<E: Entry, V = E.Data>:
+    tag: E
+    values: Vec<V>
+
+const FROZEN: &'static Rows<Item> = static(a):
+    let mut data: Vec<U64> = Vec.new()
+    if let Err(item) = data.push_mut(&a, 42):
+        static error "no room"
+    let result: Rows<Item> = Rows(Item(7), data)
+    return result.freeze()
+
+fn take<E: Entry>(x: &Rows<E>) -> E.Data:
+    return *x.values.cell(0)
+
+fn main(c: Console<Write>):
+    c.print_int(take(FROZEN))

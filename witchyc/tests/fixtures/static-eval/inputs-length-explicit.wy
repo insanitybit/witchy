@@ -1,0 +1,23 @@
+import console
+import vec
+type Rows<const N: U64>:
+    data: Vec<[U8; N]>
+const fn select<const N: U64>(row: &[U8; N]) -> U64:
+    static if N > 0:
+        return U8.to_u64(row[0])
+    else:
+        return 0
+
+const FROZEN: &'static Rows<3> = static(a):
+    let mut data: Vec<[U8; 3]> = Vec.new()
+    let row: [U8; 3] = [42, 1, 2]
+    if let Err(item) = data.push_mut(&a, row):
+        static error "no room"
+    let x: Rows<3> = Rows<3>(data)
+    return x.freeze()
+
+const VALUE: U64 = static(a):
+    return select<3>(FROZEN.data.cell(0))
+
+fn main(c: Console<Write>):
+    c.print_int(VALUE)
