@@ -68,39 +68,40 @@ witness() {
     check "$name" python "$root/coven/witchy2/tests/native_${name}_witness.py" "$@"
 }
 
-# These two have their own sources and result directories. Run them alongside the other
+# These have their own sources and result directories. Run them alongside the other
 # packages and collect their results in order.
 regex=witchyc/packages/regex
-regex_pid= script_pid=
+alongside=
 stop_alongside() {
-    for pid in $regex_pid $script_pid; do kill "$pid" 2>/dev/null || :; done
+    for pid in $alongside; do kill "$pid" 2>/dev/null || :; done
     exit 1
 }
-if selected "package $regex"; then
-    "$grimoire/bin/grimoire" test "$regex" > "$work/regex-output" 2>&1 &
-    regex_pid=$!
-    trap stop_alongside HUP INT TERM
-fi
-if selected build_script; then
-    python "$root/grimoire/tests/native_build_script_witness.py" "$grimoire/bin/grimoire" > "$work/script-output" 2>&1 &
-    script_pid=$!
-    trap stop_alongside HUP INT TERM
-fi
-script_result() {
-    if wait "$script_pid"; then return 0; fi
-    cat "$work/script-output"
+trap stop_alongside HUP INT TERM
+# start KEY CHECK COMMAND...: `result KEY` waits for it, and is its check.
+start() {
+    key=$1
+    selected "$2" || return 0
+    shift 2
+    "$@" > "$work/$key-output" 2>&1 &
+    alongside="$alongside $!"
+    printf '%s\n' "$!" > "$work/$key-pid"
+}
+result() {
+    if wait "$(cat "$work/$1-pid")"; then return 0; fi
+    cat "$work/$1-output"
     return 1
 }
-regex_result() {
-    if wait "$regex_pid"; then return 0; fi
-    cat "$work/regex-output"
-    return 1
-}
+start regex "package $regex" "$grimoire/bin/grimoire" test "$regex"
+start script build_script python "$root/grimoire/tests/native_build_script_witness.py" "$grimoire/bin/grimoire"
+start review_c review_c python "$root/grimoire/tests/native_review_c_witness.py" "$grimoire/bin/grimoire"
+if [ -n "$crypto" ]; then
+    start embedded embedded_release python "$root/grimoire/tests/native_embedded_release_witness.py" \
+        "$bin/coven" "$grimoire/bin/grimoire" "$bin/tuf_extract" "$crypto"
+fi
 for package in coven/witchy2 coven/witchy2/tuf coven/witchy2/tls13 coven/witchy2/mirror grimoire/examples/package-tests grimoire/examples/build-script; do
     check "package $package" "$grimoire/bin/grimoire" test "$package"
 done
-check "package $regex" regex_result
-regex_pid=
+check "package $regex" result regex
 # This one installs without the reusable checker, so each run also proves with standalone Lean.
 check install env -u WITCHY_WASM_READY_BINDING sh grimoire/tests/native_install_witness.sh "$compiler"
 grimoire_witness() {
@@ -111,8 +112,8 @@ grimoire_witness() {
 grim=$grimoire/bin
 grimoire_witness scaffold "$grim/grimoire-scaffold"
 grimoire_witness stage "$grim/grimoire-stage-package" "$grim/grimoire-build-prepared"
-check build_script script_result
-trap 'exit 1' HUP INT TERM
+check build_script result script
+check review_c result review_c
 case tuf_lock in
     *"$pattern"*)
         "$compiler" build grimoire/native/read_tuf_lock.wy -o "$work/read-tuf-lock" --target=native \
@@ -171,6 +172,8 @@ else
     witness client "$bin/coven" "$work/fixture"
     grimoire_witness resolve_tuf "$grim/grimoire-resolve-tuf" "$grim/grimoire-build-prepared" "$work/small-fixture" "$grim/grimoire" \
         --creator "$grim/grimoire-create-tuf-lock" --lock-command "$grim/grimoire"
+    check embedded_release result embedded
+    alongside=
     witness review_baseline "$bin/tuf_review_baseline" "$work/fixture"
     witness review_checkpoint "$bin/review_checkpoint_native" "$work/fixture"
     witness review_service "$bin/coven" "$work/fixture"
