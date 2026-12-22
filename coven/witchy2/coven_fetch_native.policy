@@ -30,7 +30,7 @@ tuf/release_trust.wy: Allocator ; no unchecked ; digest sha384:2960a3b6e10b91eef
 tuf/signing_input.wy: Allocator, Console<Read> ; no unchecked ; digest sha384:f07c45cd068cc702f958cfee31f8a3ddff1c0b84a1a02d708d0293fb3ce5a00081b40971255dd7f0b01fab5b3c267640
 <standard>/wasm-args.wy: Allocator, Args ; no unchecked ; digest sha384:61155c4a00e1961059e3c7655d51e664e0d0caa1244764cc4f33cff9bc0791d5f3dea36f827f0d7ddacd85dae376cab7
 <standard>/wasm-exec.wy: Allocator, Dir<Write>, Exec, Run ; no unchecked ; digest sha384:eb00aa75bde2087676bac481d8fcbdda91ebe2091c74ab33eab8512df02e8805aa1b95c9460281ed917e08adb3738689
-<standard>/wasm-fs.wy: Allocator, Dir<Read>, Dir<Write>, File<Read> ; no unchecked ; digest sha384:9aab6e3539497962c8a8c8e42f608af26a73cfd580ca957bbc2878b5abe9932f073c60f54f0b21a08d74949bab826c24
+<standard>/wasm-fs.wy: Allocator, Dir<Read>, Dir<Write>, File<Read> ; no unchecked ; digest sha384:f878355e6dcf0cdb580ece4079da01fbce309cb580c206eec76b320e59e60032ea923d6c92e183f5be0062d582aed24d
 <standard>/wasm-option.wy: nothing ; no unchecked ; digest sha384:78451d690601eac085a8c2b5a811c30c0052b670bc38478cde183f3bf30d24af68a485adbdd86f968c92eb8dd4f538de
 tuf/catalog_output.wy: Allocator ; no unchecked ; digest sha384:51cec9954cc41b633be1155d7ffe7fa3304144010d901d38f22dacdbde5563641460aa0b075198ee1468cbf41b374f38
 coven_fetch_native.wy: Allocator, Args, Console<Read>, Console<Write>, Dir<Read>, Dir<Write>, Exec, File<Read>, Run, Stderr ; no unchecked ; digest sha384:ffcc738c6f895c6cba693a428591cc32d425fefea83e506c682a446f39b978cba714a1eccab49b87d1a247df65aed1de
