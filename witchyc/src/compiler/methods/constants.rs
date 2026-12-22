@@ -520,12 +520,20 @@ pub(super) fn prepare(program: &mut a::Program) -> Result<(), Diagnostic> {
             true
         });
     };
+    // Only a declaration with a scalar binder in scope can contain
+    // the generated N.VALUE read. A user trait can have a constant
+    // (even VALUE) on a concrete type, so it still needs every body.
+    let scalars_only = tables.keys().all(|name| matches!(name.as_str(),
+        "Witchy#ConstU64" | "Witchy#ConstBool"));
+    let has_scalar = |bounds: &[Vec<String>]| bounds.iter().any(|b|
+        crate::parser::const_generics::scalar_bound(b).is_some());
     for d in &mut program.declarations {
         match d {
-            D::Function(f) => rewrite(f),
-            D::Impl { methods, .. } => {
+            D::Function(f) if !scalars_only || has_scalar(&f.bounds) => rewrite(f),
+            D::Impl { methods, bounds, .. } => {
+                let outer = !scalars_only || has_scalar(bounds);
                 for (f, _) in methods {
-                    rewrite(f)
+                    if outer || has_scalar(&f.bounds) { rewrite(f) }
                 }
             }
             _ => {}

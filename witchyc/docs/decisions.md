@@ -10273,3 +10273,24 @@ does the instance planner replace the remaining abstract constants with
 their representations for concrete layout. An opaque value supplies
 no extra proof of a private constant in a contract. The loan comparison
 continues to report unrepresented opaque returns outside its model.
+
+
+### Independent impl scopes and reference receivers
+
+Two impl declarations can both name their first parameter `N`. During
+overlap checking a slot is identified by its declaration and index.
+Compare each whole receiver together with its ordered trait inputs.
+Follow equalities across the two scopes and check for occurrences in
+the header arguments. Rebuilding either receiver in the other scope
+could form an invalid application such as a type parameter in a
+numeric position. Bounds never break a tie. Missing information,
+open arithmetic and comparison limits cannot establish disjointness.
+
+An impl for `&Parcel<N>` recovers `N` from the nominal application.
+The shared or mutable reference kind and nominal identity must agree
+before matching slots. A parameter must have a determining position
+independent of bounds. Recheck each occurrence and then establish the
+chosen impl's prerequisites. [Crossing patterns](../tests/fixtures/associated-constants/pointee-cross.refused.wy)
+overlap even when the two independent slots take different values.
+[Two nominal receivers](../tests/fixtures/associated-constants/pointee-distinct.wy)
+can have the same layout and still be disjoint.

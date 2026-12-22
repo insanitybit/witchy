@@ -121,11 +121,12 @@ if "$lean_bin/lean" --run witchyc/type-model/Extent.lean "$dir/extent-wrong" >"$
 fi
 grep -q 'invalid extent transcript' "$dir/extent-refusal"
 t/test rust --incremental --lib compiler::traits_tests::header_grid -- --ignored --exact --nocapture >"$dir/header-test" || { cat "$dir/header-test"; exit 1; }
-grep '^header-v1 ' "$dir/header-test" >"$dir/header-rust"
+grep '^header-v2 ' "$dir/header-test" >"$dir/header-rust"
 "$lean_bin/lean" --run witchyc/type-model/Headers.lean "$dir/header-rust"
 sed '1s/ true$/ false/' "$dir/header-rust" >"$dir/header-overlap"
-sed '/^header-v1 bind 6 3 2 /s/yes 2 3$/yes 3 2/' "$dir/header-rust" >"$dir/header-slots"
-for mutation in overlap slots; do
+sed '/^header-v2 bind 6 0 3 2 /s/yes 2 3$/yes 3 2/' "$dir/header-rust" >"$dir/header-slots"
+sed '/^header-v2 bind 14 2 3 2 /s/no$/yes 2 3/' "$dir/header-rust" >"$dir/header-kind"
+for mutation in overlap slots kind; do
     if "$lean_bin/lean" --run witchyc/type-model/Headers.lean "$dir/header-$mutation" >"$dir/header-refusal" 2>&1; then
         echo "incorrect header $mutation accepted" >&2
         exit 1

@@ -343,6 +343,35 @@ leave others (`impl<const W: U64> Square for Grid<W, 1>`). An impl that
 fixes them all is an ordinary impl of that one type. `Ring<3>` has no
 `tiny` in `impl-other-number.refused.wy`.
 
+An impl can also take its parameters from a named type behind a reference.
+For example, the trait below applies to a shared reference to a parcel.
+The caller gives `read` a reference to that reference.
+
+```witchy
+trait Mark:
+    fn number(self: &Self) -> U64
+
+type Parcel<const K: U64>:
+    tag: Bool
+
+impl<const N: U64> Mark for &Parcel<N>:
+    fn number(self: &&Parcel<N>) -> U64:
+        return N
+
+fn read<T: Mark>(value: &T) -> U64:
+    return value.number()
+```
+
+With `let p = Parcel<42>(true)` and `let q = &p`, `read(&q)`
+returns 42. A different nominal type with the same fields cannot
+use this impl. An impl for `&mut Parcel<N>` is separate. A
+[repeated dimension](../tests/fixtures/associated-constants/pointee-same.wy)
+must take the same value everywhere it occurs. A
+[fixed dimension](../tests/fixtures/associated-constants/pointee-separate.wy)
+distinguishes two disjoint impls. A `where` clause restricts
+applications of the selected impl. It cannot choose between
+[overlapping impls](../tests/fixtures/associated-constants/pointee-narrow.refused.wy).
+
 Generic code takes the uses as the types they are: `fn measure<S: Sized>(value: &S)` takes
 a `&Ring<3>` and a `&Ring<6>`.
 

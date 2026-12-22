@@ -258,8 +258,16 @@ pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut T
         }
         let home = program.derived.iter().find(|d| d.recipe.contains(&i.at) && d.recipe_module == i.module && d.target == i.target).map_or(i.module, |d| d.module);
         layouts.made_at(&(i.at..i.at + 4))?;
+        let borrowed = if let a::Type::Borrow { inner, .. } = &i.self_type
+            && let a::Type::Named(root, inputs) = &**inner
+            && !i.parameters.is_empty() && !inputs.is_empty() {
+            if !matches!(this, Ty::Borrow { pointee, .. } if layouts.nominal(pointee.ty()) == Some(root.as_str())) {
+                return Err(placed(error("a generic reference impl needs a named pointee that determines its parameters")));
+            }
+            true
+        } else { false };
         let mapped = if !blanket && !i.parameters.is_empty()
-            && (i.bounds.iter().any(|b| crate::parser::const_generics::scalar_bound(b).is_some())
+            && (borrowed || i.bounds.iter().any(|b| crate::parser::const_generics::scalar_bound(b).is_some())
                 || matches!(&i.self_type, a::Type::Named(_, args) if args.iter().any(|a|
                     matches!(a, a::Type::Named(n, _) if n.starts_with("Witchy#U64#") || n.starts_with("Witchy#Bool#"))))) {
             let count = i.parameters.iter().take_while(|p| !p.contains('.')).count();
@@ -346,7 +354,7 @@ fn headers(
             for (index, later) in of_type.iter().enumerate() {
                 let earlier = of_type[..index].iter().chain(blankets.iter().filter(|_| direct));
                 for earlier in earlier {
-                    if !overlap(&mut layouts, earlier, later)? { continue; }
+                    if !layouts.headers_intersect(earlier, later) { continue; }
                     let (first, second) = if earlier.at <= later.at { (earlier, later) } else { (later, earlier) };
                     return Err(Diagnostic::new("W0401", second.at..second.at + 4, crate::compiler::methods::overlaps(trait_name, first.at)));
                 }
@@ -1316,52 +1324,6 @@ fn check_bodies(
         secret_slots,
         main_parameters: crate::compiler::caps::main_grant(program),
     })
-}
-
-/// Whose type parameters stand for any type where two impl headers are compared: the
-/// associated types an impl's own bounds give, which its header may name.
-const ANY: FunctionId = FunctionId(u32::MAX - 1);
-
-/// Whether some type and trait argument list fits both impls' headers. An impl is for a type
-/// applied to its own parameters, so two for one type name share them by position, or for one
-/// instance, which has none; an impl for every type has the other's type as its one parameter.
-fn overlap(layouts: &mut Types, earlier: &Impl, later: &Impl) -> Result<bool> {
-    let real = |i: &Impl| i.parameters.iter().take_while(|p| !p.contains('.')).count();
-    if earlier.mapped != 0 || later.mapped != 0 ||
-        (!earlier.blanket && !later.blanket && (earlier.instance(layouts) || later.instance(layouts))) {
-        // Grid<N, 1> and Grid<2, N> meet at Grid<2, 1>. Their
-        // parameters are independent even if both are slot zero.
-        let separate = |layouts: &mut Types, i: &Impl, offset: usize| -> Result<Vec<Ty>> {
-            let args = (0..i.parameters.len()).map(|n| {
-                if n < real(i) { Ty::Param { owner: IMPL, index: (n+offset) as u32 } }
-                else { Ty::Param { owner: ANY, index: n as u32 } }
-            }).collect::<Vec<_>>();
-            let mut inputs = Vec::new();
-            if !earlier.blanket && !later.blanket { inputs.extend(layouts.impl_arguments(i.this)); }
-            inputs.extend_from_slice(&i.arguments);
-            inputs.into_iter().map(|t| {
-                if offset == 0 && i.parameters.len() == real(i) { Ok(t) }
-                else { layouts.substitute(t, IMPL, &args) }
-            }).collect()
-        };
-        let first = separate(layouts, earlier, 0)?;
-        let second = separate(layouts, later, real(earlier))?;
-        return Ok(first.len() == second.len() && layouts.unifiable(&first, &second, IMPL, real(earlier) + real(later), ANY));
-    }
-    let one = earlier.instance(layouts) || later.instance(layouts);
-    // The type both are for, over the parameters the comparison shares.
-    let (count, shared) = match (earlier.blanket, later.blanket) {
-        (true, false) => (real(later), later),
-        (false, false) if earlier.instance(layouts) => (real(later), later),
-        _ => (real(earlier), earlier),
-    };
-    let read = |layouts: &mut Types, i: &Impl| -> Result<Vec<Ty>> {
-        let own = if i.blanket && !shared.blanket { vec![shared.this] } else { (0..real(i)).map(|index| Ty::Param { owner: IMPL, index: index as u32 }).collect::<Vec<_>>() };
-        let given: Vec<Ty> = own.into_iter().chain((0..i.parameters.len()).map(|index| Ty::Param { owner: ANY, index: index as u32 })).take(i.parameters.len().max(1)).collect();
-        one.then_some(&i.this).into_iter().chain(&i.arguments).map(|t| layouts.substitute(*t, IMPL, &given)).collect()
-    };
-    let (first, second) = (read(layouts, earlier)?, read(layouts, later)?);
-    Ok(first.len() == second.len() && layouts.unifiable(&first, &second, IMPL, count, ANY))
 }
 
 /// The first `return` in these statements whose value is not a literal of `record` (a `!Move`

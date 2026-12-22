@@ -368,12 +368,14 @@ It proves that binding and filling are inverse on well-formed applications,
 that the substitution is unique, and that an analytic overlap check is
 equivalent to a common application over arbitrary natural dimensions.
 It includes repeated and reordered slots, one fixed dimension and a
-fully fixed receiver.
+fully fixed receiver. The outer receiver is a value, a shared reference
+or a mutable reference. The selection and overlap theorems require the
+same receiver kind on both sides.
 
-The driver checks 64 pairs of declarations and 72 calls through a
+The driver checks 576 pairs of declarations and 648 calls through a
 generic bound. The Rust transcript uses the selected method instance's
-arguments in declaration order. Reversing the arguments or changing an
-overlap verdict must fail validation. The model omits other receiver
+arguments in declaration order. Reversing the arguments, interchanging
+reference kinds or changing an overlap verdict must fail validation. The model omits other receiver
 shapes, trait arguments, arithmetic constraints and the Rust lowering.
 
 ## Formation premises

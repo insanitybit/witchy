@@ -1,0 +1,13 @@
+import console
+trait Mark:
+    const VALUE: U64
+type Parcel:
+    x: Bool
+impl Mark for Parcel:
+    const VALUE: U64 = 42
+trait Large = Mark where Self.VALUE >= 43
+fn read<T: Large>(p: &T) -> U64:
+    let _ = p
+    return T.VALUE
+fn main(out: Console<Write>):
+    out.print_int(read(&Parcel(true)))

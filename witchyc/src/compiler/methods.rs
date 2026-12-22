@@ -1244,14 +1244,22 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 // Some scalar inputs can be fixed in the receiver,
                 // repeated, or bound by a trait input alone. Every
                 // variable must have a direct determining position.
+                // A reference to a nominal application determines its
+                // parameters through that application. The owner stays
+                // & or &mut for coherence and method lookup.
+                let borrowed = match reference(&target) {
+                    Some((_, a::Type::Named(_, inner))) if !inner.is_empty() => Some(inner),
+                    _ => None,
+                };
+                let determining = borrowed.unwrap_or(arguments);
                 let partial = !own && !blanket && !generics.is_empty() && implements.is_some()
-                    && (bounds.iter().any(|b| crate::parser::const_generics::scalar_bound(b).is_some())
+                    && (borrowed.is_some() || bounds.iter().any(|b| crate::parser::const_generics::scalar_bound(b).is_some())
                         || arguments.iter().any(|a| matches!(a, a::Type::Named(n,_) if n.starts_with("Witchy#U64#") || n.starts_with("Witchy#Bool#"))))
-                    && arguments.iter().all(|a| matches!(a, a::Type::Named(n, v) if v.is_empty()
+                    && determining.iter().all(|a| matches!(a, a::Type::Lifetime(_)) || matches!(a, a::Type::Named(n, v) if v.is_empty()
                         && (generics.contains(n) || n.starts_with("Witchy#U64#") || n.starts_with("Witchy#Bool#"))))
                     && generics.iter().enumerate().all(|(i,g)| {
                         let input = |t: &a::Type| matches!(t, a::Type::Named(n, v) if n == g && v.is_empty());
-                        arguments.iter().any(input) || (crate::parser::const_generics::scalar_bound(&bounds[i]).is_some()
+                        determining.iter().any(input) || (crate::parser::const_generics::scalar_bound(&bounds[i]).is_some()
                             && trait_arguments.iter().any(input))
                     });
                 let one = partial || generics.is_empty() && !arguments.is_empty();

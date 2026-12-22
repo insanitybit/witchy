@@ -210,14 +210,24 @@ impl Impl {
             return (self.this == ty).then(Vec::new);
         }
         let mut slots = vec![None; self.mapped];
-        let pattern = types.impl_arguments(self.this);
-        let actual = types.impl_arguments(ty);
-        if pattern.len() != actual.len() { return None; }
-        for (p, a) in pattern.into_iter().zip(actual) {
-            if let Ty::Param { owner: IMPL, index } = p {
-                let entry = slots.get_mut(index as usize)?;
-                if entry.replace(a).is_some_and(|prior| prior != a) { return None; }
-            } else if p != a { return None; }
+        if let Ty::Borrow { mutable, pointee } = self.this {
+            // Matching a header is not a coercion site. The reference
+            // kind is exact and its nominal input is matched as a whole.
+            let Ty::Borrow { mutable: actual, pointee: inner } = ty else { return None };
+            if mutable != actual { return None; }
+            slots.resize(self.parameters.len(), None);
+            types.unify(pointee.ty(), inner.ty(), IMPL, &mut slots).ok()?;
+            slots.truncate(self.mapped);
+        } else {
+            let pattern = types.impl_arguments(self.this);
+            let actual = types.impl_arguments(ty);
+            if pattern.len() != actual.len() { return None; }
+            for (p, a) in pattern.into_iter().zip(actual) {
+                if let Ty::Param { owner: IMPL, index } = p {
+                    let entry = slots.get_mut(index as usize)?;
+                    if entry.replace(a).is_some_and(|prior| prior != a) { return None; }
+                } else if p != a { return None; }
+            }
         }
         // Fill only missing slots. fits checks every occurrence of
         // the trait arguments after completing associated outputs.

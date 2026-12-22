@@ -80,17 +80,63 @@ theorem disjoint (p q : Head) (h : intersects p q = false) (a : Point)
 def heads : List Head :=
   [.row 1, .row 2, .col 1, .col 2, .same, .both false, .both true, .fixed 2 1]
 
+-- The kind of the outer receiver is part of the head. Method
+-- argument coercions cannot be used to identify two impls.
+inductive Receiver where
+  | value
+  | shared
+  | unique
+  deriving DecidableEq
+
+abbrev Header := Receiver × Head
+abbrev Actual := Receiver × Point
+
+def select (h : Header) (v : Actual) : Option (List Nat) :=
+  if h.1 = v.1 then bind h.2 v.2 else none
+
+def meet (h k : Header) : Bool :=
+  decide (h.1 = k.1) && intersects h.2 k.2
+
+theorem select_iff (h : Header) (v : Actual) (args : List Nat) :
+    select h v = some args ↔ h.1 = v.1 ∧ fill h.2 args = some v.2 := by
+  simp [select, bind_iff]
+
+theorem meet_iff (h k : Header) :
+    meet h k = true ↔ ∃ v a b, select h v = some a ∧ select k v = some b := by
+  simp only [meet, Bool.and_eq_true, decide_eq_true_eq, intersects_iff]
+  constructor
+  · rintro ⟨same, point, hp, hq⟩
+    have p := (fits_iff _ _).mpr hp
+    have q := (fits_iff _ _).mpr hq
+    cases e : bind h.2 point with
+    | none => simp [e] at p
+    | some a =>
+      cases f : bind k.2 point with
+      | none => simp [f] at q
+      | some b =>
+        exact ⟨(h.1,point), a, b, by simp [select, same, e, f]⟩
+  · rintro ⟨v, a, b, hp, hq⟩
+    obtain ⟨l, p⟩ := (select_iff _ _ _).mp hp
+    obtain ⟨r, q⟩ := (select_iff _ _ _).mp hq
+    exact ⟨l.trans r.symm, v.2,
+      (fits_iff _ _).mp (by rw [(bind_iff _ _ _).mpr p]; rfl),
+      (fits_iff _ _).mp (by rw [(bind_iff _ _ _).mpr q]; rfl)⟩
+
+def receivers : List Receiver := [.value, .shared, .unique]
+def headers : List Header := receivers.flatMap fun r => heads.map (r, ·)
+
 def expected : List String := Id.run do
   let mut output := []
-  for (p,i) in heads.zipIdx do
-    for (q,j) in heads.zipIdx do
-      output := s!"header-v1 overlap {i} {j} {intersects p q}" :: output
-    for x in [1:4] do
-      for y in [1:4] do
-        let r := match bind p (x,y) with
-          | none => "no"
-          | some slots => String.intercalate " " ("yes" :: slots.map toString)
-        output := s!"header-v1 bind {i} {x} {y} {r}" :: output
+  for (p,i) in headers.zipIdx do
+    for (q,j) in headers.zipIdx do
+      output := s!"header-v2 overlap {i} {j} {meet p q}" :: output
+    for (kind,r) in receivers.zipIdx do
+      for x in [1:4] do
+        for y in [1:4] do
+          let result := match select p (kind,x,y) with
+            | none => "no"
+            | some slots => String.intercalate " " ("yes" :: slots.map toString)
+          output := s!"header-v2 bind {i} {r} {x} {y} {result}" :: output
   return output.reverse
 
 def validate (lines : List String) : Bool := decide (lines = expected)
@@ -105,4 +151,4 @@ def main (args : List String) : IO Unit := do
   let lines ← IO.FS.lines file
   if !Headers.validate lines.toList then
     throw (IO.userError "invalid header transcript")
-  IO.println s!"header-v1 {lines.size} comparisons agree"
+  IO.println s!"header-v2 {lines.size} comparisons agree"

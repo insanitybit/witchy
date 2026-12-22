@@ -1,0 +1,11 @@
+import console
+trait Mark:
+    const VALUE: U64
+type Parcel:
+    x: Bool
+impl Mark for Parcel:
+    const VALUE: U64 = 42
+type Other:
+    tag: Bool
+fn main(out: Console<Write>):
+    out.print_int(Other.VALUE)

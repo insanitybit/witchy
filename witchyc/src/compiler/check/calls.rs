@@ -802,6 +802,9 @@ impl Checker<'_> {
                                 .and_then(|ty| self.layouts.nominal(ty).map(str::to_owned)),
                         };
                         if let Some(owner) = owner {
+                            if let Some(item) = method.strip_prefix("#const#") {
+                                return Err(error(format!("`{owner}` has no associated constant `{item}`")));
+                            }
                             // A function of that name, not a method: `write_span(&console, s)`.
                             let shown = owner.split('@').next().unwrap_or(&owner).to_string();
                             if let Some(message) = read_only(&shown, method) { return Err(error(message)); }

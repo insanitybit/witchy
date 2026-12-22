@@ -1,4 +1,5 @@
 //! Semantic template/type interning. No layout, byte offsets or carrier ranges.
+mod coherence;
 mod formation;
 mod constants;
 mod arrays;
@@ -3096,59 +3097,6 @@ impl Types {
                 }
             }
         }Ok(())
-    }
-    /// Whether some types for `owner`'s first `count` type parameters make each of `left` the
-    /// same type as its pair in `right`: two impl headers, compared where the second is
-    /// declared. A parameter of `any` stands for any type, each time it is met. Where the
-    /// work runs out the answer is the careful one, that they may.
-    pub fn unifiable(&self,left:&[Ty],right:&[Ty],owner:FunctionId,count:usize,any:FunctionId)->bool {
-        let mut bound:Vec<Option<Ty>>=vec![None;count];
-        let walk=|mut t:Ty,bound:&[Option<Ty>]|{ let mut steps=0; while let Ty::Param{owner:o,index}=t && o==owner && let Some(Some(next))=bound.get(index as usize) && steps<64 { t=*next; steps+=1; } t };
-        let mut pending:Vec<(Ty,Ty)>=left.iter().copied().zip(right.iter().copied()).collect();
-        let mut steps=0;
-        while let Some((a,b))=pending.pop(){
-            steps+=1;if steps>4096{return true;}
-            let (a,b)=(walk(a,&bound),walk(b,&bound));
-            if a==b||matches!(a,Ty::Param{owner:o,..} if o==any)||matches!(b,Ty::Param{owner:o,..} if o==any){continue;}
-            // Different open arithmetic terms may denote the same number.
-            // Neither a syntactic mismatch nor an occurrence proves disjointness.
-            if self.constant(a).is_some_and(|c| !c.closed()) || self.constant(b).is_some_and(|c| !c.closed()) { continue; }
-            let free=|t:Ty| match t { Ty::Param{owner:o,index} if o==owner&&(index as usize)<count=>Some(index as usize), _=>None };
-            if let Some((index,other))=free(a).map(|i|(i,b)).or_else(||free(b).map(|i|(i,a))) {
-                // A type is never a part of itself: `T` and `Vec<T>` are no one type.
-                let mut inside=self.parameters_of(other);let mut seen=0;
-                while seen<inside.len()&&seen<256 { let t=walk(inside[seen],&bound);seen+=1; if t==(Ty::Param{owner,index:index as u32}){return false;} if !matches!(t,Ty::Param{..}){inside.extend(self.parameters_of(t));} }
-                bound[index]=Some(other);continue;
-            }
-            match(a,b){
-                (Ty::Pointer(left,a),Ty::Pointer(right,b)) if left==right=>pending.push((self.element_layouts[a as usize].element,self.element_layouts[b as usize].element)),
-                (Ty::Token(left,a),Ty::Token(right,b)) if left==right=>pending.push((self.element_layouts[a as usize].element,self.element_layouts[b as usize].element)),
-                (Ty::OwnedBox(a),Ty::OwnedBox(b))=>pending.push((self.element_layouts[a as usize].element,self.element_layouts[b as usize].element)),
-                (Ty::Allocation(a),Ty::Allocation(b)) if self.element_layouts[a as usize].direct==self.element_layouts[b as usize].direct=>pending.push((self.element_layouts[a as usize].element,self.element_layouts[b as usize].element)),
-                (Ty::Slice(a),Ty::Slice(b)) if !self.is_str(a)&&!self.is_str(b)=>pending.push((self.slice_element(a),self.slice_element(b))),
-                (Ty::Aggregate(left), Ty::Aggregate(right))
-                    if self.opaque_returns.contains_key(&left) || self.opaque_returns.contains_key(&right) => {
-                    match (self.opaque_returns.get(&left), self.opaque_returns.get(&right)) {
-                        (Some((left, left_args)), Some((right, right_args))) if left == right =>
-                            pending.extend(left_args.iter().copied().zip(right_args.iter().copied())),
-                        _ => return false,
-                    }
-                },
-                (Ty::Aggregate(a),Ty::Aggregate(b))=>{let a=&self.aggregates[a as usize];let b=&self.aggregates[b as usize];match(&a.origin,&b.origin){
-                    (Some((ad,aa)),Some((bd,ba))) if ad==bd=>pending.extend(aa.iter().copied().zip(ba.iter().copied())),
-                    (None,None)=>if let(Kind::Array(a,n),Kind::Array(b,m))=(&a.kind,&b.kind){if n==m || !matches!((n,m), (Extent::Fixed(_), Extent::Fixed(_))) {pending.push((*a,*b));}else{return false;}}
-                        else if matches!((&a.kind,&b.kind),(Kind::Record(_),Kind::Record(_)))&&a.fields.len()==b.fields.len()&&a.fields.iter().zip(&b.fields).all(|(x,y)|x.name==y.name){pending.extend(a.fields.iter().zip(&b.fields).map(|(x,y)|(x.ty,y.ty)));}
-                        else{return false;},
-                    _=>return false,}},
-                (Ty::Sum(a),Ty::Sum(b))=>{let a=&self.sums[a as usize];let b=&self.sums[b as usize];match(&a.origin,&b.origin){
-                    (Some((ad,aa)),Some((bd,ba))) if ad==bd=>pending.extend(aa.iter().copied().zip(ba.iter().copied())),
-                    (None,None) if a.anonymous==b.anonymous&&a.names==b.names=>pending.extend(a.arms.iter().copied().zip(b.arms.iter().copied())),
-                    _=>return false,}},
-                (Ty::Borrow{mutable:a,pointee:p},Ty::Borrow{mutable:b,pointee:q}) if a==b=>pending.push((p.ty(),q.ty())),
-                _=>return false,
-            }
-        }
-        true
     }
     pub fn generic_records(&self) -> impl Iterator<Item = (&str, &[String], bool)> {
         self.definitions.iter().filter(|definition| !definition.parameters.is_empty()).map(|definition| {

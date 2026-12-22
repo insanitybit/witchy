@@ -1038,48 +1038,57 @@ fn header_grid() {
 trait Reader:
     fn ordinal(self: &Self) -> U64
 ";
-    let header = |(binders, arguments): (&str, &str)| format!("impl{binders} Reader for Grid<{arguments}>:
-    fn ordinal(self: &Grid<{arguments}>) -> U64:
-        return self.value
-");
-    for (i, &p) in patterns.iter().enumerate() {
-        let first = header(p);
-        for (j, &q) in patterns.iter().enumerate() {
-            let second = header(q);
+    let heads = ["", "&", "&mut "];
+    let header = |i: usize| {
+        let (binders, arguments) = patterns[i % patterns.len()];
+        let target = format!("{}Grid<{arguments}>", heads[i / patterns.len()]);
+        format!("impl{binders} Reader for {target}:
+    fn ordinal(self: &{target}) -> U64:
+        return 40
+")
+    };
+    let count = heads.len() * patterns.len();
+    for i in 0..count {
+        let first = header(i);
+        for j in 0..count {
+            let second = header(j);
             let source = format!("{base}{first}{second}fn main():\n    return\n");
             let overlap = match super::parse(&source).and_then(|p| super::check::program(&p)) {
                 Ok(_) => false,
                 Err(e) if e.message.contains("overlaps another") => true,
                 Err(e) => panic!("{}\n{source}", e.message),
             };
-            println!("header-v1 overlap {i} {j} {overlap}");
+            println!("header-v2 overlap {i} {j} {overlap}");
         }
-        for x in 1..=3 {
-            for y in 1..=3 {
-                let source = format!("{base}{first}fn read<R: Reader>(x: &R) -> U64:
+        for (r, actual) in ["g", "&g", "&mut g"].iter().enumerate() {
+            for x in 1..=3 {
+                for y in 1..=3 {
+                    let source = format!("{base}{first}fn read<R: Any + Reader>(x: &R) -> U64:
     return x.ordinal()
 fn main():
-    let g = Grid<{x}, {y}>(3)
-    let _ = read(&g)
+    let mut g = Grid<{x}, {y}>(3)
+    let value = {actual}
+    let _ = read(&value)
 ");
-                let result = super::parse(&source).and_then(|p| super::check::program(&p))
-                    .and_then(super::instances::prepare);
-                let evidence = match result {
-                    Ok(plan) => {
-                        let mut selected = plan.instances.iter().filter(|i| i.function.name.contains(".ordinal"));
-                        let instance = selected.next().expect("selected method");
-                        assert!(selected.next().is_none());
-                        let mut out = "yes".to_owned();
-                        for &t in &instance.arguments {
-                            let Some(Constant::Number(n)) = plan.types.constant(t) else { panic!("unexpected argument: {source}") };
-                            out.push_str(&format!(" {n}"));
+                    let result = super::parse(&source).and_then(|p| super::check::program(&p))
+                        .and_then(super::instances::prepare);
+                    let evidence = match result {
+                        Ok(plan) => {
+                            let mut selected = plan.instances.iter().filter(|i| i.function.name.contains(".ordinal"));
+                            let instance = selected.next().expect("selected method");
+                            assert!(selected.next().is_none());
+                            let mut out = "yes".to_owned();
+                            for &t in &instance.arguments {
+                                let Some(Constant::Number(n)) = plan.types.constant(t) else { panic!("unexpected argument: {source}") };
+                                out.push_str(&format!(" {n}"));
+                            }
+                            out
                         }
-                        out
-                    }
-                    Err(e) if e.message.contains("does not implement `Reader`") => "no".to_owned(),
-                    Err(e) => panic!("{}\n{source}", e.message),
-                };
-                println!("header-v1 bind {i} {x} {y} {evidence}");
+                        Err(e) if e.message.contains("does not implement `Reader`") => "no".to_owned(),
+                        Err(e) => panic!("{}\n{source}", e.message),
+                    };
+                    println!("header-v2 bind {i} {r} {x} {y} {evidence}");
+                }
             }
         }
     }

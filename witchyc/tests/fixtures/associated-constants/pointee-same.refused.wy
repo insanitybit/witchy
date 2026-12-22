@@ -1,0 +1,20 @@
+import console
+trait Mark:
+    const VALUE: U64
+    type Output
+    fn number(self: &Self) -> U64
+type Parcel<const N: U64, const M: U64>:
+    tag: Bool
+type Other<const N: U64>:
+    tag: Bool
+impl<const N: U64> Mark for &Parcel<N, N>:
+    const VALUE: U64 = N
+    type Output = U64
+    fn number(self: &&Parcel<N, N>) -> U64:
+        return N
+fn read<T: Mark>(v: &T) -> U64:
+    return v.number() + T.VALUE
+fn main(out: Console<Write>):
+    let x = Parcel<21, 22>(true)
+    let q = &x
+    out.print_int(read(&q))
