@@ -10314,3 +10314,22 @@ An implementation can declare other outputs in any order. Their total
 count cannot locate the callback. The type-level comparison in
 [Method.lean](../type-model/Method.lean) records a separate read for
 the optional operand and checks both uses against the selected pair.
+
+### Enclosing premises in closures
+
+A generated record must justify each field, including
+[`&Holder<T>`](../tests/fixtures/closures/where-bounded-type.wy).
+Each impl checks the same parameter kinds, projection equations
+and predicates. Start with the parameters used by the closure,
+including the root of a captured projection. Follow bounds and
+premises to any parameters they also mention. Keep each complete
+predicate on that set, with its original lifetime binder and trait
+inputs. End the scope at the end of the enclosing function or impl.
+
+Copy these parsed terms into the generated declarations. Rendering
+a bound and reading it as a trait list loses equalities, relations
+between open lengths and the distinction between a const and a
+type. A captured brand already exists at closure creation. It stays
+a brand inside the call. The closure must still justify each use and
+the caller must supply the enclosing premises. Ordinary loan rules
+apply [through the last call](../tests/fixtures/closures/where-write.refused.wy).

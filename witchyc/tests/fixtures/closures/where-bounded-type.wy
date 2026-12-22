@@ -1,0 +1,18 @@
+import console
+trait Assoc:
+    type Key
+    fn key(self: &Self) -> Self.Key
+type Data:
+    number: U64
+impl Assoc for Data:
+    type Key = U64
+    fn key(self: &Self) -> U64:
+        return self.number
+type Holder<T: Assoc>:
+    payload: T
+fn run<T: Assoc>(x: &Holder<T>) -> U64 where T.Key = U64:
+    let f = fn() -> U64: x.payload.key()
+    return f()
+fn main(c: Console<Write>):
+    let x = Holder(Data(42))
+    c.print_int(run(&x))

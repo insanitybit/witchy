@@ -165,9 +165,27 @@ fn in_type_arguments(text: &str, name: &str) -> bool {
         .any(|written| written.split_once('<').is_some_and(|(_, list)| list.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#' || c == '@')).any(|word| word == name)))
 }
 
-/// The type parameters a closure's record and impl are written with: `<T, U>` after the
-/// record's name, and `<T: Any + Discard, U>` after `impl`. Empty for a closure that names none.
-struct Generic { applied: String, declared: String, names: Vec<String> }
+/// Type arguments of the generated record and the premises for its impls.
+/// Copy the parsed terms directly. In particular a projection equality,
+/// a bound lifetime and a const parameter are not ordinary trait names.
+struct Generic {
+    applied: String,
+    names: Vec<String>,
+    any: Vec<bool>,
+    bounds: Vec<Vec<String>>,
+    predicates: Vec<(Type, Vec<String>)>,
+}
+
+impl Generic {
+    fn attach(&self, implementation: &mut Declaration) {
+        if let Declaration::Impl { generics, any, bounds, predicates, .. } = implementation {
+            debug_assert_eq!(generics, &self.names);
+            any.clone_from(&self.any);
+            bounds.clone_from(&self.bounds);
+            predicates.clone_from(&self.predicates);
+        }
+    }
+}
 
 impl Parser {
     /// The type parameters of the function a closure is written in that the closure names: in
@@ -184,29 +202,55 @@ impl Parser {
         let bounds = |name: &str| self.generic_bounds.iter().chain(&hidden).rev().find(|(n, _, _)| n == name).map(|(_, any, traits)| (*any, traits.as_slice())).unwrap_or((false, &[]));
         let mut named: Vec<bool> = in_scope.iter().map(|name| {
             let as_type = format!("Named({name:?}, [])");
-            shown.contains(&as_type) || body.contains(&as_type) || in_type_arguments(body, name) || (body.contains(&format!("Name({name:?})")) && !variable(name)) || inner.iter().any(|names| names.contains(name))
+            let path = format!("Named(\"{name}.");
+            shown.contains(&as_type) || body.contains(&as_type) || shown.contains(&path) || body.contains(&path)
+                || in_type_arguments(body, name) || (body.contains(&format!("Name({name:?})")) && !variable(name)) || inner.iter().any(|names| names.contains(name))
         }).collect();
-        // A bound of one it names may name another: `X: Extract<C>`.
+        // A bound of one it names may name another (`X: Extract<C>`).
+        // A premise can also relate several slots (`&T: Mark<U>`,
+        // `K >= M`). Include the whole premise and all its dependencies.
+        let mentions = |text: &str| -> Vec<usize> {
+            let mut slots = Vec::new();
+            for word in text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#' || c == '@')) {
+                if let Some(i) = in_scope.iter().position(|name| name.as_str() == word) { slots.push(i); }
+            }
+            slots
+        };
+        let links: Vec<_> = self.generic_predicates.iter().map(|(ty, bs)| {
+            let mut slots = mentions(&ty.render());
+            for b in bs { slots.extend(mentions(b)); }
+            slots
+        }).collect();
         loop {
             let mut grown = false;
             for at in 0..in_scope.len() {
                 if !named[at] { continue; }
                 for bound in bounds(in_scope[at]).1 {
-                    let words: Vec<&str> = bound.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '#' || c == '@')).collect();
-                    for (other, name) in in_scope.iter().enumerate() { if !named[other] && words.contains(&name.as_str()) { named[other] = true; grown = true; } }
+                    for i in mentions(bound) {
+                        if !named[i] { named[i] = true; grown = true; }
+                    }
+                }
+            }
+            for slots in &links {
+                if slots.iter().any(|&i| named[i]) {
+                    for &i in slots {
+                        if !named[i] { named[i] = true; grown = true; }
+                    }
                 }
             }
             if !grown { break; }
         }
+        let predicates = self.generic_predicates.iter().zip(links).filter_map(|(term, slots)|
+            slots.iter().any(|&i| named[i]).then(|| term.clone())).collect();
         let names: Vec<String> = in_scope.iter().zip(&named).filter(|(_, named)| **named).map(|(name, _)| (*name).clone()).collect();
-        if names.is_empty() { return Generic { applied: String::new(), declared: String::new(), names }; }
-        let declared: Vec<String> = names.iter().map(|name| {
+        let applied = if names.is_empty() { String::new() } else { format!("<{}>", names.join(", ")) };
+        let (any, bounds) = names.iter().map(|name| {
             let (any, traits) = bounds(name);
             // A brand new at the function's opening is, inside it, a brand like any other.
-            let all: Vec<&str> = any.then_some("Any").into_iter().chain(traits.iter().map(|t| if t == "Fresh" { "Brand" } else { t.as_str() })).collect();
-            if all.is_empty() { name.clone() } else { format!("{name}: {}", all.join(" + ")) }
-        }).collect();
-        Generic { applied: format!("<{}>", names.join(", ")), declared: format!("<{}>", declared.join(", ")), names }
+            let traits = traits.iter().map(|t| if t == "Fresh" { "Brand".into() } else { t.clone() }).collect();
+            (any, traits)
+        }).unzip();
+        Generic { applied, names, any, bounds, predicates }
     }
 
     /// `fn(A, B) -> R` in a type, after the `fn`; `once`: after `once fn`.
@@ -402,7 +446,7 @@ impl Parser {
     /// sequence) is discarded whole.
     fn closure_discard(&mut self, record: &str, generic: &Generic, at: &std::ops::Range<usize>, fields: &[&str], owned: &[(String, Type)]) -> Result<Declaration, Diagnostic> {
         let this = format!("WitchyClosure{}", generic.applied);
-        let mut text = format!("impl{} Discard for {this}:\n    fn discard(self: {this}):\n", generic.declared);
+        let mut text = format!("impl{} Discard for {this}:\n    fn discard(self: {this}):\n", generic.applied);
         if fields.is_empty() { text.push_str("        return\n"); } else { text.push_str(&format!("        let WitchyClosure({}) = self\n", fields.join(", "))); }
         let module = self.module();
         let mut tokens = super::lex_written(&text)?;
@@ -411,6 +455,7 @@ impl Parser {
             if let Kind::Name(name) = &mut token.kind && name == "WitchyClosure" { *name = record.to_string(); }
         }
         let mut implementation = Parser::written(tokens, &self.modules).declaration()?;
+        generic.attach(&mut implementation);
         if let Declaration::Impl { methods, .. } = &mut implementation {
             for (method, _) in methods.iter_mut() {
                 method.module = module;
@@ -525,6 +570,10 @@ impl Parser {
             self.closure_generics_of(&types, &text)
         };
         if !generic.names.is_empty() { self.closure_generics.insert(record.clone(), generic.names.clone()); }
+        // Captures are also fields of the generated record. Type-check
+        // `&Holder<T>`, `&T.Key` and open lengths there under the same
+        // premises as in `call`, `call_once` and `discard`.
+        self.state_parameters(&record, &generic.names, &generic.any, &generic.bounds, &generic.predicates, &at);
         if !owned.is_empty() || once { return self.once_closure(at, record, parameters, result, block, body, captures, held, owned, generic); }
         self.closure_shapes.insert(record.clone(), parameters.iter().map(|(_, t)| t.erased()).chain([result.erased()]).collect());
         // One of numbers and shared references is copied, so another closure may hold it.
@@ -546,7 +595,7 @@ impl Parser {
         let mut named: Vec<String> = Vec::new();
         for t in parameters.iter().map(|(_, t)| t).chain([&result]) { let mut elided = 0; lifetimes_of(t, &mut named, &mut elided); }
         let declared = if named.is_empty() { String::new() } else { format!("<{}>", named.join(", ")) };
-        text.push_str(&format!("impl{} WitchyCall<{}> for WitchyClosure{applied}:\n", generic.declared, shape.join(", ")));
+        text.push_str(&format!("impl{} WitchyCall<{}> for WitchyClosure{applied}:\n", generic.applied, shape.join(", ")));
         let arguments: Vec<String> = parameters.iter().map(|(n, t)| format!("{n}: {}", t.render())).collect();
         text.push_str(&format!("    fn call{declared}(self: &WitchyClosure{applied}{}{}) -> {}:\n", if arguments.is_empty() { "" } else { ", " }, arguments.join(", "), result.render()));
         for (name, ty) in &captures { text.push_str(&format!("        let {name}: {} = (*self).{name}\n", ty.erased().render())); }
@@ -565,6 +614,7 @@ impl Parser {
         let mut declaration = written.declaration()?;
         if let Declaration::Record { module: m, .. } = &mut declaration { *m = module; }
         let mut implementation = written.declaration()?;
+        generic.attach(&mut implementation);
         if let Declaration::Impl { methods, .. } = &mut implementation {
             for (method, _) in methods.iter_mut() {
                 method.module = module;
@@ -613,7 +663,7 @@ impl Parser {
         let mut text = format!("sealed type {this}:\n");
         for (name, ty) in &fields { text.push_str(&format!("    {name}: {}\n", ty.erased().render())); }
         let shape: Vec<String> = parameters.iter().map(|(_, t)| t.erased().render()).chain([result.erased().render()]).collect();
-        text.push_str(&format!("impl{} WitchyOnce{arity}<{}> for {this}:\n", generic.declared, shape.join(", ")));
+        text.push_str(&format!("impl{} WitchyOnce{arity}<{}> for {this}:\n", generic.applied, shape.join(", ")));
         let arguments: String = parameters.iter().map(|(n, t)| format!(", {n}: {}", t.render())).collect();
         // As for `call`: a lifetime of the enclosing function is the call's own.
         let mut named: Vec<String> = Vec::new();
@@ -652,6 +702,7 @@ impl Parser {
         let mut declaration = written.declaration()?;
         if let Declaration::Record { module: m, .. } = &mut declaration { *m = module; }
         let mut implementation = written.declaration()?;
+        generic.attach(&mut implementation);
         if let Declaration::Impl { methods, .. } = &mut implementation {
             for (method, _) in methods.iter_mut() {
                 method.module = module;

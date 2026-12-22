@@ -1,0 +1,10 @@
+import console
+fn choose<const FLAG: Bool, const N: U64>() -> U64:
+    let f = fn() -> U64:
+        static if FLAG:
+            return N
+        else:
+            return 1
+    return f()
+fn main(c: Console<Write>):
+    c.print_int(choose<true, 41>() + choose<false, 10>())

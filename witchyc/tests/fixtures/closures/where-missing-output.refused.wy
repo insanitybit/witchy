@@ -1,0 +1,21 @@
+import console
+trait Assoc:
+    type Key
+    fn key(self: &Self) -> Self.Key
+trait Number:
+    fn amount(self: &Self) -> U64
+impl Number for U64:
+    fn amount(self: &U64) -> U64:
+        return *self
+type Data:
+    number: U64
+impl Assoc for Data:
+    type Key = U64
+    fn key(self: &Self) -> U64:
+        return self.number
+fn run<T: Assoc>(x: &T) -> U64:
+    let f = fn() -> U64: x.key().amount()
+    return f()
+fn main(c: Console<Write>):
+    let x = Data(42)
+    c.print_int(run(&x))

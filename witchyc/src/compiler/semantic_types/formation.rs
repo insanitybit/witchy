@@ -239,8 +239,19 @@ impl Types {
             if self.scalar_kind(ty).is_some() {
                 return Err(error(format!("{} expects a type argument for {}", data.name, data.parameters[index])));
             }
-            if !data.bounds[index].is_empty() {
-                self.function_argument(ty, data.any[index], true)?;
+            let bounds = &data.bounds[index];
+            if !bounds.is_empty() {
+                // A compiler-generated closure can hold the work a
+                // surrounding function accepted. Its callable argument
+                // keeps the same copying and authority restrictions.
+                let closure = data.name.starts_with("Closure#");
+                if closure && bounds.iter().any(|b| crate::compiler::methods::once_bound(b)) {
+                    self.work_argument(ty, data.any[index], true)?;
+                } else if closure && data.any[index] && bounds.iter().any(|b| crate::compiler::methods::call_bound(b)) {
+                    self.held_call_argument(ty, true)?;
+                } else {
+                    self.function_argument(ty, data.any[index], true)?;
+                }
             }
             for bound in &data.bounds[index] {
                 self.require_data(impls, ty, bound, &data.parameters, &given, false)?;

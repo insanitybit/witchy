@@ -267,8 +267,8 @@ fn count_same<T: Any + Eq>(items: &[T], wanted: &T) -> U64:
     return count_where(items, fn(item: &T) -> Bool: item.eq(wanted))
 ```
 
-A closure written in a generic function may name that function's type parameters: in the
-type of what it captures, takes or gives, and in its body. Its record is then generic over
+A closure in a generic function may name a type or const parameter in a
+capture, an argument, a result or the body. Its record is then generic over
 the parameters it names, under their own names, and its impl of the call trait carries
 their bounds (`sealed type Closure<T>` and `impl<T: Any + Discard + Measure> once fn() -> U64
 for Closure<T>`). Each instance of the function has its own instance of the closure, made
@@ -281,6 +281,19 @@ methods.
   names and no others, so a closure that names none is the same record it was.
 - A parameter named in the bound of one the closure names is named too: a closure that
   names `X` where `X: Extract<C>` is generic over `C` as well.
+- Enclosing `where` clauses follow the parameters they mention. Suppose
+  `x: &T` and `T: Assoc`. With `where T.Key = U64`, a closure can use
+  `fn() -> U64: x.key()`. Without the equality, `T.Key` could be a
+  different type. The [capture](../tests/fixtures/closures/where-output-reference.wy)
+  can itself have type `&T.Key`.
+- In `where for<'a> &'a T: Mark<U>`, using `T` also brings `U` into
+  scope. The function still has to supply the right trait input at
+  [each call](../tests/fixtures/closures/where-input-false.refused.wy).
+  A closure that borrows a local cannot [outlive the local](../tests/fixtures/closures/where-local.refused.wy).
+- A [nested closure](../tests/fixtures/closures/where-linked-nested.wy)
+  using a length `K` can rely on `K >= M, M >= 21` to establish
+  `K >= 21`. The check holds for every permitted pair, even if the
+  program only calls the function with one pair.
 - A closure made inside another names what the inner one names
   (`closures/generic-nested.wy`).
 - Where the closure is made, its record's type arguments are the function's own type

@@ -1,0 +1,12 @@
+import console
+type Parcel<const N: U64>:
+    tag: Bool
+fn value<const N: U64>(v: &Parcel<N>) -> U64 where N >= 21:
+    return N
+fn choose<const K: U64, const M: U64>(v: &Parcel<K>, w: &Parcel<M>) -> U64 where K >= M, M >= 21:
+    let f = fn() -> U64: value(v)
+    return f()
+fn main(c: Console<Write>):
+    let x = Parcel<20>(true)
+    let y = Parcel<21>(true)
+    c.print_int(choose(&x, &y))
