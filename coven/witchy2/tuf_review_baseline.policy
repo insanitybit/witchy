@@ -42,7 +42,7 @@ tuf/public_key.wy: Allocator ; no unchecked ; digest sha384:df791443d9c3867cdf65
 tuf/signatures.wy: Allocator ; no unchecked ; digest sha384:8f4e31e32c0cc93607d6c547c35d5b3b54ebd359639080f37027b59d0baf0dcea8de51f1da8df4312d6376a895992455
 tuf/root.wy: Allocator ; no unchecked ; digest sha384:e3af8c140b2ba90f122ee370e9adc1d2fd23515843bed778b24756e91166ee199adb1650f92be10a0e6e34812fdfc9f6
 tuf/delegations.wy: Allocator ; no unchecked ; digest sha384:564d8368c6410f393103c293dcf0aeed63be2057cdbf66f293692aa5bbfd2084d57f05444ea85210d9b2b1db234358e2
-tuf/generation.wy: Allocator ; no unchecked ; digest sha384:87f77d46224d070fe4033e8271ab85f9f92b682cda222f94b784a9397690baf61a6b8ac602e83ef8cd6261a9823db80d
+tuf/generation.wy: Allocator ; no unchecked ; digest sha384:91360ca29bec149837cb6dcd8854795c8bcef440b1ca13e8276c89e8d5b68c3481cfaf074db6a9ec8adedec345b21c96
 tuf/fetch_history.wy: Allocator ; no unchecked ; digest sha384:909e6ad771f209917b164830472f70b42af363ff2b9bf8e429ebc7044bde03fd92b1025c90faf14235075a74cdcdcf56
 tuf/fetch_role_file.wy: nothing ; no unchecked ; digest sha384:f63277720f26810caeb803d36da01812d66e1deee725d6660000387b9860ca91cd54d07b763e47e3cfc4e8101915774c
 tuf/fetch_scope.wy: nothing ; no unchecked ; digest sha384:9363b747a9a1f38086d7af2075d04c1e5c7e7f2e4aad8231de4325c24d31ee62e3bc5c76cc645fdd76265e7fab61059b

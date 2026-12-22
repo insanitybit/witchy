@@ -45,7 +45,7 @@ tuf/package.wy: nothing ; no unchecked ; digest sha384:1a74d6912c83952ae6bd29cc9
 @webauthn: nothing ; no unchecked ; digest sha384:cd12823dff097149672eaecaa3e6c3f3ea6d92c5fbf38dc8892ee0c5b5bc180975e98b167a49b1d567839bc3764a173f
 tuf/webauthn.wy: nothing ; no unchecked ; digest sha384:ddc36d3d63b0a46678b74391e6b3e5d7939c896970ae66a42a0fe37bd09ff2fe90f056360f15b541704a42c5bf937eb4
 tuf/attestations.wy: nothing ; no unchecked ; digest sha384:1c0b0fa74c1b314f4a201adf85414777680832c472314090869c1fec1510b697a8c3a9df6f6e084d9948f17bf124d11f
-tuf/generation.wy: Allocator ; no unchecked ; digest sha384:87f77d46224d070fe4033e8271ab85f9f92b682cda222f94b784a9397690baf61a6b8ac602e83ef8cd6261a9823db80d
+tuf/generation.wy: Allocator ; no unchecked ; digest sha384:91360ca29bec149837cb6dcd8854795c8bcef440b1ca13e8276c89e8d5b68c3481cfaf074db6a9ec8adedec345b21c96
 tuf/fetch_history.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:909e6ad771f209917b164830472f70b42af363ff2b9bf8e429ebc7044bde03fd92b1025c90faf14235075a74cdcdcf56
 tuf/fetch_role_file.wy: Allocator, Dir<Read> ; no unchecked ; digest sha384:f63277720f26810caeb803d36da01812d66e1deee725d6660000387b9860ca91cd54d07b763e47e3cfc4e8101915774c
 tuf/fetch_refresh.wy: Allocator, Console<Write>, Dir<Read> ; no unchecked ; digest sha384:02e07d86decf901217add30885b41a7bd4bde1c65ea71065679fcb7ad012e2330cca2f572540a0e60f61c39b81d42236
