@@ -308,6 +308,15 @@ a type argument. Both [conflicting requirements](../tests/fixtures/where/output-
 and [cycles across receivers](../tests/fixtures/where/output-equation-mutual.refused.wy)
 fail when the compiler checks the declaration.
 
+An implementation can fix an output independently of its receiver's
+arguments. For example, [every `Packet<T>`](../tests/fixtures/where/parts/fixed-output.wy)
+has `Flag.Output = Bool`. A [generic reader](../tests/fixtures/where/output-fixed.wy)
+can require `Packet<Element>: Flag<Output = Bool>`. Asking for
+[`Output = U64`](../tests/fixtures/where/output-fixed.refused.wy) fails
+even before a caller supplies `Element`. The error names the receiver
+as it appears in the reader, including the enclosing type in a
+[nested application](../tests/fixtures/where/output-fixed-nested.refused.wy).
+
 ### Type arguments and projected outputs
 
 Every argument to a trait alias must itself be a valid type. For
@@ -654,6 +663,13 @@ to bind the first application. Read the separate outputs as
 routes to the same `Read<U64>` count once. An alias in the input or
 output must meet its own bounds even when both routes name the same
 underlying type.
+
+When two trait applications become one at a call, their associated
+outputs must agree. For example, if `Via<K>` extends `Select<K>`,
+then `T: Via<A, Item = U64> + Select<B, Item = Bool>` requires
+different keys for `A` and `B`. See [distinct inputs](../tests/fixtures/supertraits/merged-distinct.wy),
+[consistent repeated inputs](../tests/fixtures/supertraits/merged-coincident.wy)
+and a [conflicting generic call](../tests/fixtures/supertraits/merged-forward.refused.wy).
 
 These same premises apply to generic method contracts. The implementation
 can rename a method lifetime in all its uses, including in a `where`

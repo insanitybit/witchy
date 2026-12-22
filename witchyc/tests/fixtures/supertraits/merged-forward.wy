@@ -1,0 +1,9 @@
+import console
+import "parts/merged.wy"
+
+fn outer<Key, Table: Via<Key, Item = U64>>(x: &Table, key: Key) -> U64:
+    return same(x, key, key)
+
+fn main(c: Console<Write>):
+    let x = One(42)
+    c.print_int(outer(&x, 3))

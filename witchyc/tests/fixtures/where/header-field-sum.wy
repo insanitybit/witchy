@@ -1,0 +1,27 @@
+import console
+trait Read:
+    fn read(self: &Self) -> U64
+
+type Wrapped<T: Read>:
+    value: T
+
+type Packet:
+    Full(Wrapped<U64>)
+    Empty
+
+trait Width:
+    const WIDTH: U64
+impl Width for Packet:
+    const WIDTH: U64 = 1
+
+impl Read for U64:
+    fn read(self: &U64) -> U64:
+        return *self
+
+fn main(out: Console<Write>):
+    let p = Full(Wrapped(42))
+    match p:
+        Full(w):
+            out.print_int(w.value)
+        Empty:
+            out.print_int(0)

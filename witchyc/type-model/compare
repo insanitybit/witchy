@@ -45,6 +45,7 @@ test "$(wc -l <"$dir/view-lean")" -eq 128
 diff -u "$dir/view-lean" "$dir/view-rust"
 echo 'view-v1 128 comparisons agree'
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Permissions.olean" witchyc/type-model/Permissions.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/EffectGraph.olean" witchyc/type-model/EffectGraph.lean
 printf '%s\n' 'import Permissions' 'def main := Permissions.printGrid' >"$dir/RunPermissions.lean"
 LEAN_PATH="$dir" "$lean_bin/lean" --run "$dir/RunPermissions.lean" >"$dir/permissions-lean"
 t/test rust --incremental --lib compiler::execution::interface_evidence::grid -- --ignored --exact --nocapture >"$dir/permissions-test" || { cat "$dir/permissions-test"; exit 1; }
@@ -52,6 +53,25 @@ grep '^permission-v1 ' "$dir/permissions-test" >"$dir/permissions-rust"
 test "$(wc -l <"$dir/permissions-lean")" -eq 512
 diff -u "$dir/permissions-lean" "$dir/permissions-rust"
 echo 'permission-v1 512 comparisons agree'
+t/test rust --incremental --lib compiler::execution::interface_evidence::cleanup -- --ignored --exact --nocapture >"$dir/graph-test" || { tail -12 "$dir/graph-test"; exit 1; }
+grep '^effect-graph-v1 ' "$dir/graph-test" >"$dir/graph-rust"
+test "$(wc -l <"$dir/graph-rust")" -eq 1024
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/EffectGraphGrid.lean "$dir/graph-rust"
+sed '/^effect-graph-v1 327 /s/0011/1111/' "$dir/graph-rust" >"$dir/graph-cleanup"
+sed '/^effect-graph-v1 640 /s/reject/accept 1111/' "$dir/graph-rust" >"$dir/graph-recursion"
+sed '/^effect-graph-v1 704 /s/accept 1111/reject/' "$dir/graph-rust" >"$dir/graph-unused"
+sed '/^effect-graph-v1 0 /s/0001/1001/' "$dir/graph-rust" >"$dir/graph-permission"
+sed '1s/effect-graph-v1/effect-graph-v2/' "$dir/graph-rust" >"$dir/graph-version"
+sed '1d' "$dir/graph-rust" >"$dir/graph-missing"
+sed '1p' "$dir/graph-rust" >"$dir/graph-duplicate"
+for mutation in cleanup recursion unused permission version missing duplicate; do
+    if cmp -s "$dir/graph-rust" "$dir/graph-$mutation" ||
+        LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/EffectGraphGrid.lean "$dir/graph-$mutation" >"$dir/graph-refusal" 2>&1; then
+        echo "effect graph $mutation mutation missing or accepted" >&2
+        exit 1
+    fi
+    grep -q 'invalid effect graph transcript' "$dir/graph-refusal"
+done
 "$lean_bin/lean" witchyc/type-model/Rows.lean
 "$lean_bin/lean" --run witchyc/type-model/Refinement.lean >"$dir/refine-lean"
 t/test rust --incremental --lib compiler::traits_tests::refinement_grid -- --ignored --exact --nocapture >"$dir/refine-test" || { cat "$dir/refine-test"; exit 1; }
@@ -248,6 +268,22 @@ for mutation in erased lifetime; do
     fi
     grep -q 'invalid formation transcript' "$dir/formation-refusal"
 done
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/HeaderCompletion.olean" witchyc/type-model/HeaderCompletion.lean
+t/test rust --incremental --lib compiler::traits_tests::header_evidence::grid -- --ignored --exact --nocapture >"$dir/header-layout-test" || { cat "$dir/header-layout-test"; exit 1; }
+grep '^header-layout-v1 ' "$dir/header-layout-test" >"$dir/header-layout-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/HeaderLayoutGrid.lean "$dir/header-layout-rust"
+sed '/^header-layout-v1 0 /s/record\[data=Wrapped<Chunk>,flag=Bool\]/record[]/' "$dir/header-layout-rust" >"$dir/header-layout-empty"
+sed '/^header-layout-v1 95 /s/Flag=Bool,Data=Wrapped<Chunk>/Data=Wrapped<Chunk>,Flag=Bool/' "$dir/header-layout-rust" >"$dir/header-layout-reordered"
+sed '/^header-layout-v1 1 /s/Wrapped<Bool>/Wrapped<U64>/' "$dir/header-layout-rust" >"$dir/header-layout-input"
+sed '/^header-layout-v1 192 /s/refused/record[] record[]/' "$dir/header-layout-rust" >"$dir/header-layout-missing"
+for mutation in empty reordered input missing; do
+    if cmp -s "$dir/header-layout-rust" "$dir/header-layout-$mutation" ||
+        LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/HeaderLayoutGrid.lean "$dir/header-layout-$mutation" >"$dir/header-layout-refusal" 2>&1; then
+        echo "incorrect header layout $mutation accepted or mutation had no effect" >&2
+        exit 1
+    fi
+    grep -q 'invalid header layout transcript' "$dir/header-layout-refusal"
+done
 t/test rust --incremental --lib compiler::defaults_tests::defaults_grid -- --ignored --exact --nocapture >"$dir/defaults-test" || { cat "$dir/defaults-test"; exit 1; }
 grep '^defaults-v1 ' "$dir/defaults-test" >"$dir/defaults-rust"
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Defaults.olean" witchyc/type-model/Defaults.lean
@@ -310,6 +346,29 @@ for mutation in owner input value drop open conflict ambiguous missing duplicate
     grep -q 'invalid supertrait transcript' "$dir/premises-refusal"
 done
 
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Instantiation.olean" witchyc/type-model/Instantiation.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Inherited.olean" witchyc/type-model/Inherited.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Forward.olean" witchyc/type-model/Forward.lean
+t/test rust --incremental --lib compiler::premises_tests::forwarded_grid -- --ignored --exact --nocapture >"$dir/forward-test" || { tail -24 "$dir/forward-test"; exit 1; }
+grep '^forward-v1 ' "$dir/forward-test" >"$dir/forward-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/ForwardGrid.lean "$dir/forward-rust"
+sed '1s/accept 0 0 2/accept 0 1 2/' "$dir/forward-rust" >"$dir/forward-argument"
+sed '1s/accept 0 0 2/accept 0 0 1/' "$dir/forward-rust" >"$dir/forward-receiver"
+sed '/accept 1 0 2/s/accept 1 0 2/accept 0 1 2/' "$dir/forward-rust" >"$dir/forward-order"
+sed '2s/refuse/accept 0 0 2/' "$dir/forward-rust" >"$dir/forward-clash"
+sed '1s/accept 0 0 2/refuse/' "$dir/forward-rust" >"$dir/forward-rejection"
+sed '1s/v1/v2/' "$dir/forward-rust" >"$dir/forward-version"
+sed '1d' "$dir/forward-rust" >"$dir/forward-missing"
+sed '1p' "$dir/forward-rust" >"$dir/forward-duplicate"
+for mutation in argument receiver order clash rejection version missing duplicate; do
+    if cmp -s "$dir/forward-rust" "$dir/forward-$mutation" ||
+        LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/ForwardGrid.lean "$dir/forward-$mutation" >"$dir/forward-refusal" 2>&1; then
+        echo "forwarding $mutation mutation missing or accepted" >&2
+        exit 1
+    fi
+    grep -q 'invalid forwarding transcript' "$dir/forward-refusal"
+done
+
 t/test rust --incremental --lib compiler::input_tests::input_grid -- --ignored --exact --nocapture >"$dir/inputs-test" || { tail -24 "$dir/inputs-test"; exit 1; }
 grep '^inputs-v1 ' "$dir/inputs-test" >"$dir/inputs-rust"
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Inputs.olean" witchyc/type-model/Inputs.lean
@@ -364,6 +423,7 @@ t/test rust --incremental --lib compiler::equation_tests::equation_grid -- --ign
 grep '^equations-v1 ' "$dir/equation-test" >"$dir/equations-rust"
 test "$(wc -l <"$dir/equations-rust")" -eq 1944
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Equations.olean" witchyc/type-model/Equations.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model witchyc/type-model/EquationDecision.lean
 LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/EquationsGrid.lean "$dir/equations-rust"
 sed '/^equations-v1 0 0 4 false 0 /s/Container<T>/Container<U>/' "$dir/equations-rust" >"$dir/equations-receiver"
 sed '/^equations-v1 0 0 4 false 0 /s/Family/Another/' "$dir/equations-rust" >"$dir/equations-owner"

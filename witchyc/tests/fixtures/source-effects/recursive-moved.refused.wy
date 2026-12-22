@@ -1,0 +1,13 @@
+import console
+import "parts/promised.wy"
+import "parts/guarded.wy"
+
+fn through(r: &dyn Read, g: Guard) -> U64 noreentry:
+    nosuspend:
+        let n = first(r, g, false)
+        return n + first(r, g, true)
+
+fn main(out: Console<Write>):
+    let m = Memory(42)
+    let answer = through(&m, Guard(&out))
+    out.print_int(answer)

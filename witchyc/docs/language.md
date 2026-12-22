@@ -513,6 +513,17 @@ can have stronger guarantees. In an effect report, `dynamic method
 permission` marks an effect the interface allows even when every current
 implementation happens to avoid it.
 
+Follow a guard through a [pair of recursive helpers](../tests/fixtures/source-effects/recursive-quiet.wy).
+The helper that returns with the guard still live calls its disposer.
+Incrementing a borrowed counter there keeps all four promises. The
+example prints `1` for the cleanup count, then `42` for the result.
+Changing the disposer to [write to the console](../tests/fixtures/source-effects/recursive-cleanup.wy)
+still permits `noreentry`, but the host write can block and its memory
+use is unknown. Neither [`noblock`](../tests/fixtures/source-effects/recursive-noblock.refused.wy)
+nor [`noalloc`](../tests/fixtures/source-effects/recursive-noalloc.refused.wy)
+is then available. A [method that may pause](../tests/fixtures/source-effects/recursive-pause.refused.wy)
+also prevents the call through the first helper in `nosuspend`.
+
 Run `witchyc native-effects FILE` for the local native target or
 `witchyc wasm-effects FILE` for Wasm. Both commands list each reachable specialization, the
 authority its parameters can carry, and a shortest call path to each modeled

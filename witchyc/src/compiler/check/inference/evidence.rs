@@ -122,7 +122,8 @@ impl<'scope> Checker<'scope> {
                     return Err(error(format!("associated type mismatch in what `{receiver}` supplies as its `{}`: expected `{wanted}`, found `{found}`", projection.name)));
                 }
             }
-            return Err(error(crate::compiler::impls::bound_mismatch(self.layouts,of,&projection.name,actual,asked)));
+            return Err(error(crate::compiler::impls::bound_mismatch_in(
+                self.layouts, of, &projection.name, actual, asked, Some((self.definition, self.generics)))));
         }
         Ok(())
     }

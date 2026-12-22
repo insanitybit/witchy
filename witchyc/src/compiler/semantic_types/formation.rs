@@ -62,7 +62,8 @@ impl Types {
                 } else {
                     if actual != p.ty {
                         if self.concrete(actual) && self.concrete(p.ty) {
-                            return Err(error(crate::compiler::impls::bound_mismatch(self, p.receiver, &p.name, actual, p.ty)));
+                            return Err(error(crate::compiler::impls::bound_mismatch_in(
+                                self, p.receiver, &p.name, actual, p.ty, Some((owner, names)))));
                         }
                         // All written equations must hold at the same
                         // instantiation. Keep this check local to the

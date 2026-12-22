@@ -810,6 +810,15 @@ bindings. A successful plan describes exactly the satisfying assignments.
 A conflict precludes every assignment. Permuting the constraints preserves
 the solution set on completed runs. Exhaustion has a separate result.
 
+[EquationDecision.lean](EquationDecision.lean) shows that on every such
+finite input, all sufficiently large fuel allowances yield the same
+answer. Elimination shortens the list of allowed slots, even when it
+grows the term. Other recursive steps remove syntax. Satisfiable
+inputs eventually produce a plan, and impossible inputs eventually
+report conflict. The plan fixes every solution. Applying it twice
+has the same effect as applying it once, even if the second plan
+comes from a different order of the same equations.
+
 [EquationsGrid.lean](EquationsGrid.lean) checks the caller separately.
 The `equations-v1` comparison observes two written outputs on one or
 two receivers, in both orders, with nine alternatives for each answer.
@@ -825,3 +834,120 @@ cover completed walks on those terms. Recovering the terms from source,
 selecting the implementation, checking what each body does, proving
 termination within resource limits and combining the rule with open
 rows and arithmetic remain separate obligations.
+
+## Recursive calls and cleanup
+
+[EffectGraph.lean](EffectGraph.lean) checks four promises on each
+body in a finite, closed graph. An ordinary call needs a callee that
+meets the demand. An interface call also needs a suitable signature
+and a callee that meets that signature. The [permission model](Permissions.lean)
+checks the borrow, method and witness before dynamic dispatch.
+The `dynamic` theorem uses this authorization and the selected body
+table to prove the effect guarantee for a concrete execution prefix.
+The proof assumes the mapping from witnesses to bodies. It checks
+the actual body's effect obligations and those of its callees.
+
+The stack machine executes without consulting the summaries. It
+can emit an event, branch, recurse, register cleanup, return early,
+or use an external operation by name. A frame runs pending cleanup
+calls in reverse registration order on either exit. Every finite
+prefix from a checked entry respects its guarantees and leaves a
+safe stack. Progress requires availability for the named host
+operations. In the audit trace the number of invocations plus the
+pending count equals registrations plus the initial pending count
+for each cleanup identity. Starting with no registrations and
+returning to an empty stack therefore accounts for one invocation
+per registration. This counts entry into the body. Divergence is
+possible. Normal and early exits in the example both invoke one
+cleanup, return from the modeled external call and finish.
+
+[EffectGraphGrid.lean](EffectGraphGrid.lean) reconstructs 1,024
+`effect-graph-v1` decisions. Each seed sets the interface and caller
+promises, the location of the dynamic call, the guard's cleanup and
+the method's permission to pause. Two routes use mutually recursive
+helpers. The other two call directly or do not use the dynamic
+method. For each accepted caller the reader also checks each of the
+four individual promises. The concrete implementation reads a field.
+A console write is assumed to allow blocking and allocation and to
+exclude task reentry and suspension. Seven negative controls change
+cleanup, recursion, reachability, a promise, the version or the row
+population.
+
+The graph abstracts from branch values and ownership transfer.
+It assumes the resolved bodies, declared signatures and call edges,
+including the branches on which a cleanup is registered. The theorem
+does not establish that the compiler inserts the right registrations,
+that a Rust host operation meets its contract, or that a real scheduler
+resumes a paused operation. The independent comparison runs offline.
+
+## Instantiation and inherited obligations
+
+[Instantiation](Instantiation.lean) proves how renaming and simultaneous
+substitution compose below lifetime binders. A term needs agreement of
+the two substitutions only on slots in its context. For a formed type,
+substituting the arguments and discharging the substituted premises gives
+the substituted result. Normalization of a transparent alias and equality
+of two such signature parts survive the same change of context at the
+same fuel bound. An example has two nested binders and an outer borrow.
+Binding the borrow to the innermost lifetime loses the required premise.
+
+[Inherited](Inherited.lean) checks a subtle case of this operation. With
+`T: Via<A, Item = U64> + Select<B, Item = Bool>` and a parent
+`Via<K>: Select<K>`, the two outputs belong to different applications
+in the declaration. A caller passing one key for both parameters
+identifies the applications. The conflicting answers must then make the
+call fail. A caller passing equal outputs can reuse the old expansion
+depth. The proof covers arbitrary inheritance paths in well-kinded
+templates, preserves the declaring head and accounts for all equations
+even when substitution changes their order or multiplicity.
+`recheck_iff` characterizes success at the original depth. An actual
+conflict precludes success with any amount of fuel.
+
+[Forward](Forward.lean) checks a generic call against its caller's
+bounds. It requires each head and each equation separately, so two
+paths to one application can supply complementary information. A
+consistent caller cannot supply conflicting outputs. The result
+assumes the typing of input slots, the declared templates and one
+receiver. It leaves concrete implementation selection, body validity
+and translation to separate judgments.
+
+[ForwardGrid](ForwardGrid.lean) reconstructs the forwarding example.
+The `forward-v1` transcript gives the seed and either `refuse` or
+`accept` with the two argument slots and receiver slot in declaration
+order. The [Rust comparison](../src/compiler/premises_tests.rs) reads
+these slots from the checked call and verifies which definition was
+selected. It refuses unexpected error classes. The eight mutations
+change a key, receiver, order, conflict, success, version or row count.
+
+## Complete receivers during header collection
+
+[HeaderCompletion](HeaderCompletion.lean) takes scoped, coherent
+headers and a list of initial premises. Each header offers one
+premise and lists applications for the fields or payloads of its
+receiver. The [formation judgment](Formation.lean) checks those
+applications under the same facts. A successful trial returns each
+declared position in order with the type obtained by substitution.
+A missing field prerequisite blocks the whole trial.
+
+A pass adds facts only for complete rows. Each recursive step removes
+at least one row. The result is the least closed list of facts up to
+membership. Reordering the declarations leaves each final layout
+unchanged. If every producer in an unseeded cycle needs a member of
+the cycle, no producer in that cycle can supply its own prerequisite.
+
+The [independent examples](HeaderLayoutGrid.lean) and the
+[Rust comparison](../src/compiler/traits_tests/header_evidence.rs)
+exercise two nested requirements in six declaration orders. They
+vary the scalar input, a transparent alias, the order and shape of
+the two entries, and the available implementations. A successful
+`header-layout-v1` row contains the seed and the ordered, named,
+typed entries reachable from each checked impl receiver. A failure
+row requires a rejected prerequisite. The four negative controls
+remove fields, exchange arms, change an input or accept a blocked
+header.
+
+The model assumes the rows and their premises have already been
+elaborated. Its list of positions describes declared entries.
+Correspondence with the Rust interning arena, extraction of those
+entries, machine offsets and approval of method bodies still need
+separate justification.

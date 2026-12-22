@@ -1,0 +1,20 @@
+trait Read:
+    fn read(self: &Self) -> U64
+
+type Wrapped<T: Read>:
+    value: T
+
+type Packet:
+    item: Wrapped<U64>
+
+trait Width:
+    const WIDTH: U64
+impl Width for Packet:
+    const WIDTH: U64 = 1
+
+impl Read for U64:
+    fn read(self: &U64) -> U64:
+        return *self
+
+fn main():
+    let _ = Packet(true)

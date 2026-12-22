@@ -10872,3 +10872,102 @@ open rows and symbolic arithmetic are outside that result.
 - **Coven's release review lists C code** (`comparison.c_code`): every file in `c/` and every source
   with a declaration, changed or not. The page had shown only changes, so C code kept from an
   earlier release was not mentioned.
+
+## Separate finite equation decisions from work limits (2026-12-22)
+
+The offline model can decide every finite list of scoped equations
+over free constructors. Eliminating a slot removes it from the allowed
+list. Dropping a solved equation or decomposing an application reduces
+the remaining syntax. `type-model/EquationDecision.lean` uses this
+order to establish a stable answer for all sufficiently large fuel
+values. Each successful plan fixes its solutions, including solutions
+constructed by a different ordering of the equations.
+
+This proof does not give a uniform resource bound. Keep the compiler
+walk bounded and reject a required consistency check on exhaustion.
+The proof excludes source resolution, the choice of implementation,
+open rows and symbolic arithmetic. It runs with the offline comparison.
+
+## Name the generic receiver of a fixed output (2026-12-22)
+
+An imported implementation can fix a concrete output on an open
+receiver. The declaration that asks for a different output has the
+parameter names needed to display that receiver. Use them in the
+error for type and scalar arguments, including nested applications.
+A generated placeholder cannot stand in for a name written by the
+author. The decision and the rule for checking an implementation
+are unchanged.
+
+## Check effect promises across recursive calls and exits (2026-12-22)
+
+Keep the four fixed promises and existing compiler reports. The
+offline model checks the proposed bounds of every body in a finite
+graph. Recursive edges use those bounds. Each interface edge checks
+both what a caller may assume and what the selected body provides.
+Execution then takes steps without reading those promises. A proof
+by steps covers recursive prefixes and calls made by cleanup.
+
+The model accounts for registered and invoked cleanup by body identity.
+It treats early return as an exit that preserves registered cleanup.
+It assumes the source of registrations and the mapping from selected
+slots to bodies. Named external operations have explicit effect and
+availability premises. Proving real host behavior, exactly which
+source operations need cleanup, the origin of held borrows and
+scheduler behavior requires further work.
+
+The offline `effect-graph-v1` comparison varies the effect bounds,
+the position of the call in a recursive pair, and a console write
+during disposal. The `source-effects/recursive-*` fixtures check
+execution with a borrowed counter or console and reject a forbidden
+effect or reuse of the guard after a move.
+
+## Recheck inherited equations after substitution (2026-12-22)
+
+Two applications of a trait can have different inputs in a declaration
+and the same input at a call. Compare their equations on the complete
+substituted head. A contradiction still fails through a generic caller.
+Use that caller's scope for the diagnostic when its receiver is abstract.
+The shared module in `supertraits/parts/merged.wy` exercises both orders
+and a call with distinct inputs.
+
+The offline model proves composition under lifetime binders, preservation
+of transparent formation and a criterion for reusing the original
+inheritance depth. Its `forward-v1` comparison reads the actual argument
+slots of a checked call. A proof that a generic caller can supply a bound
+leaves the validity of concrete implementations and their behavior as
+separate obligations.
+
+## Select the receiver representation before forming an impl (2026-12-22)
+
+An impl for `str` or a slice needs the pointee of its reference
+representation. Decide this from the resolved template before
+constructing a layout. Other receivers propagate a formation error
+to the existing dependency check. That check retries a blocked
+header in a fresh layout arena after its prerequisites are available.
+
+Retrying every failed receiver behind a reference could return the
+identity interned for a recursive use during the first attempt.
+A [record](../tests/fixtures/where/header-field.wy) then appeared to
+have no fields and an [empty constructor](../tests/fixtures/where/header-field-empty.refused.wy)
+could type check. The corresponding [sum](../tests/fixtures/where/header-field-sum.wy)
+had no recorded arms. Reject an [incorrect payload](../tests/fixtures/where/header-field-sum.refused.wy)
+with its actual expected type.
+
+The independent formation judgment assumes complete declarations.
+The collector must supply those declarations from successful trials
+alone. Proving the collector preserves that premise remains part of
+source elaboration.
+
+## Check complete receiver entries independently (2026-12-22)
+
+[Header completion](../type-model/HeaderCompletion.lean) checks every
+field or payload under the premises available before a pass. Only
+complete rows supply new premises. This gives the least closed set
+of facts by membership and the same layouts in every header order.
+A component whose producers all require an unseeded fact from inside
+the component stays blocked. The [offline examples](../type-model/HeaderLayoutGrid.lean)
+compare the field and arm types in both receivers of a two-step
+dependency. A [Rust observation](../src/compiler/traits_tests/header_evidence.rs)
+that lost a required entry would fail this comparison even if the
+source compiled. The mapping from the compiler's transient layout
+state to the model's scoped premises still requires justification.
