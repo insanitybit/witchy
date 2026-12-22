@@ -91,7 +91,11 @@ def check(client, fixture, work):
                         if resource == route and stall_target.is_set():
                             tls.sendall(f"HTTP/1.1 200 OK\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body[:1])
                             target_started.set()
-                            assert not tls.recv(1), "cancelled client kept the target connection open"
+                            try:
+                                assert not tls.recv(1), "cancelled client kept the target connection open"
+                            # A client that dies with bytes unread resets the connection.
+                            except ConnectionResetError:
+                                pass
                             target_closed.set()
                             continue
                         tls.sendall(f"HTTP/1.1 {status}\r\nContent-Length: {len(body)}\r\n\r\n".encode() + body)
