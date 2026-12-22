@@ -30,7 +30,9 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-mkdir -- "$stage/bin"
+mkdir -- "$stage/bin" "$stage/c-objects"
+# Many of these programs hold SQLite: compile its C once for this installation.
+export WITCHY_C_OBJECTS="$stage/c-objects"
 relay=${WITCHY_LOCAL_RELAY:-$(dirname -- "$compiler")/witchy-local-relay}
 if [ ! -x "$relay" ] && [ -z "${WITCHY_LOCAL_RELAY:-}" ]; then
     CARGO_TARGET_DIR="$stage/relay-target" mbx build --release --locked \

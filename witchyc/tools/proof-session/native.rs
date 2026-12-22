@@ -1,8 +1,8 @@
 // Source-only native entry. This helper does not confer an admission capability.
 #![no_std]
 
-#[cfg(not(all(target_os = "macos", target_arch = "aarch64", target_pointer_width = "64", target_endian = "little")))]
-compile_error!("the pinned Lean helper ABI requires macOS ARM64");
+#[cfg(not(all(any(target_os = "macos", target_os = "linux"), target_arch = "aarch64", target_pointer_width = "64", target_endian = "little")))]
+compile_error!("the pinned Lean helper ABI requires macOS or Linux on ARM64");
 
 use core::ffi::{c_char, c_int};
 use core::panic::PanicInfo;
@@ -41,9 +41,7 @@ unsafe extern "C" {
 }
 
 #[cfg(witchy_body)]
-unsafe extern "C" {
-    fn _dyld_get_shared_cache_uuid(uuid: *mut u8) -> bool;
-}
+mod system;
 
 #[panic_handler]
 fn panic(_: &PanicInfo<'_>) -> ! {
@@ -95,32 +93,18 @@ unsafe fn fixed_header_error(message: &'static [u8]) -> *mut LeanObject {
 }
 
 #[cfg(witchy_body)]
-fn shared_cache_matches(expected: &str) -> Option<bool> {
-    let mut uuid = [0u8; 16];
-    if !unsafe { _dyld_get_shared_cache_uuid(uuid.as_mut_ptr()) } {
-        return None;
-    }
-    let mut text = [0u8; 36];
-    let digits = b"0123456789abcdef";
-    let mut position = 0;
-    for (index, byte) in uuid.into_iter().enumerate() {
-        if matches!(index, 4 | 6 | 8 | 10) {
-            text[position] = b'-';
-            position += 1;
-        }
-        text[position] = digits[(byte >> 4) as usize];
-        text[position + 1] = digits[(byte & 15) as usize];
-        position += 2;
-    }
-    Some(expected.as_bytes() == text)
+fn same_libraries(expected: &str) -> Option<bool> {
+    let mut text = [0u8; system::LONGEST];
+    let end = system::identity(&mut text)?;
+    Some(expected.as_bytes() == &text[..end])
 }
 
 unsafe extern "C" fn run_resident(_: c_int, argv: *mut *mut c_char) -> *mut LeanObject {
     #[cfg(witchy_body)]
     if let Some(expected) = option_env!("WITCHY_FIXED_HEADER") {
-        match shared_cache_matches(expected) {
-            None => return unsafe { fixed_header_error(b"Darwin shared cache unavailable\0") },
-            Some(false) => return unsafe { fixed_header_error(b"Darwin shared cache changed; reinstall proof helper\0") },
+        match same_libraries(expected) {
+            None => return unsafe { fixed_header_error(b"the system libraries have no identity\0") },
+            Some(false) => return unsafe { fixed_header_error(b"the system libraries changed; reinstall the proof helper\0") },
             Some(true) => {}
         }
         let first = unsafe { core::ffi::CStr::from_ptr(*argv.add(1)) };

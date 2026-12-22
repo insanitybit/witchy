@@ -5,6 +5,7 @@ use super::platform::Hash;
 use std::{fs::{self, File}, io, os::unix::fs::FileExt, path::Path, thread};
 
 pub(super) const MARKER: &str = "fixed-header.chunked-v1";
+const LIBRARY: &str = if cfg!(target_os = "macos") { ".dylib" } else { ".so" };
 const INVENTORY_MARKER: &str = "fixed-header.inventory-v1";
 pub(super) const DOMAIN: &str = "witchy.scalar.packed-imports.v1";
 const CHUNK: usize = 4 * 1024 * 1024;
@@ -37,7 +38,7 @@ pub(super) fn identity(root: &Path) -> io::Result<String> {
                 continue;
             }
             let allowed = matches!(rel.as_str(), MARKER | INVENTORY_MARKER | "fixed-header.snap" | "fixed-header.modules")
-                || (relative == "lib/lean" && name.ends_with(".dylib"));
+                || (relative == "lib/lean" && name.ends_with(LIBRARY));
             if !allowed || !kind.is_file() { return Err(io::Error::other("unexpected packed runtime entry")); }
             let file = File::open(&path)?;
             let size = file.metadata()?.len();
@@ -96,7 +97,7 @@ pub(super) fn identity(root: &Path) -> io::Result<String> {
     hash.finish()
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 mod tests {
     use super::*;
 

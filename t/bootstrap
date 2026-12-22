@@ -32,9 +32,8 @@ mise exec -- sh -s -- "$@" <<'BOOTSTRAP'
 set -eu
 if [ "${1:-}" = "--proofs" ]; then
     lean_bin=$(mbx reserve --cpus 1 -- sh witchyc/scripts/bootstrap-lean.sh)
-    # The checker builder uses the macOS SDK and linker.
     case "$(uname -sm)" in
-        'Darwin arm64') ;;
+        'Darwin arm64'|'Linux aarch64') ;;
         *) printf '%s\n' "$lean_bin"; exit 0 ;;
     esac
     export CARGO_TARGET_DIR="$PWD/witchyc/target"

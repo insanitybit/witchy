@@ -171,7 +171,10 @@ WITCHY_WASM_LEAN_ROOT=/absolute/lean-root \
 Check reported skips and actual output when recording execution or proof
 validation.
 
-The ready-binding helper currently builds on macOS ARM64. On Linux ARM64,
+The ready-binding helper builds on ARM64 macOS and Linux (`t/bootstrap --proofs`).
+In a container, keep the target directory, `XDG_CACHE_HOME` and
+`WITCHY_PROOF_CACHE` in a volume: without them every run compiles the compiler
+and proves the library again. On Linux ARM64,
 set `WITCHY_WASM_TEST_LEAN_ROOT` to run the four proof-diagnostic cases and
 the native packed-layout case with standalone Lean. Linux also needs Clang
 and `objdump` for the native vector object case. The proof cases report

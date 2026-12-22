@@ -324,9 +324,11 @@ fn stage_runtime(path: &Path, object: &NativeObject) -> io::Result<()> {
 
 /// Compile the C code of the packages a program calls into (docs/c-bindings.md): each `.c` file
 /// of each package's `c/` directory, with the flags its `c/flags` file lists, one per line.
-/// Objects stay in the private link directory and are freshly compiled from the build snapshot.
+/// Objects stay in the private link directory and are freshly compiled from the build snapshot,
+/// or taken from what builds beside this one compiled (`SharedObjects`).
 fn compile_c(stage: &Path, sources: &[std::sync::Arc<super::super::files::PackageC>]) -> Result<Vec<PathBuf>, String> {
     let mut objects = Vec::new();
+    let shared = SharedObjects::configured()?;
     // The confinement names real paths.
     let stage = &stage.canonicalize().map_err(|e| e.to_string())?;
     for (package_index, source) in sources.iter().enumerate() {
@@ -352,6 +354,12 @@ fn compile_c(stage: &Path, sources: &[std::sync::Arc<super::super::files::Packag
             let name = relative.file_stem().and_then(|stem| stem.to_str()).unwrap_or("c");
             let staged_name = outputs.join(format!("{name}.o"));
             let staged = stage.join(&staged_name);
+            let entry = shared.as_ref().map(|shared| shared.entry(&source.files, relative)).transpose()?;
+            if let Some(entry) = &entry && entry.take(&staged)? {
+                validate_c_object(&staged, &source.directory.join(relative))?;
+                objects.push(staged_name);
+                continue;
+            }
             let compiled = confine::compiler(&directory, &stage.join(&outputs))
                 .map_err(|e| format!("confine the C compiler: {e}"))?
                 .args(["-c", "-O2", "-fPIC", "-I"])
@@ -369,10 +377,67 @@ fn compile_c(stage: &Path, sources: &[std::sync::Arc<super::super::files::Packag
                 return Err(format!("{}: the C compiler made no object file", source.directory.join(relative).display()));
             }
             validate_c_object(&staged, &source.directory.join(relative))?;
+            if let Some(entry) = &entry { entry.keep(&staged)?; }
             objects.push(staged_name);
         }
     }
     Ok(objects)
+}
+
+/// Compiled C that several builds share, in the directory `WITCHY_C_OBJECTS` names. An installer
+/// makes one for its own run and removes it. An object is known by the package's files, and
+/// not by the C compiler or the system's headers, so a directory must not outlive a change of those.
+struct SharedObjects(PathBuf);
+
+/// One object, locked while this build looks for it or makes it: a build that needs the same
+/// one waits, and does not compile it too.
+struct SharedObject { path: PathBuf, _lock: fs::File }
+
+impl SharedObjects {
+    fn configured() -> Result<Option<Self>, String> {
+        std::env::var_os("WITCHY_C_OBJECTS").filter(|path| !path.is_empty()).map(|path| Self::at(path.into())).transpose()
+    }
+
+    fn at(path: PathBuf) -> Result<Self, String> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        // SAFETY: it reads no memory and cannot fail.
+        let user = unsafe { libc::geteuid() };
+        let private = path.is_absolute() && fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir() && m.uid() == user && m.permissions().mode() & 0o077 == 0);
+        if private { Ok(Self(path)) } else { Err(format!("{}: WITCHY_C_OBJECTS must be an absolute directory that only its owner can use", path.display())) }
+    }
+
+    fn entry(&self, files: &[(PathBuf, Vec<u8>)], compiled: &Path) -> Result<SharedObject, String> {
+        let mut inputs = Vec::new();
+        let mut add = |bytes: &[u8]| {
+            inputs.extend((bytes.len() as u64).to_le_bytes());
+            inputs.extend(bytes);
+        };
+        add(compiled.as_os_str().as_encoded_bytes());
+        for (name, bytes) in files {
+            add(name.as_os_str().as_encoded_bytes());
+            add(bytes);
+        }
+        let path = self.0.join(super::super::proof_digest::bytes(&inputs).map_err(|e| e.to_string())?);
+        let lock = fs::File::options().create(true).append(true).open(path.with_extension("lock"))
+            .and_then(|lock| lock.lock().map(|()| lock)).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok(SharedObject { path, _lock: lock })
+    }
+}
+
+impl SharedObject {
+    fn take(&self, to: &Path) -> Result<bool, String> {
+        match fs::copy(&self.path, to) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(format!("{}: {e}", self.path.display())),
+        }
+    }
+
+    /// The object appears whole or not at all.
+    fn keep(&self, from: &Path) -> Result<(), String> {
+        let new = self.path.with_extension("new");
+        fs::copy(from, &new).and_then(|_| fs::rename(&new, &self.path)).map_err(|e| format!("{}: {e}", self.path.display()))
+    }
 }
 
 fn allowed_c_flag(flag: &str) -> bool {

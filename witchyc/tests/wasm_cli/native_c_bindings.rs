@@ -202,6 +202,38 @@ fn package_c_flags_cannot_load_build_process_plugins() {
     assert!(String::from_utf8_lossy(&built.stderr).contains("may only define or undefine"), "{built:?}");
 }
 
+/// An installer gives its builds one directory of compiled C.
+#[test]
+fn builds_beside_each_other_share_compiled_c() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = Fixture::new();
+    adder(&fixture, "");
+    let shared = fixture.0.join("objects");
+    fs::create_dir(&shared).unwrap();
+    let mode = |mode| fs::set_permissions(&shared, fs::Permissions::from_mode(mode)).unwrap();
+    let run = |name: &str| Command::new(env!("CARGO_BIN_EXE_witchyc")).current_dir(&fixture.0)
+        .args(["build", "main.wy", "-o", name, "--target=native"]).env("WITCHY_C_OBJECTS", fs::canonicalize(&shared).unwrap()).output().unwrap();
+    let objects = || fs::read_dir(&shared).unwrap().map(|entry| entry.unwrap().path()).filter(|path| path.extension().is_none()).collect::<Vec<_>>();
+    mode(0o755);
+    let refused = run("open");
+    assert!(!refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("only its owner can use"), "{refused:?}");
+    mode(0o700);
+    assert!(run("first").status.success());
+    let made = objects();
+    assert_eq!(made.len(), 1);
+    // The second build takes the object there is: with a broken one it cannot link.
+    assert!(run("second").status.success());
+    assert_eq!(objects(), made);
+    let whole = fs::read(&made[0]).unwrap();
+    fs::write(&made[0], "not an object").unwrap();
+    assert!(!run("broken").status.success());
+    fs::write(&made[0], whole).unwrap();
+    // Any changed file of the package is another object.
+    fs::write(fixture.0.join("adder/c/note.h"), "/* unused */\n").unwrap();
+    assert!(run("changed").status.success());
+    assert_eq!(objects().len(), 2);
+}
+
 #[test]
 fn only_a_package_declares_c_functions() {
     let fixture = Fixture::new();

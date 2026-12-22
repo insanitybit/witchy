@@ -36,7 +36,7 @@ case "$#:${1:-}" in
             }
             print substr($key->hexdigest, 0, 16);
         ' tools/dev/src/proof_checker.rs \
-            tools/proof-session-body/Resident.lean tools/proof-session/native.rs \
+            tools/proof-session-body/Resident.lean tools/proof-session/native.rs tools/proof-session/system.rs \
             src/compiler/proof_prelude.lean.in src/compiler/proof_audit.lean.in)
         checker="$dir/proof-checkers/$key"
         [ -d "$checker" ] || (umask 077; mkdir -p "$checker")
