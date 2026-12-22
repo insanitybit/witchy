@@ -918,3 +918,36 @@ order. The [Rust comparison](../src/compiler/premises_tests.rs) reads
 these slots from the checked call and verifies which definition was
 selected. It refuses unexpected error classes. The eight mutations
 change a key, receiver, order, conflict, success, version or row count.
+
+## Complete receivers during header collection
+
+[HeaderCompletion](HeaderCompletion.lean) takes scoped, coherent
+headers and a list of initial premises. Each header offers one
+premise and lists applications for the fields or payloads of its
+receiver. The [formation judgment](Formation.lean) checks those
+applications under the same facts. A successful trial returns each
+declared position in order with the type obtained by substitution.
+A missing field prerequisite blocks the whole trial.
+
+A pass adds facts only for complete rows. Each recursive step removes
+at least one row. The result is the least closed list of facts up to
+membership. Reordering the declarations leaves each final layout
+unchanged. If every producer in an unseeded cycle needs a member of
+the cycle, no producer in that cycle can supply its own prerequisite.
+
+The [independent examples](HeaderLayoutGrid.lean) and the
+[Rust comparison](../src/compiler/traits_tests/header_evidence.rs)
+exercise two nested requirements in six declaration orders. They
+vary the scalar input, a transparent alias, the order and shape of
+the two entries, and the available implementations. A successful
+`header-layout-v1` row contains the seed and the ordered, named,
+typed entries reachable from each checked impl receiver. A failure
+row requires a rejected prerequisite. The four negative controls
+remove fields, exchange arms, change an input or accept a blocked
+header.
+
+The model assumes the rows and their premises have already been
+elaborated. Its list of positions describes declared entries.
+Correspondence with the Rust interning arena, extraction of those
+entries, machine offsets and approval of method bodies still need
+separate justification.

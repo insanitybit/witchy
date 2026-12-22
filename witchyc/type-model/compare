@@ -268,6 +268,22 @@ for mutation in erased lifetime; do
     fi
     grep -q 'invalid formation transcript' "$dir/formation-refusal"
 done
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/HeaderCompletion.olean" witchyc/type-model/HeaderCompletion.lean
+t/test rust --incremental --lib compiler::traits_tests::header_evidence::grid -- --ignored --exact --nocapture >"$dir/header-layout-test" || { cat "$dir/header-layout-test"; exit 1; }
+grep '^header-layout-v1 ' "$dir/header-layout-test" >"$dir/header-layout-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/HeaderLayoutGrid.lean "$dir/header-layout-rust"
+sed '/^header-layout-v1 0 /s/record\[data=Wrapped<Chunk>,flag=Bool\]/record[]/' "$dir/header-layout-rust" >"$dir/header-layout-empty"
+sed '/^header-layout-v1 95 /s/Flag=Bool,Data=Wrapped<Chunk>/Data=Wrapped<Chunk>,Flag=Bool/' "$dir/header-layout-rust" >"$dir/header-layout-reordered"
+sed '/^header-layout-v1 1 /s/Wrapped<Bool>/Wrapped<U64>/' "$dir/header-layout-rust" >"$dir/header-layout-input"
+sed '/^header-layout-v1 192 /s/refused/record[] record[]/' "$dir/header-layout-rust" >"$dir/header-layout-missing"
+for mutation in empty reordered input missing; do
+    if cmp -s "$dir/header-layout-rust" "$dir/header-layout-$mutation" ||
+        LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/HeaderLayoutGrid.lean "$dir/header-layout-$mutation" >"$dir/header-layout-refusal" 2>&1; then
+        echo "incorrect header layout $mutation accepted or mutation had no effect" >&2
+        exit 1
+    fi
+    grep -q 'invalid header layout transcript' "$dir/header-layout-refusal"
+done
 t/test rust --incremental --lib compiler::defaults_tests::defaults_grid -- --ignored --exact --nocapture >"$dir/defaults-test" || { cat "$dir/defaults-test"; exit 1; }
 grep '^defaults-v1 ' "$dir/defaults-test" >"$dir/defaults-rust"
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Defaults.olean" witchyc/type-model/Defaults.lean
