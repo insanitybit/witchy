@@ -179,6 +179,9 @@ pub(super) enum HostOp {
     Rename,
     /// Move an entry to an unoccupied path. An error code, or 0.
     RenameNew,
+    /// End a read root granted with `policy = "user-paths"`: it opens nothing more, and on
+    /// Linux the program reads only beneath the directories it holds. An error code, or 0.
+    Confine,
     /// Up to the slice's length from a file being read, into the slice: the count, 0 at the end.
     ReadBulk,
     InputBulk,
@@ -474,6 +477,7 @@ impl HostOp {
             ("raw_open_list", Host::Dir(_)) if reads => (Self::OpenList, Operand::None, Out::Handle(Host::File(Right::Read))),
             ("raw_remove", Host::Dir(_)) if writes => (Self::Remove, Operand::None, Out::Number),
             ("raw_remove_empty_dir", Host::Dir(_)) if writes => (Self::RemoveEmptyDir, Operand::None, Out::Number),
+            ("raw_confine", Host::Dir(Right::Read)) => (Self::Confine, Operand::None, Out::Number),
             ("raw_open_append", Host::Dir(_)) if writes => (Self::OpenAppend, Operand::None, Out::Handle(Host::File(Right::Write))),
             ("raw_open_new", Host::Dir(_)) if writes => (Self::OpenNew, Operand::None, Out::Handle(Host::File(Right::Write))),
             ("raw_rename_from", Host::Dir(_)) if writes => (Self::RenameFrom, Operand::None, Out::Nothing),

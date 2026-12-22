@@ -441,7 +441,7 @@ fn landlock(paths: &[(c_int, u64)], dials: &[u16]) -> bool {
 
 /// The system calls of a program that does its own file and network I/O.
 /// Landlock bounds which files and ports those calls reach.
-fn restrict_in_process_syscalls(dials: bool, output_link: bool, public_output: bool, foreign: bool) -> bool {
+fn restrict_in_process_syscalls(dials: bool, output_link: bool, public_output: bool, foreign: bool, narrows: bool) -> bool {
     const ALLOW: u32 = 0x7fff_0000;
     const DENY: u32 = 0x0005_0001;
     const KILL: u32 = 0x8000_0000;
@@ -460,6 +460,12 @@ fn restrict_in_process_syscalls(dials: bool, output_link: bool, public_output: b
     }
     if public_output || foreign {
         code.syscall(abi::FCHMOD, &[result(ALLOW)]);
+    }
+    if narrows {
+        // `Dir.confine` adds a Landlock layer, which can only remove access.
+        for number in [abi::LANDLOCK_CREATE_RULESET, abi::LANDLOCK_ADD_RULE, abi::LANDLOCK_RESTRICT_SELF] {
+            code.syscall(number, &[result(ALLOW)]);
+        }
     }
     if foreign {
         // A package's C code, such as SQLite, uses the effective owner, POSIX locks, journal
@@ -588,7 +594,19 @@ fn confine_in_process(output: bool, input: bool) -> bool {
     let [_, read_root, write_root, output_parent, staging] = super::net_access::grant_descriptors();
     let output_link = output_parent >= 0 && super::dir_access::root_output_is_link();
     let mut paths = [(-1, 0u64); 10 + super::read_aliases::CAPACITY];
-    paths[0] = (read_root, READ);
+    // A root granted with `policy = "user-paths"` reads what the user names, anywhere, until
+    // `Dir.confine` adds a layer that reads only beneath what the program then holds.
+    let everything = if super::dir_access::user_paths_granted() {
+        const O_PATH: c_int = 0o10000000;
+        sys::open(c"/", O_PATH | abi::O_DIRECTORY | 0o2000000)
+    } else {
+        -1
+    };
+    if super::dir_access::user_paths_granted() && everything < 0 {
+        perror(c"native sandbox user paths");
+        return false;
+    }
+    paths[0] = (if everything >= 0 { everything } else { read_root }, READ);
     paths[1] = (write_root, WRITE);
     paths[2] = (output_parent, if output_link { LINK_OUTPUT } else { OUTPUT });
     paths[3] = (staging, WRITE);
@@ -599,7 +617,11 @@ fn confine_in_process(output: bool, input: bool) -> bool {
     }
     let exec = super::exec_programs::configured();
     let (ports, count) = super::net_access::dial_ports();
-    if !exec && !landlock(&paths[..used], &ports[..count]) {
+    let installed = exec || landlock(&paths[..used], &ports[..count]);
+    if everything >= 0 {
+        close(everything);
+    }
+    if !installed {
         return false;
     }
     let mut kept = [-1; 64];
@@ -614,7 +636,51 @@ fn confine_in_process(output: bool, input: bool) -> bool {
         output_link,
         super::dir_access::public_directory_output(),
         super::foreign_code(),
+        super::dir_access::user_paths_granted(),
     )
+}
+
+/// `Dir.confine` on a root granted with `policy = "user-paths"`: one more Landlock layer, in
+/// which the program reads only beneath the directories it still holds, the root excepted.
+/// A layer only ever removes access, and descriptors already open keep theirs. It binds the
+/// calling thread and the threads it starts later, so it runs before any other thread.
+pub(super) fn narrow_reads() -> bool {
+    if super::exec_programs::configured() {
+        // A program that may start others installs no sandbox to narrow.
+        return true;
+    }
+    let mut held = [-1; 8 + super::read_aliases::CAPACITY + super::dir_access::SLOTS];
+    let mut used = 0;
+    let [_, _, write_root, output_parent, staging] = super::net_access::grant_descriptors();
+    for fd in [write_root, output_parent, staging].into_iter().chain(super::read_aliases::descriptors()) {
+        if fd >= 0 {
+            held[used] = fd;
+            used += 1;
+        }
+    }
+    used += super::io_state::with(|io| io.held_directories(&mut held[used..])).unwrap_or(0);
+    // The original one-field ruleset attribute: this layer handles reading alone.
+    let handled: u64 = READ;
+    // SAFETY: the attribute is one readable u64.
+    let rules = unsafe { syscall(abi::LANDLOCK_CREATE_RULESET as c_long, &raw const handled, size_of::<u64>(), 0u32) };
+    if rules < 0 {
+        return false;
+    }
+    let rules = rules as c_int;
+    #[repr(C, packed)]
+    struct PathRule {
+        rights: u64,
+        parent: c_int,
+    }
+    let mut ok = true;
+    for &parent in &held[..used] {
+        let rule = PathRule { rights: READ, parent };
+        // SAFETY: the rule is one readable path-beneath attribute.
+        ok = ok && unsafe { syscall(abi::LANDLOCK_ADD_RULE as c_long, rules, 1u32, &raw const rule, 0u32) == 0 };
+    }
+    ok = ok && landlock_restrict_self(rules) == 0;
+    close(rules);
+    ok
 }
 
 /// What the program itself holds open across confinement.
@@ -745,6 +811,7 @@ mod proofs {
         CRYPTO_PRIVATE_WAKE.set(kani::any());
         DRBG_CLEANUP.set(kani::any());
         assert!(restrict_in_process_syscalls(
+            kani::any(),
             kani::any(),
             kani::any(),
             kani::any(),

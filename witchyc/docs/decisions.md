@@ -9102,3 +9102,23 @@ there for another form:
   name open directories, and a later layer can only narrow an earlier one.
 - **Given up:** on macOS a compiler or runtime bug in a program without C code is no longer held to
   the granted roots and endpoints.
+
+## Main opens the paths its user names (2026-12-21)
+
+- **Context:** a command-line tool takes paths among its other words: `wgrep -w foo ../src
+  /etc/hosts`. Only the program can tell which words are paths. A `[flags]` path argument binds
+  one named flag to one grant, and cannot be combined with a program's own command line. Grep-like
+  programs were held to the startup directory, without `..`, absolute paths or links.
+- **Decision:** `policy = "user-paths"` on `main`'s one `Dir<Read>`, rooted at the startup
+  directory, opens any path as the shell resolves it. What it opens is an ordinary handle, so links
+  and `..` are still refused below it. The program applies "the paths given, else the current
+  directory" itself: whoever runs it trusts it with what they type (see "Seatbelt is for programs
+  with C code").
+- **Decision:** `Dir.confine` ends such a root. On Linux it adds a Landlock layer that reads only
+  beneath the directories the program then holds, so a dependency's C code and a compiler or
+  runtime bug are held to them from then on. It runs before any thread, because a layer binds only
+  the calling thread and those it starts. A macOS profile cannot be narrowed: one installed beside
+  such a root allows reading anywhere.
+- **Given up:** until it confines, the program can read anything its user can; a program that never
+  calls `confine` keeps that for its whole run.
+

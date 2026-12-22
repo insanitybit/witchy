@@ -282,6 +282,8 @@ impl Lower<'_> {
                 return Err(error("plain directory listings require a native target")),
             s::Value::Host(crate::compiler::host::HostOp::RemoveEmptyDir | crate::compiler::host::HostOp::RenameNew, ..) =>
                 return Err(error("exclusive entry moves and empty directory removal require a native target")),
+            s::Value::Host(crate::compiler::host::HostOp::Confine, ..) =>
+                return Err(error("confining a directory of user paths requires a native target")),
             s::Value::Host(op,p,vs)=>c::Value::Host(op,p.map(|p|self.place(p,locals)).transpose()?,vs.into_iter().map(|v|self.expr(v,locals)).collect::<Result<_>>()?),
             s::Value::Print(_,ref v,_) if matches!(v.ty, s::Ty::Borrow { .. }) =>
                 return Err(error("print_bytes requires a native target")),

@@ -889,6 +889,8 @@ fn read_manifest(
                 match record.field(2).map(CStr::to_bytes) {
                     Some(b"data-only") => mac.paths.data_only = true,
                     Some(b"any") => {}
+                    // Only main's read root takes the user's paths.
+                    Some(b"user-paths") if grant == 1024 && tag == b"dir" => super::dir_access::grant_user_paths(),
                     _ => return fail(),
                 }
                 match grant {

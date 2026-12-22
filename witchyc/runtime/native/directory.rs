@@ -110,6 +110,9 @@ pub(super) fn file_slot(handle: u64, close: bool) -> u32 {
 extern "C" fn witchy_dir_descriptor(handle: u64, writable: u64) -> i64 {
     super::threads::locked(|| {
         let writable = writable != 0;
+        if confined(handle) {
+            return -1;
+        }
         let (source, rights) = match handle {
             READ_ROOT => (SLOTS, READ),
             WRITE_ROOT => (SLOTS, WRITE),
@@ -166,8 +169,38 @@ unsafe extern "C" fn witchy_directory_read_small(handle: u64, address: u64, leng
     directory(20, handle, 0, Some(buffer))
 }
 
+/// `Dir.confine` (27) on main's read root granted with `policy = "user-paths"`: from now on
+/// the root opens nothing, and on Linux the program reads only beneath the directories it
+/// holds. 0, 4 for another directory, or 5 when it fails or a thread has started (a Landlock
+/// layer binds the calling thread and those it starts later).
+fn confine(handle: u64) -> u64 {
+    if handle != READ_ROOT || CLOSED.get() & READ != 0 || !super::dir_access::user_paths() {
+        return 4;
+    }
+    if super::threads::threaded() {
+        return IO;
+    }
+    #[cfg(target_os = "linux")]
+    if !super::linux_sandbox::narrow_reads() {
+        return IO;
+    }
+    super::dir_access::end_user_paths();
+    0
+}
+
+/// Whether `handle` is a read root that `Dir.confine` has ended: only closing it remains.
+fn confined(handle: u64) -> bool {
+    handle == READ_ROOT && super::dir_access::user_paths_granted() && !super::dir_access::user_paths()
+}
+
 fn directory(op: u64, handle: u64, value: u64, buffer: Option<&mut [u8]>) -> u64 {
     let channel = channel();
+    if op == 27 && buffer.is_none() && channel >= 0 {
+        return confine(handle);
+    }
+    if confined(handle) && op != 3 {
+        trap();
+    }
     if channel < 0 || op > 21 || (op == 20) != buffer.is_some() {
         trap();
     }

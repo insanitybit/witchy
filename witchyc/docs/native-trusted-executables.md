@@ -80,10 +80,11 @@ A manifest adds:
 
 `home` and `cwd` paths are relative and plain: no `.`, `..`, empty component, or control
 character. A directory entry takes `root`, `rights` (which must be the type's), `policy =
-"data-only"` and `within`. A file or input is a source, `{ path = SOURCE, within = SOURCE }`,
+"data-only"` or `"user-paths"` (see "Paths the user names") and `within`. A file or input is a source, `{ path = SOURCE, within = SOURCE }`,
 or for input `{ stdin = true }`. `within` restricts a path argument only, and is a literal,
 home or cwd source: the argument cannot choose its own boundary. `[paths] links = false` is
-accepted and changes nothing: a native launch never follows a link.
+accepted and changes nothing: a native launch never follows a link, except in a path the user
+names to a `user-paths` root.
 
 `wasm-grants` accepts the same document when every source is a literal, and refuses a
 declared argument or a runtime source, which only a manifest-bound native executable
@@ -289,6 +290,33 @@ traps a write operation on a read handle, and an installed sandbox allows writes
 writable grants.
 `data-only` is the existing host policy: plain ASCII names, no dot components, protected names
 kept from writes.
+
+## Paths the user names
+
+A command-line tool, such as a search, takes paths among its other words. Only the program can tell
+which words are paths, and whoever runs it trusts the program (not its dependencies) with them. So
+`main` can take a root that opens whatever path its user names:
+
+```toml
+[dirs]
+root = { root = { from = "cwd" }, rights = ["Read"], policy = "user-paths" }
+```
+
+- The root opens a path as the user's shell would: a relative one from the startup directory,
+  through `..`, an absolute one, and through links. What it opens is an ordinary `Dir<Read>` or
+  `File<Read>`: below it, links and `..` are refused as everywhere else. So the program applies
+  its own precedence, such as "the paths given, else the current directory", in its own code.
+- The protected-object and link-count checks still apply to what it opens.
+- It is `main`'s one directory grant, a `Dir<Read>`, rooted at the plain startup directory, with
+  no `within`, `identity`, lock or aliases.
+- `root.confine()` ends it: the root opens nothing more. On Linux the launch's Landlock ruleset
+  lets the program read anywhere, and `confine` adds a layer that reads only beneath the
+  directories the program then holds (layers only narrow; open descriptors keep their access). A
+  layer binds the thread that adds it and the threads it starts later, so `confine` must come
+  before the first thread, and returns `Io` after it. On macOS a Seatbelt profile, installed for a
+  program with C code or by `seatbelt = true`, allows reading anywhere and cannot be narrowed.
+- So a program opens what its user named, calls `confine`, and only then gives work to its
+  dependencies, which receive only the handles `main` passes them.
 
 An explicitly unrestricted path argument lets the operator name any directory they can open,
 and the reviewed plan says "unrestricted". Embedding the plan binds the policy to the

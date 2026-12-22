@@ -276,7 +276,10 @@ extern "C" fn witchy_test_io_directory(op: u64, handle: u64, value: u64) -> u64 
             FIRST + i as u64
         });
     }
-    if virtual_root(handle) {
+    if virtual_root(handle) && op == 27 {
+        // `Dir.confine`: a test's directory takes no user paths.
+        4
+    } else if virtual_root(handle) {
         with_root(handle, |root| root.operation(op, value))
     } else {
         super::witchy_directory(op, handle, value)

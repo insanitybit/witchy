@@ -327,7 +327,8 @@ impl Profile {
         let [listener, read, write, output, staging] = super::net_access::grant_descriptors();
         const READ: &[u8] = b"file-read*";
         const BOTH: &[u8] = b"file-read* file-write*";
-        (read < 0 || self.allow_path(READ, read, true))
+        // A root that takes the user's paths reads anywhere the user can.
+        (if super::dir_access::user_paths_granted() { self.push(b"(allow file-read*)\n") } else { read < 0 || self.allow_path(READ, read, true) })
             && (write < 0 || self.allow_path(BOTH, write, true))
             && (output < 0 || self.allow_path(BOTH, output, true))
             && (staging < 0 || self.allow_path(BOTH, staging, true))

@@ -224,6 +224,18 @@ impl Io {
         }
     }
 
+    /// The directories open in the program's slots, into `out`: how many.
+    pub(super) fn held_directories(&self, out: &mut [c_int]) -> usize {
+        let mut used = 0;
+        for (&fd, &kind) in self.slots.files.iter().zip(&self.slots.kinds) {
+            if fd >= 0 && matches!(kind, 2 | 4 | 6) && used < out.len() {
+                out[used] = fd;
+                used += 1;
+            }
+        }
+        used
+    }
+
     /// Close what the state holds.
     fn finish(&mut self) {
         for (slot, output) in self.outputs.iter_mut().enumerate() {
