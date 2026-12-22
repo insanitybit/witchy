@@ -1,0 +1,20 @@
+import console
+trait Convert<K = U64>:
+    type Output: Any = K
+    fn convert(self: &Self, key: K) -> Self.Output
+type Double:
+    n: U64
+impl Convert for Double:
+    fn convert(self: &Double, key: U64) -> U64:
+        return self.n + key
+impl Convert<Bool> for Double:
+    fn convert(self: &Double, key: Bool) -> Bool:
+        return key
+fn use<T: Convert + Convert<Bool>>(v: &T, flag: Bool) -> (T as Convert<Bool>).Output:
+    return Convert<Bool>.convert(v, flag)
+fn get<T: Convert + Convert<Bool>>(v: &T, key: U64) -> (T as Convert).Output:
+    return Convert<U64>.convert(v, key)
+fn main(out: Console<Write>):
+    let x = Double(40)
+    out.print_int(get(&x, 2))
+    out.print("${use(&x, true)}")

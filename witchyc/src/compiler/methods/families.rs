@@ -5,6 +5,25 @@ use super::*;
 use a::FamilyKind;
 use std::ops::Range;
 
+// The alias for a method's opaque result already carries its captures.
+// Only a source-level lending family introduces equation binders here.
+pub(super) fn equation_regions(item: &a::AssociatedType) -> &[String] {
+    if item.name.starts_with("#return#") { &[] } else { &item.lifetimes }
+}
+
+/// A lending equation has one explicit result origin. A unique
+/// reference also requires a result kind that does not permit copies.
+fn lending(item: &a::AssociatedType, value: &a::Type, step: &str, at: &Range<usize>)
+    -> Result<(), Diagnostic> {
+    if matches!(value, a::Type::Borrow { lifetime: Some(origin), mutable, inner }
+        if origin == step && (!mutable || item.any) && !inner.names_lifetime()) {
+        return Ok(());
+    }
+    let message = if item.any { "a lending family must return a reference tied to its own lifetime" }
+        else { "a lending family must return a shared reference tied to its own lifetime" };
+    Err(refuse(at, message))
+}
+
 pub(super) fn equation<'a>(
     item: &a::AssociatedType,
     given: &'a a::Type,
@@ -26,10 +45,7 @@ pub(super) fn equation<'a>(
                 args.iter().take_while(|t| matches!(t,a::Type::Lifetime(_))).count() == regions.len())
             => rest,
         ([_], [a::Type::Lifetime(step), rest @ ..]) => {
-            if !matches!(value, a::Type::Borrow { lifetime: Some(origin), mutable:false, inner }
-                if origin == step && !inner.names_lifetime()) {
-                return Err(refuse(at, "a lending family must return a shared reference tied to its own lifetime"));
-            }
+            lending(item, value, step, at)?;
             rest
         }
         ([], _) if matches!(value, a::Type::Borrow { .. }) => {
@@ -331,6 +347,12 @@ pub(super) fn add_parameters(f: &mut a::Function, params: &[(String, FamilyKind)
 }
 
 pub(super) fn validate_storage(item: &a::AssociatedType, value: &a::Type) -> Result<(), Diagnostic> {
+    if let [step] = equation_regions(item) {
+        lending(item, value, step, &item.span)?;
+        let a::Type::Borrow { inner, .. } = value else { unreachable!() };
+        return crate::compiler::impls::Family::check_lent_element(inner, &item.parameters)
+            .map_err(|mut e| { e.span = item.span.clone(); e });
+    }
     let array = match value {
         a::Type::Named(n, args) if n == "Box" && args.len() == 1 => {
             if !item.any { return Err(refuse(&item.span, "a boxed family requires an Any output")); }

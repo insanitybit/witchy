@@ -273,14 +273,16 @@ impl Checker<'_> {
                 if let (Ty::Param { owner: a, index: i }, Ty::Param { owner: b, index: j }) = (actual, asked)
                     && a == self.definition && b == self.definition
                     && let (Some(found), Some(wanted)) = (self.generics.get(i as usize), self.generics.get(j as usize))
-                    && ((!found.contains('#') && !wanted.contains('#')) || found.contains("#family") || wanted.contains("#family"))
                 {
                     if found.contains("#family") || wanted.contains("#family") {
                         return Err(error(format!("associated family mismatch: the call requires `{}` but was given `{}`",
                             self.show_type(actual), self.show_type(asked))));
                     }
-                    let receiver = self.show_type(of);
-                    return Err(error(format!("associated type mismatch for the type `{receiver}` supplies as its `{}`: expected `{wanted}`, found `{found}`", projection.name)));
+                    let (found, wanted) = (self.show_type(actual), self.show_type(asked));
+                    if !found.contains('#') && !wanted.contains('#') {
+                        let receiver = self.show_type(of);
+                        return Err(error(format!("associated type mismatch in what `{receiver}` supplies as its `{}`: expected `{wanted}`, found `{found}`", projection.name)));
+                    }
                 }
                 return Err(error(crate::compiler::impls::bound_mismatch(self.layouts,of,&projection.name,actual,asked)));
             }

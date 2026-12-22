@@ -2108,10 +2108,7 @@ impl Parser {
                     let given = if self.keyword("impl") { self.opaque_result() } else { self.ty() };
                     self.lifetime_scope.truncate(scope);
                     self.generic_scope.truncate(outer);
-                    let mut given = family_equation(given?, parameters);
-                    if let Type::Named(marker, parts) = &mut given && marker == "#Family" {
-                        parts.splice(1..1, lifetimes.into_iter().map(Type::Lifetime));
-                    }
+                    let given = family_equation(given?, &lifetimes, parameters);
                     self.expect(Kind::Newline)?;
                     outputs.push((name, given, method_span));
                     continue;

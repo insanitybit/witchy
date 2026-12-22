@@ -34,9 +34,19 @@ impl Types {
     pub(in crate::compiler) fn read_projections(&mut self, owner: FunctionId, names: &[String], bounds: &[Vec<String>],
         items: &[a::Projection]) -> Result<Vec<Associated>> {
         self.remember_bounds(owner, names, bounds);
-        let mut projections = Vec::with_capacity(items.len());
+        let mut projections: Vec<Associated> = Vec::with_capacity(items.len());
         for item in items {
             let p = Associated::read(self, item, owner, names)?;
+            // Reference implementations cannot dispatch by lifetime.
+            // Check explicit equations after resolving type aliases. An
+            // unbound projection is still a slot to solve at the call.
+            let slot = |t: Ty| matches!(t, Ty::Param { owner: scope, index } if scope == owner
+                && names.get(index as usize).is_some_and(|s| s.contains("#subject#")));
+            if matches!(p.receiver, Ty::Borrow { .. }) && !slot(p.ty) && projections.iter().any(|q|
+                q.receiver == p.receiver && q.trait_name == p.trait_name && q.arguments == p.arguments
+                && q.name == p.name && q.ty != p.ty && !slot(q.ty)) {
+                return Err(error(format!("conflicting bindings for `{}.{}` on the same reference implementation", p.trait_name, p.name)));
+            }
             if let Some(scope) = self.formation.as_mut().and_then(|env| env.scopes.get_mut(&owner.0)) {
                 Arc::make_mut(scope).projections.push(p.clone());
             }

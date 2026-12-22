@@ -1,0 +1,8 @@
+import console
+trait Convert<K = U64>:
+    type Output: Any = K
+    fn convert(self: &Self, key: K) -> Self.Output
+fn use<T: Convert + Convert<Bool>>(v: &T, flag: Bool) -> (T as Convert<Bool>).Output:
+    return Convert<U64>.convert(v, 2)
+fn main():
+    return

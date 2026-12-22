@@ -9447,14 +9447,29 @@ The trait signature still controls which borrows can escape.
 
 ### Separate the representation of a typed family from its loan
 
-An explicit shared equation can bind a lifetime before the type
-and length parameters. Restrict the result to a reference to the
+A lending equation can bind a lifetime before the type and length
+parameters. Restrict the result to a reference to the
 copied input or an array of that input. The reference must name
 the family's own binder. The representation slot depends on the
 type and length arguments. Each written occurrence carries its own
 lifetime through the signature or a field. Adding the receiver's
 generic lifetime to every occurrence would incorrectly permit a
 function promising the first input's lifetime to return the second.
+
+Check a default and each explicit equation under their own binders
+and result bounds. An omitted equation selects a checked default.
+An unknown implementation leaves the projection abstract. A unique
+loan requires an `Any` result. Carry the selected permission through
+substitution and check the method against that result. A hidden
+method result already has its captures on the alias, so those
+lifetimes introduce no further equation binders.
+
+The `window-v1` comparison keeps storage, inner loans and static
+requirements separate. Two array inputs containing the same element
+parameter can both contribute inner positions. Under a static bound
+on that parameter neither position contributes a local loan at a
+valid call. The outer loan still follows the named array. See
+`typed-family/window-permissions.wy` and `typed-family/lend-*`.
 
 ### Fixed arguments of borrowed dynamic interfaces
 
@@ -10385,10 +10400,20 @@ local reference retains the referent loan after the local storage ends.
 The accepted and refused cases are in `lifetimes/constructed-associated-*`
 and `lifetimes/nested-reference-*`.
 
+For two references to the same type, an implementation covers every
+outer receiver lifetime. Demand the output layout once for the selected
+trait, inputs, item and reference shape. A named premise gives only its
+own qualified spelling. A quantified premise also allows instantiation
+at a named lifetime. Keep each such use distinct in the signature's
+loan graph. Eliding the lifetime under the universal premise retains
+all matching inputs. The order of two premises cannot change which
+input is lent. See `lifetimes/reference-outputs*`.
+
 The offline `type-model/Origin.lean` checks trait identity, inputs,
-output, pointee and region when selecting a modeled origin. Its source
-arguments remain supplied evidence. A source elaboration transcript and
-proof connecting the compiler's lowering to those inputs remain open.
+output, pointee and region when selecting a modeled origin. The
+`origin-v1` comparison reads resolved calls and signature loans from
+the compiler. It tests the two judgments on a closed set of programs.
+A proof connecting source elaboration to those inputs remains open.
 The ordinary compiler and loan comparison use their existing paths.
 
 ### Native pass build boundary

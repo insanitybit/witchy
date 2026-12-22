@@ -498,9 +498,10 @@ impl FamilyKind {
 
 /// Keep the equation and its own binders together until the implementing
 /// trait is known. The internal marker cannot be written in source.
-pub(crate) fn family_equation(body: Type, params: Vec<(String, FamilyKind)>) -> Type {
+pub(crate) fn family_equation(body: Type, regions: &[String], params: Vec<(String, FamilyKind)>) -> Type {
     if params.is_empty() { return body; }
     let mut terms = vec![body];
+    terms.extend(regions.iter().cloned().map(Type::Lifetime));
     terms.extend(params.into_iter().map(|(n, kind)| Type::Named(n, match kind {
         FamilyKind::Copy => vec![],
         FamilyKind::Any => vec![Type::Named("Any".into(), vec![])],

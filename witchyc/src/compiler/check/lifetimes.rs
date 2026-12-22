@@ -806,7 +806,7 @@ impl Walk<'_> {
                 let root = name.split_once('.').map_or(name.as_str(), |(root, _)| root);
                 // A type parameter, or one's associated type; `Self.Item<'a>` names `'a` too.
                 if arguments.iter().all(|a| matches!(a, a::Type::Lifetime(_))) && (self.generics.iter().any(|g| g == name) || self.generics.iter().any(|g| g == root)) {
-                    // A lending typed family is restricted to a shared
+                    // A lending typed family is restricted to a
                     // reference with a single explicit origin. Reusing
                     // its representation slot at two different lifetimes
                     // must not identify those origins.
@@ -955,10 +955,77 @@ fn opaque_captures(result: &a::Type, generics: &[String]) -> Option<a::Type> {
     for g in generics { fields.push((format!("#{}", fields.len()), a::Type::Named(g.clone(), Vec::new()))); }
     Some(a::Type::Record(fields))
 }
+// Two applications of the same reference implementation have one
+// representation. Its output can still borrow from different inputs.
+// Give each named use its own vertex in the ordinary projection graph,
+// keeping the extra vertices local to the signature's lifetime reading.
+fn reference_uses(f: &a::Function) -> Result<Option<(Box<a::Function>, Vec<usize>)>> {
+    use a::Type as T;
+    if !f.projections.iter().any(|p| matches!(&p.receiver, a::ProjectionRoot::Applied(t)
+        if matches!(t.as_ref(), T::Borrow { .. }))) { return Ok(None); }
+
+    fn visit(t: &mut T, uses: &mut Vec<(String, String, String)>) {
+        match t {
+            T::Named(n, args) if n.contains("#subject#") && matches!(args.as_slice(), [T::Lifetime(_)]) => {
+                let T::Lifetime(l) = &args[0] else { unreachable!() };
+                let key = format!("{n}#at{l}");
+                if !uses.iter().any(|(_, _, k)| *k == key) {
+                    uses.push((n.clone(), l.clone(), key.clone()));
+                }
+                *t = T::Named(key, Vec::new());
+            }
+            T::Named(_, args) => for arg in args { visit(arg, uses); },
+            T::Borrow { inner, .. } | T::Slice(inner) | T::Array { element: inner, .. } => visit(inner, uses),
+            T::Record(fields) => for (_, t) in fields { visit(t, uses); },
+            T::Union(cases) => for (_, t) in cases { if let Some(t) = t { visit(t, uses); } },
+            T::Lifetime(_) | T::Unit => {}
+        }
+    }
+    let mut parameters = f.parameters.clone();
+    let mut result = f.result.clone();
+    let mut uses = Vec::new();
+    for (_, t) in &mut parameters { visit(t, &mut uses); }
+    visit(&mut result, &mut uses);
+    if uses.is_empty() { return Ok(None); }
+    let mut view = Box::new(a::Function { parameters, result, body: Vec::new(), ..f.clone() });
+    let mut slots = Vec::new();
+    let missing = || refuse(&f.span, "a reference projection needs a receiver in this signature".into());
+    for (name, region, key) in uses {
+        let index = f.generics.iter().position(|n| *n == name).ok_or_else(missing)?;
+        let mut projection = f.projections.iter().find(|p| matches!(&p.ty, T::Named(n, _) if *n == name)
+            && matches!(&p.receiver, a::ProjectionRoot::Applied(t) if matches!(t.as_ref(), T::Borrow { .. })))
+            .ok_or_else(missing)?.clone();
+        let a::ProjectionRoot::Applied(receiver) = &mut projection.receiver else { unreachable!() };
+        let T::Borrow { lifetime, .. } = receiver.as_mut() else { unreachable!() };
+        *lifetime = Some(region);
+        projection.ty = T::Named(key.clone(), Vec::new());
+        view.projections.push(projection);
+        view.generics.push(key);
+        view.bounds.push(f.bounds.get(index).ok_or_else(missing)?.clone());
+        view.any.push(*f.any.get(index).ok_or_else(missing)?);
+        slots.push(index);
+    }
+    Ok(Some((view, slots)))
+}
+
 fn read_once(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts: &Types, opaque: bool) -> Result<Reading> {
-    let read = read_as(f, params, result, shapes, layouts, opaque, false)?;
-    if read.invariant.is_empty() || read.declared.is_some() { return Ok(read); }
-    read_as(f, params, result, shapes, layouts, opaque, true)
+    let uses = reference_uses(f)?;
+    let signature = uses.as_ref().map_or(f, |(view, _)| view.as_ref());
+    let mut read = read_as(signature, params, result, shapes, layouts, opaque, false)?;
+    if !read.invariant.is_empty() && read.declared.is_none() {
+        read = read_as(signature, params, result, shapes, layouts, opaque, true)?;
+    }
+    if let Some((view, slots)) = uses && read.kinds.len() == view.generics.len() {
+        // A caller substituting the shared type slot must satisfy the
+        // union of what its uses can carry. Each result position already
+        // uses its own receiver lifetime.
+        for (i, extra) in slots.into_iter().zip(read.kinds.split_off(f.generics.len())) {
+            read.kinds[i].extend(extra);
+            read.kinds[i].sort_unstable();
+            read.kinds[i].dedup();
+        }
+    }
+    Ok(read)
 }
 /// `full`: write the parameters' types out though none looks like a place.
 fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts: &Types, opaque: bool, full: bool) -> Result<Reading> {

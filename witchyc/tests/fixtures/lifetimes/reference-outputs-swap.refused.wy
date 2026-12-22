@@ -1,0 +1,11 @@
+trait Pick:
+    type Value
+    fn value(self: &Self) -> Self.Value
+fn read<T: Pick>(v: &T) -> T.Value:
+    return v.value()
+fn take<'x, 'y, T>(v: &'x T, w: &'y T) -> (&'y T as Pick).Value where &'x T: Pick, &'y T: Pick:
+    let a = read(&v)
+    let b = read(&w)
+    return a
+fn main():
+    return

@@ -19,6 +19,11 @@ use std::collections::{BTreeMap, BTreeSet};
 fn refuse(span: &std::ops::Range<usize>, message: &'static str) -> Diagnostic { Diagnostic::new("W0401", span.clone(), message) }
 fn refused(span: &std::ops::Range<usize>, message: String) -> Diagnostic { Diagnostic::new("W0401", span.clone(), message) }
 
+pub(super) fn missing_projection(ty: &a::Type, at: &std::ops::Range<usize>) -> Diagnostic {
+    let shown = ty.render().replace(".#extent#", ".").replace(".#flag#", ".");
+    refused(at, format!("no bound gives `{shown}` here"))
+}
+
 /// The function a method becomes.
 pub(super) fn name(owner: &str, method: &str) -> String { format!("{owner}.{method}") }
 /// The function a method of an impl becomes: `number` is which of the type's impls of the
@@ -383,7 +388,7 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
             false
         });
     }
-    let mut projections = Vec::new();
+    let mut projections: Vec<a::Projection> = Vec::new();
     // The parameters written, then those made here, whose own bounds may give more
     // (`where I.Item: Seq`).
     let mut attached_paths = BTreeSet::new();
@@ -418,7 +423,10 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
                     if bindings.iter().any(|(name, _)| *name == output.name) { return Err(refused(at, format!("a bound binds each associated type once: `{}` is bound twice in `{bound}`", output.name))); }
                     if bound_to.is_none() && let Some(paths) = demand {
                         let key = format!("{}.{}", projection_subject(&parameter, generics), output.name);
-                        if !paths.contains(&key) && !attached_paths.contains(&key) { continue; }
+                        if !paths.contains(&key) && !attached_paths.contains(&key)
+                            && !matches!(&parameter, a::ProjectionRoot::Applied(t)
+                                if matches!(t.as_ref(), a::Type::Borrow { .. })
+                                    && paths.contains(&format!("{}.{}", projections::layout_subject(t), output.name))) { continue; }
                     }
                     found.push((parameter.clone(), trait_name.clone(), arguments.clone(), output, bound_to));
                 }
@@ -460,9 +468,37 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
             *binding = Some(ty);
             equations.swap_remove(i);
         }
+        // Prefer a universally quantified receiver as the representative
+        // for elided uses when the same head also has named premises.
+        if unique.iter().any(|(p, ..)| projections::universal(p)) {
+            unique.sort_by_key(|(p, ..)| match p {
+                a::ProjectionRoot::Slot(_) => 0,
+                _ if projections::universal(p) => 1,
+                _ => 2,
+            });
+        }
         let found = unique;
         for (index, (parameter, trait_name, arguments, output, bound_to)) in found.iter().enumerate() {
             let spelled = format!("{}.{}", projection_subject(parameter, generics), output.name);
+            let head = a::Type::Named(trait_name.clone(), arguments.clone());
+            let universal = projections::universal(parameter);
+            if !universal && let a::ProjectionRoot::Applied(t) = parameter
+                && let a::Type::Borrow { lifetime: Some(l), mutable, inner } = t.as_ref() {
+                // A reference implementation covers every receiver
+                // lifetime. Reuse its rigid layout for the same trait
+                // inputs, retaining the lifetime at each written use.
+                if bound_to.is_none() && let Some(slot) = projections.iter().find_map(|p| {
+                    if p.trait_name != *trait_name || p.arguments != *arguments || p.name != output.name { return None; }
+                    let a::ProjectionRoot::Applied(s) = &p.receiver else { return None };
+                    let a::Type::Borrow { mutable: m, inner: i, .. } = s.as_ref() else { return None };
+                    let a::Type::Named(n, args) = &p.ty else { return None };
+                    (m == mutable && i == inner && args.is_empty() && n.contains("#subject#")).then_some(n)
+                }) {
+                    let args = vec![a::Type::Lifetime(l.clone())];
+                    written.add(spelled, head, a::Type::Named(slot.clone(), args), false, false);
+                    continue;
+                }
+            }
             let shared = found.iter().enumerate().any(|(other, (p, _, _, o, _))| other != index && p == parameter && o.name == output.name);
             let ty = match bound_to {
                 Some(ty) => ty.clone(),
@@ -509,7 +545,7 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
                     a::Type::Named(name, Vec::new())
                 }
             };
-            written.add(spelled, a::Type::Named(trait_name.clone(), arguments.clone()), ty.clone(), bound_to.is_some());
+            written.add(spelled, head, ty.clone(), bound_to.is_some(), universal);
             projections.push(a::Projection { receiver: parameter.clone(), trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty });
         }
         from = end;
@@ -782,7 +818,7 @@ fn fill_defaults(
             }).collect::<Vec<_>>();
             let slots = item.parameters.iter().zip(&fresh).map(|((n,_),(key,_))| (n.clone(),a::Type::Named(key.clone(),vec![]))).collect();
             let renamed = for_type(default,&slots);
-            value = a::family_equation(for_type(&renamed,&rename),fresh);
+            value = a::family_equation(for_type(&renamed,&rename), families::equation_regions(item), fresh);
         }
         outputs.push((item.name.clone(), value, item.span.clone()));
     }
@@ -918,8 +954,8 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
         }
         for (index, output) in outputs.iter().enumerate() {
             if !output.parameters.is_empty() && !output.lifetimes.is_empty() && !output.name.starts_with("#return#")
-                && (output.lifetimes.len() != 1 || output.default.is_some() || !output.bounds.is_empty()) {
-                return Err(refuse(&output.span, "a lending typed family needs one lifetime and an explicit equation without additional bounds"));
+                && output.lifetimes.len() != 1 {
+                return Err(refuse(&output.span, "a lending typed family needs one lifetime"));
             }
             if outputs[..index].iter().any(|other| other.name == output.name) || generics.contains(&output.name) { return Err(refuse(&output.span, "a trait declares each associated type once, under a name none of its type parameters has")); }
         }

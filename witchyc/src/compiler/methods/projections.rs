@@ -8,6 +8,7 @@ struct Choice {
     head: a::Type,
     value: a::Type,
     bound: bool,
+    universal: bool,
 }
 
 #[derive(Default, Clone)]
@@ -26,8 +27,8 @@ struct Expansion<'a> {
 }
 
 impl Written {
-    pub(super) fn add(&mut self, path: String, head: a::Type, value: a::Type, bound: bool) {
-        self.choices.entry(path).or_default().push(Choice { head, value, bound });
+    pub(super) fn add(&mut self, path: String, head: a::Type, value: a::Type, bound: bool, universal: bool) {
+        self.choices.entry(path).or_default().push(Choice { head, value, bound, universal });
     }
 
     pub(super) fn bind(&mut self, path: String, value: a::Type) {
@@ -109,11 +110,27 @@ impl Written {
                         return Err(refused(at, format!("several bounds give `{}`", ty.render())));
                     }
                 }
+                // Only a quantified premise may be instantiated at a
+                // different lifetime. Preserve that use on the slot so
+                // the loan checker can read the precise receiver.
+                let mut region = None;
+                if found.is_none() && let a::Type::Borrow { lifetime: Some(l), .. } = receiver
+                    && l != "'#bound" {
+                    region = Some(l.clone());
+                    let other = format!("{}.{}", layout_subject(receiver), &name[4..]);
+                    for choice in self.choices.get(&other).into_iter().flatten().filter(|c| c.universal) {
+                        if self.expand(&choice.head, at, state)? == *head && found.replace(choice).is_some() {
+                            return Err(refused(at, format!("several bounds give `{}`", ty.render())));
+                        }
+                    }
+                }
                 let Some(choice) = found else {
-                    let shown = ty.render().replace(".#extent#", ".").replace(".#flag#", ".");
-                    return Err(refused(at, format!("no bound gives `{shown}` here")));
+                    return Err(super::missing_projection(ty, at));
                 };
                 *ty = if choice.bound { self.expand(&choice.value, at, state)? } else { choice.value.clone() };
+                if !choice.bound && let Some(l) = region && let a::Type::Named(_, args) = ty {
+                    *args = vec![a::Type::Lifetime(l)];
+                }
             }
             a::Type::Named(name, args) if !args.is_empty() && name.contains('.') && self.local.contains_key(name) => {
                 if let a::Type::Named(alias, slots) = &self.local[name] && alias.starts_with("#Opaque") {
@@ -236,12 +253,27 @@ pub(super) fn annotations(
 // A reference to a slot and the slot itself are different subjects.
 // The bound lifetime is local to the premise. Keep it on the actual
 // predicate and projection, where it controls trait selection.
+pub(super) fn universal(root: &a::ProjectionRoot) -> bool {
+    matches!(root, a::ProjectionRoot::Applied(t)
+        if matches!(t.as_ref(), a::Type::Borrow { lifetime: Some(l), .. } if l == "'#bound"))
+}
+
 pub(super) fn subject(t: &a::Type) -> String {
     match t {
         a::Type::Named(n, args) if args.is_empty() => n.clone(),
-        a::Type::Borrow { mutable, inner, lifetime: Some(l) } if l == "'#bound" =>
-            format!("(&{}{})", if *mutable { "mut " } else { "" }, inner.render()),
+        a::Type::Borrow { lifetime: Some(l), .. } if l == "'#bound" => layout_subject(t),
         _ => format!("({})", t.render()),
+    }
+}
+
+// Demand describes which layouts to prepare. An application through
+// &T can use any outer borrow of T. Keep inner lifetimes, mutability
+// and the exact receiver in the equation and in the loan judgment.
+pub(super) fn layout_subject(t: &a::Type) -> String {
+    match t {
+        a::Type::Borrow { mutable, inner, .. } =>
+            format!("(&{}{})", if *mutable { "mut " } else { "" }, inner.render()),
+        _ => subject(t),
     }
 }
 
@@ -323,7 +355,7 @@ fn demand_with(paths: &mut BTreeSet<String>, t: &a::Type, data: &[a::DataBounds]
             | a::Type::Array { element: inner, .. } => demand_with(paths, inner, data, nested)?,
         a::Type::Named(name, args) if name.starts_with("#as:") => {
             let [receiver, head] = args.as_slice() else { return None };
-            prefixes(paths, &format!("{}.{}", subject(receiver), &name[4..]));
+            prefixes(paths, &format!("{}.{}", layout_subject(receiver), &name[4..]));
             demand_with(paths, receiver, data, nested)?;
             demand_with(paths, head, data, nested)?;
         }
@@ -597,7 +629,7 @@ fn pair<'a>(formal: &'a a::Type, actual: &a::Type, binders: &[String], out: &mut
     match (formal, actual) {
         (T::Borrow { inner: left, .. }, T::Borrow { inner: right, .. }) => pair(left, right, binders, out),
         (T::Named(n, args), _) if args.is_empty() && binders.contains(n) => {
-            out.push((n, subject(actual)));
+            out.push((n, layout_subject(actual)));
         }
         (T::Named(f, left), T::Named(g, right)) if f == g => {
             let types = |t: &&T| !matches!(t, T::Lifetime(_));

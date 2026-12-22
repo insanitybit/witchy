@@ -242,6 +242,18 @@ impl Checker<'_> {
             }
         }
         let display = |t| self.layouts.display_type(t, self.definition, self.generics).unwrap_or_else(|_| "?".into());
+        // A private slot distinguishes two applications with the same
+        // item name. Show the selected trait and inputs at the use site.
+        if let Ty::Param { owner, index } = ty && owner == self.definition
+            && self.generics.get(index as usize).is_some_and(|n| n.contains('#') && !n.contains("#family"))
+            && let Some(p) = self.projections.iter().find(|p| p.ty == ty && !p.name.contains('#')) {
+            let mut head = p.trait_name.split('@').next().unwrap_or_default().to_string();
+            if !p.arguments.is_empty() {
+                let args = p.arguments.iter().copied().map(display).collect::<Vec<_>>().join(", ");
+                head.push_str(&format!("<{args}>"));
+            }
+            return format!("({} as {head}).{}", display(p.receiver), p.name);
+        }
         if let Ty::Param { owner, index } = ty && owner == self.definition
             && let Some(slot) = self.generics.get(index as usize).filter(|s| s.contains("#family"))
             && let Some(p) = self.projections.iter().find(|p| p.ty == ty)

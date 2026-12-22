@@ -9,12 +9,30 @@ use crate::ast::{self as a, FamilyKind};
 pub(in crate::compiler) struct Family {
     pub name: String,
     kinds: Vec<FamilyKind>,
-    shared: bool,
+    /// The mutability of the outer loan, when the equation lends.
+    loan: Option<bool>,
     body: Ty,
     any: bool,
 }
 
 impl Family {
+    /// Both an unselected default and an impl must tie their one
+    /// loan to a parameter whose type cannot hide an owner.
+    pub(in crate::compiler) fn check_lent_element(body: &a::Type, params: &[(String, FamilyKind)])
+        -> Result<()> {
+        let element = match body {
+            a::Type::Named(n, args) if n == "Witchy#Array" => args.first(),
+            a::Type::Array { element, .. } => Some(element.as_ref()),
+            other => Some(other),
+        };
+        if matches!(element, Some(a::Type::Named(n, args)) if args.is_empty() &&
+            params.iter().any(|(p, k)| p == n && *k == FamilyKind::Copy)) {
+            Ok(())
+        } else {
+            Err(error("a lending typed family borrows a copied parameter or an array of it".into()))
+        }
+    }
+
     pub(in crate::compiler) fn check(
         layouts: &mut Types,
         i: &a::Implements,
@@ -24,11 +42,11 @@ impl Family {
         any: &bool,
     ) -> Result<Self> {
         let fail = |message: &str| error(message.to_owned());
-        // The equation reader has already matched the outer shared
+        // The equation reader has already matched the outer
         // borrow to the family binder. No nested origins are admitted.
-        let (shared, body) = match body {
-            a::Type::Borrow { mutable: false, inner, .. } => (true, inner.as_ref()),
-            _ => (false, body),
+        let (loan, body) = match body {
+            a::Type::Borrow { mutable, inner, .. } => (Some(*mutable), inner.as_ref()),
+            _ => (None, body),
         };
         let boxed = matches!(body, a::Type::Named(n, args) if n == "Box" && args.len() == 1);
         let inner = match body {
@@ -40,10 +58,7 @@ impl Family {
             a::Type::Array { element, .. } => Some(element.as_ref()),
             _ => None,
         };
-        if shared && (boxed || !matches!(element.unwrap_or(body), a::Type::Named(n, args) if args.is_empty() &&
-            params.iter().any(|(p,k)| p == n && *k == FamilyKind::Copy))) {
-            return Err(fail("a lending typed family borrows a copied parameter or an array of it"));
-        }
+        if loan.is_some() { Self::check_lent_element(body, params)?; }
         if boxed && !any {
             return Err(fail("a boxed family requires an Any output"));
         }
@@ -63,7 +78,7 @@ impl Family {
         }
         layouts.associated_argument(ty, *any, captured)?;
         let kinds = params.iter().map(|(_, k)| *k).collect();
-        Ok(Family { name: name.to_string(), kinds, shared, body: ty, any: *any })
+        Ok(Family { name: name.to_string(), kinds, loan, body: ty, any: *any })
     }
 
     pub(super) fn instantiate(&self, types: &mut Types, mut given: Vec<Ty>, inputs: &[Ty]) -> Result<Ty> {
@@ -88,12 +103,12 @@ impl Family {
         }
         given.extend_from_slice(inputs);
         let actual = types.substitute(self.body, IMPL, &given)?;
-        let actual = if self.shared {
+        let actual = if let Some(mutable) = self.loan {
             let pointee = crate::compiler::logical_body::Pointee::from_ty(actual)
                 .ok_or_else(|| error("a lending family needs a referenceable element".into()))?;
-            Ty::Borrow { mutable: false, pointee }
+            Ty::Borrow { mutable, pointee }
         } else { actual };
-        types.associated_argument(actual, self.any, self.shared || captured)?;
+        types.associated_argument(actual, self.any, self.loan.is_some() || captured)?;
         Ok(actual)
     }
 }

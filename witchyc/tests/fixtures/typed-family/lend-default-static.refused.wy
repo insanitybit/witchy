@@ -1,0 +1,12 @@
+import console
+trait Source:
+    type Item<'a, T> where Self: 'a = &'static T
+    fn lend<'s, T: 'static>(self: &Self, x: &'s T) -> Self.Item<'s, T>
+type Echo:
+    tag: U64
+impl Source for Echo:
+    type Item<'step, E> = &'step E
+    fn lend<'s, E: 'static>(self: &Echo, x: &'s E) -> &'s E:
+        return x
+fn main():
+    return

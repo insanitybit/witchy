@@ -1,0 +1,24 @@
+import console
+trait Tag<X>:
+    fn tag(self: &Self) -> U64
+impl<X> Tag<X> for &X:
+    fn tag(self: &&X) -> U64:
+        return 42
+trait Source:
+    type Item<'a, T>: Tag<T> where Self: 'a = &'a T
+    fn lend<'s, T: 'static>(self: &Self, x: &'s T) -> Self.Item<'s, T>
+type Echo:
+    tag: U64
+impl Source for Echo:
+    fn lend<'s, E: 'static>(self: &Echo, x: &'s E) -> &'s E:
+        return x
+fn keep<'a, S: Source, T: 'static>(s: &S, x: &'a T) -> S.Item<'a, T>:
+    return s.lend(x)
+fn score<'a, S: Source>(s: &S, value: S.Item<'a, U64>) -> U64:
+    return value.tag()
+fn main(console: Console<Write>):
+    let s = Echo(1)
+    let mut n: U64 = 42
+    let v = keep(&s, &n)
+    console.print_int(score(&s, v))
+    n = 0

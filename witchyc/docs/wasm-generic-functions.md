@@ -210,6 +210,32 @@ each fresh lifetime once in binder order in the receiver. The names
 leave scope before the trait inputs and the next clause. These binders
 range over lifetimes only.
 
+When the receiver is a reference, a qualified result can select a
+particular input lifetime. In this example `Pick` can return a value
+borrowing from its receiver.
+
+```witchy
+fn project<'x, 'y, T>(v: &'x T, w: &'y T) -> (&'y T as Pick).Value where for<'s> &'s T: Pick:
+    let a = read(&v)
+    let b = read(&w)
+    return b
+```
+
+The [caller](../tests/fixtures/lifetimes/reference-outputs.wy) can
+mutate the referent of `v` while using the result. Returning `a`
+would require `'x` to outlive `'y`. The same rule applies with
+separate premises for `&'x T` and `&'y T` in either order. Writing
+`(&T as Pick).Value` under the universal premise keeps both
+possible origins.
+
+The trait's own type inputs also select the output. For a bound
+`T: Convert + Convert<Bool>` where `Convert<K = U64>` declares
+`type Output: Any = K`, use `(T as Convert<Bool>).Output` with
+`Convert<Bool>.convert(value, flag)`. The [default result](../tests/fixtures/defaults/qualified-output.wy)
+is `Bool` in that implementation. An [override](../tests/fixtures/defaults/qualified-override.wy)
+can give `U64`. Generic code needs an explicit binding to rely on
+either concrete result.
+
 ### Giving an opaque result a name
 
 Use a named opaque type when two producers return the same private
@@ -407,9 +433,28 @@ the first keeps the first input lent while the caller uses the
 result. Returning the second in its place requires an outlives
 relationship. A [record field](../tests/fixtures/typed-family/read.wy)
 must carry the origin through the enclosing record's lifetime.
-The supported mixed families use one lifetime and an explicit
-equation. Mutable outputs, nested loans, defaults and additional
-output bounds on these mixed families remain unsupported.
+
+A [shared default and a mutable override](../tests/fixtures/typed-family/window-permissions.wy)
+can implement the same interface.
+
+```witchy
+trait Source:
+    type Item<'a, T, const N: U64>: Any where Self: 'a = &'a [T; N]
+    fn lend<'s, T: 'static, const N: U64>(self: &Self, x: &'s mut [T; N]) -> Self.Item<'s, T, N>
+```
+
+The mutable implementation declares
+`type Item<'step, U, const K: U64> = &'step mut [U; K]`. Its method
+returns a unique reference. The shared implementation can omit the
+equation and return a shared reborrow. While the receiver is generic,
+the caller has only the declared guarantees. Write `: Any` whenever a
+unique result is possible. A generic caller cannot duplicate it.
+
+The compiler checks the default even if an implementation overrides
+it. Each [additional output bound](../tests/fixtures/typed-family/lend-bound-default.wy)
+must hold for every allowed argument. The current rule uses one
+lifetime and one outer reference to a copied parameter or an array
+of it. Nested loans require more origin information.
 
 ### Borrowing a dynamic interface
 

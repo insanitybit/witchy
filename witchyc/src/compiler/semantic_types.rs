@@ -625,7 +625,12 @@ impl Types {
         self.resolve_inner(source,Parameters::Indexed(params),0,&mut 0)
     }
     /// A type name nothing declares: the nearest declared record or sum names.
-    fn unknown_type(&self, name: &str) -> Diagnostic {
+    fn unknown_type(&self, name: &str, source: &a::Type) -> Diagnostic {
+        // When none of the demanded subjects has an equation, there
+        // was no projection table to consult during method lifting.
+        if name.starts_with("#as:") {
+            return super::methods::missing_projection(source, &(0..0));
+        }
         if let Some(trait_name) = name.strip_prefix("Dyn#false#").or_else(|| name.strip_prefix("Dyn#true#")) {
             let trait_name = trait_name.split('#').next().unwrap_or(trait_name);
             return Diagnostic::new("W0403", 0..0, format!("a borrowed interface needs a `dyn trait {trait_name}` with a matching implementation and receiver"));
@@ -764,7 +769,7 @@ impl Types {
                     _ if self.sum_names.contains_key(name) => { let id = self.sum_names[name];
                         if args.len() != self.sum_definitions[id].parameters.len() { return Err(error("sum type argument count mismatch")); }
                         T::Sum(id, args.iter().map(|a| self.resolve_inner(a,params,depth+1,visits)).collect::<Result<_>>()?) },
-                    _ => { let id = *self.names.get(name).ok_or_else(|| self.unknown_type(name))?;
+                    _ => { let id = *self.names.get(name).ok_or_else(|| self.unknown_type(name, source))?;
                         if args.len() != self.definitions[id].parameters.len() { return Err(error("record type argument count mismatch")); }
                         T::Record(id, args.iter().map(|a| self.resolve_inner(a,params,depth+1,visits)).collect::<Result<_>>()?) },
                 }}

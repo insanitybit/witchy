@@ -1,0 +1,6 @@
+trait Pick:
+    type Value
+fn impossible<'x, 'y, T>(v: &'x T, w: &'y T) -> (&'x T as Pick).Value where &'x T: Pick<Value = U64>, &'y T: Pick<Value = Bool>:
+    return 1
+fn main():
+    return

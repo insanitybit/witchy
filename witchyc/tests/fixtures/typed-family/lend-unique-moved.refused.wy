@@ -1,0 +1,6 @@
+trait Source:
+    type Item<'a, T>: Any where Self: 'a = &'a mut T
+fn twice<'s, S: Source>(s: &S, v: S.Item<'s, U64>) -> (S.Item<'s, U64>, S.Item<'s, U64>):
+    return (v, v)
+fn main():
+    return

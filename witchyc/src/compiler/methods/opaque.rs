@@ -290,7 +290,7 @@ pub(super) fn lower(program: &mut a::Program) -> Result<bool, Diagnostic> {
             captured.extend(method.generics.iter().cloned());
             let alias = application(name.clone(), bounds, &captured);
             let params = parameters(method);
-            outputs.push((sig.item.clone(), a::family_equation(alias.clone(), params), at.clone()));
+            outputs.push((sig.item.clone(), a::family_equation(alias.clone(), &[], params), at.clone()));
             program.type_homes.insert(name.clone(), (method.module, at.start));
             aliases.push(a::Declaration::Alias {
                 name,

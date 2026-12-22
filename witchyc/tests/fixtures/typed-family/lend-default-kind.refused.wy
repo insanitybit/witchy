@@ -1,0 +1,4 @@
+trait View:
+    type Value<'a, T: Any> where Self: 'a = &'a T
+fn main():
+    return
