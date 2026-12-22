@@ -656,6 +656,15 @@ pub struct DataBounds {
     pub span: Range<usize>,
 }
 
+/// Input defaults outlive trait lifting and expansion at use sites.
+/// Resolve them once with the type names in the declaring scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DefaultScope {
+    pub names: Vec<String>,
+    pub terms: Vec<Type>,
+    pub span: Range<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     pub(crate) pointer_width: PointerWidth,
@@ -719,6 +728,10 @@ pub struct Program {
     /// Trait declarations after lifting, including traits with only associated items.
     pub declared_traits: Vec<String>,
     pub data_bounds: Vec<DataBounds>,
+    pub(crate) default_scopes: Vec<DefaultScope>,
+    /// Alias equations in method signatures, keyed by the lifted method.
+    /// Compare after formation has supplied the relevant associated types.
+    pub(crate) signature_equations: std::collections::BTreeMap<String, Vec<(Type, Type)>>,
 }
 
 /// A `gen fn` whose record is written after its body is checked: the function as the parser
@@ -805,7 +818,7 @@ impl Program {
             declarations: _, implements: _, type_homes: _, type_uses: _,
             pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter,
             coverage_modules, proof_views, derived, private, imports, starts, packages, language,
-            capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved, declared_traits, data_bounds,
+            capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved, declared_traits, data_bounds, default_scopes, signature_equations,
         } = self;
         *pointer_width == other.pointer_width && *text_literals == other.text_literals
             && *test_cases == other.test_cases && *test_reporter == other.test_reporter
@@ -819,12 +832,14 @@ impl Program {
             && *key_roots == other.key_roots && *deferred_generators == other.deferred_generators
             && *type_limits == other.type_limits
             && *immovable == other.immovable && *unmoved == other.unmoved && *declared_traits == other.declared_traits && *data_bounds == other.data_bounds
+            && *default_scopes == other.default_scopes
+            && *signature_equations == other.signature_equations
     }
 
     // The checkpoint compares the literal table separately. A literal in the syntax
     // names a slot, so equal syntax alone cannot establish that its bytes still match.
     pub(crate) fn same_except_body_and_literals(&self, other: &Self, index: usize) -> bool {
-        if !equal_fields_except!(self, other, Program, [declarations, text_literals], pointer_width, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved, declared_traits, data_bounds)
+        if !equal_fields_except!(self, other, Program, [declarations, text_literals], pointer_width, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved, declared_traits, data_bounds, default_scopes, signature_equations)
             || self.declarations.len() != other.declarations.len()
         {
             return false;

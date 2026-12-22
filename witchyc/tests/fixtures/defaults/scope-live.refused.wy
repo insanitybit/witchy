@@ -1,0 +1,14 @@
+import console
+type Ref<'r>:
+    value: &'r U64
+type Holder<'a, V = Ref<'a>>:
+    anchor: &'a U64
+    extra: V
+fn read<'r>(holder: Holder<'r>) -> &'r U64:
+    return holder.extra.value
+fn main(c: Console<Write>):
+    let mut x: U64 = 42
+    let holder: Holder<Ref> = Holder(&x, Ref(&x))
+    let p = read(holder)
+    x = 0
+    c.print_int(*p)

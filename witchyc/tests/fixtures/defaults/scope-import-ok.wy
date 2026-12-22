@@ -1,0 +1,11 @@
+import console
+import "parts/borrowed-default.wy"
+
+fn forward<'r, S: Read>(x: Pair<'r, S>) -> &'r S.Item:
+    return value(x)
+fn main(c: Console<Write>):
+    let mut n: U64 = 42
+    let x: Pair<One> = Pair(One(0), &n, &n)
+    let p = forward(x)
+    c.print_int(*p)
+    n = 0

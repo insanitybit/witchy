@@ -1,0 +1,13 @@
+import console
+trait A<X = T>:
+    fn read(self: &Self) -> X
+type Value:
+    v: U64
+impl A<U64> for Value:
+    fn read(self: &Value) -> U64:
+        return self.v
+fn read<T, S: A>(s: &S, hint: T) -> T:
+    return s.read()
+fn main(console: Console<Write>):
+    let a = Value(42)
+    console.print_int(read(&a,0))

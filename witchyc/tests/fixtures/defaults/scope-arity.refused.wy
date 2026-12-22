@@ -1,0 +1,6 @@
+type A<T>:
+    v: T
+trait X<K=A>:
+    fn f(self: &Self) -> K
+fn main():
+    return

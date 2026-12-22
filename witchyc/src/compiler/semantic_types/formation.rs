@@ -17,6 +17,7 @@ pub(super) struct Formation {
     declarations: BTreeMap<String, Arc<a::DataBounds>>,
     scopes: BTreeMap<u32, Arc<Scope>>,
     implementations: Option<Arc<Impls>>,
+    header_waits: Option<bool>,
     reach: Arc<crate::compiler::check::Reach>,
     module: Option<u32>,
     depth: usize,
@@ -119,13 +120,30 @@ impl Types {
         if let Some(env) = &mut self.formation { env.module = module; }
     }
 
+    pub(in crate::compiler) fn available_impls(&mut self, impls: Impls) {
+        let env = self.formation.as_mut().expect("collecting bounded declarations");
+        env.implementations = Some(Arc::new(impls));
+        env.header_waits = None;
+    }
+
     pub(super) fn prepare_data(&mut self, program: &a::Program, at: &mut Option<std::ops::Range<usize>>) -> Result<()> {
         if self.formation.is_some() {
             // The premises on an impl header are available before collecting
             // concrete implementations. Do not pick an impl by source order.
-            self.formation.as_mut().unwrap().implementations = Some(Arc::default());
-            let implementations = crate::compiler::check::implementations(program, self)?;
-            self.formation.as_mut().unwrap().implementations = Some(Arc::new(implementations));
+            self.available_impls(Impls::default());
+            self.formation.as_mut().unwrap().header_waits = Some(false);
+            let implementations = match crate::compiler::check::implementations(program, self) {
+                Err(_) if self.formation.as_ref().unwrap().header_waits == Some(true) => {
+                    // A failure while reading a field can leave the enclosing
+                    // record under construction. Start from fresh templates.
+                    *self = Self::templates(program, at)?.0;
+                    crate::compiler::check::dependent_implementations(program, self)?
+                }
+                result => result?,
+            };
+            self.available_impls(implementations);
+        }
+        if self.formation.is_some() || !program.default_scopes.is_empty() {
             self.check_templates(program, at)?;
         }
         Ok(())
@@ -140,6 +158,29 @@ impl Types {
     // afterwards so these local parameter identities cannot escape.
     fn check_templates(&self, program: &a::Program, at: &mut Option<std::ops::Range<usize>>) -> Result<()> {
         let mut scratch = None;
+        // When a declaration has no formation predicates, check its
+        // defaults here. Otherwise check them under its premises below.
+        // Looking a name up only after expansion could capture a caller
+        // parameter. A simple default like Self needs no new layout.
+        for (i, scope) in program.default_scopes.iter().enumerate() {
+            *at = Some(scope.span.clone());
+            let owner = FunctionId((program.declarations.len() + i) as u32);
+            for term in &scope.terms {
+                let resolved = self.resolve_inner(term, Parameters::Names(&scope.names), 0, &mut 0)?;
+                match resolved {
+                    TemplateType::Base(_) | TemplateType::Param(_) => continue,
+                    TemplateType::Scalar(_) | TemplateType::SizeOp(_) =>
+                        return Err(error("a type parameter needs a type as its default")),
+                    _ => {}
+                }
+                let types = scratch.get_or_insert_with(|| self.clone());
+                let file = program.starts.partition_point(|first| *first <= scope.span.start).saturating_sub(1) as u32;
+                types.formation_module(Some(file));
+                let args = (0..scope.names.len()).map(|index| Ty::Param { owner, index: index as u32 }).collect::<Vec<_>>();
+                types.materialize(&resolved, &args)?;
+            }
+        }
+        let Some(env) = &self.formation else { return Ok(()) };
         for (index, declaration) in program.declarations.iter().enumerate() {
             let mut pending = Vec::new();
             let (name, generics, span) = match declaration {
@@ -170,9 +211,13 @@ impl Types {
                     a::Type::Unit | a::Type::Lifetime(_) => {}
                 }
             }
-            let env = self.formation.as_ref().unwrap();
             let data = env.declarations.get(name);
-            if applications.is_empty() && lengths.is_empty() && !data.is_some_and(|d| !d.predicates.is_empty()) { continue; }
+            let receiver_default = match declaration {
+                a::Declaration::Alias { ty, .. } if name.starts_with("#Default#trait#") => Some(ty),
+                _ => None,
+            };
+            if applications.is_empty() && lengths.is_empty() && receiver_default.is_none()
+                && !data.is_some_and(|d| !d.predicates.is_empty() || !d.type_defaults.is_empty()) { continue; }
             *at = span;
             let types = scratch.get_or_insert_with(|| self.clone());
             types.formation_module(program.type_homes.get(name).map(|&(file, _)| file));
@@ -195,6 +240,14 @@ impl Types {
                 }
             } else if !generics.is_empty() {
                 types.remember_bounds(owner, names, &vec![Vec::new(); names.len()]);
+            }
+            if let Some(data) = data {
+                for term in data.type_defaults.iter().chain(receiver_default) {
+                    let ty = types.ty_in(term, owner, names)?;
+                    if types.scalar_kind(ty).is_some() {
+                        return Err(error("a type parameter needs a type as its default"));
+                    }
+                }
             }
             for term in lengths { types.ty_in(term, owner, names)?; }
             for (head, args) in applications {
@@ -487,6 +540,10 @@ impl Types {
         }
         let own = scope.as_ref().map(|(definition, scope)| Own { definition: *definition, projections: &scope.projections });
         let Some((found, given)) = impls.select(self, name, ty, inputs, own.as_ref(), 0)? else {
+            if !matches!(ty, Ty::Param { .. }) && let Some(env) = &mut self.formation
+                && let Some(waiting) = &mut env.header_waits {
+                *waiting = true;
+            }
             let show = |t| match &scope {
                 Some((owner, scope)) => self.display_type(t, *owner, &scope.names),
                 None => self.type_name(t),

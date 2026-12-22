@@ -245,6 +245,14 @@ is `Bool` in that implementation. An [override](../tests/fixtures/defaults/quali
 can give `U64`. Generic code needs an explicit binding to rely on
 either concrete result.
 
+For a trailing type argument, omitting the argument applies the
+declared default before the checker selects an implementation.
+For example, `T: Tag` under `trait Tag<V = Self.Item>: Read`
+supplies the type that `Read` gives `T`. A caller can project
+through [several such bounds](../tests/fixtures/defaults/scope-super-chain.wy).
+See [trailing type arguments](wasm-traits.md#trailing-type-arguments)
+for the declaration scope and the effect of an explicit argument.
+
 ### Giving an opaque result a name
 
 Use a named opaque type when two producers return the same private

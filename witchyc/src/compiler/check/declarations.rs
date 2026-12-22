@@ -189,6 +189,17 @@ pub(super) fn declarations(
             }
         }
         let predicates = requirements(&mut layouts, definition, &f.generics, &f.bounds, &f.predicates)?;
+        if !program.signature_equations.is_empty() && let Some(equations) = program.signature_equations.get(&f.name) {
+            for (left, right) in equations {
+                let wanted = layouts.ty_in(left, definition, &f.generics)?;
+                let given = layouts.ty_in(right, definition, &f.generics)?;
+                // These equations were collected after erasing regions.
+                // A borrowing alias needs a separate origin comparison.
+                if wanted != given || layouts.carries(wanted) {
+                    return Err(Diagnostic::new("W0401", f.span.clone(), crate::compiler::methods::WRONG_SIGNATURE));
+                }
+            }
+        }
         let opaque_bounds = if let a::Type::Named(marker, bounds) = &f.result && marker == "#OpaqueResult" {
             let traits = opaque_traits.get_or_insert_with(|| {
                 program.declarations.iter().filter_map(|declaration| match declaration {
@@ -417,6 +428,9 @@ pub(super) fn declarations(
         }
     }
     *at = None;
+    if program.signature_equations.keys().any(|name| !signatures.contains_key(name)) {
+        return Err(error("an alias equation has no implementation method"));
+    }
     layouts.validate_reference_storage()?;
     super::lifetimes::conforms(program, &signatures, &shapes, &layouts)?;
     layouts.formation_module(None);

@@ -1,0 +1,14 @@
+import console
+type Value<'a, X = &'a U64>:
+    First(&'a U64)
+    Second(X)
+fn first<'b>(v: Value<'b>) -> &'b U64:
+    match v:
+        First(x):
+            return x
+        Second(y):
+            return y
+fn main(c: Console<Write>):
+    let n: U64 = 42
+    let value: Value<&U64> = Second(&n)
+    c.print_int(*first(value))

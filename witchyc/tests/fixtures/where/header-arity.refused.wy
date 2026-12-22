@@ -1,0 +1,10 @@
+import console
+trait Read:
+    type Item
+type One:
+    n: U64
+impl Read for One:
+    type Item = U64
+type A<T: Read> = One<T>
+fn main():
+    return

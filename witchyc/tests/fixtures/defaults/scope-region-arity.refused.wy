@@ -1,0 +1,7 @@
+type View<T>:
+    x: T
+type Pair<'a,T = View<'a,U64>>:
+    x: &'a U64
+    y: T
+fn main():
+    return

@@ -1,0 +1,14 @@
+import console
+trait Read:
+    type Item
+type One:
+    n: U64
+impl Read for One:
+    type Item = U64
+type First<S: Read,V=Second<S,S.Item>>:
+    value: V
+type Second<S: Read,T,U=First<S>>:
+    mark: T
+    value: U
+fn main():
+    return

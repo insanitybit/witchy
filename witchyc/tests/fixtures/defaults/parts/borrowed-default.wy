@@ -1,0 +1,12 @@
+pub trait Read:
+    type Item
+pub type One:
+    n: U64
+impl Read for One:
+    type Item = U64
+pub type Pair<'a, S: Read, V = &'a S.Item>:
+    tag: S
+    pos: &'a U64
+    val: V
+pub fn value<'b, S: Read>(x: Pair<'b, S>) -> &'b S.Item:
+    return x.val

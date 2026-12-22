@@ -1,0 +1,13 @@
+import console
+type Pick<'a, T = &'a U64>:
+    anchor: &'a U64
+    slot: T
+fn get<'a, 'b>(x: Pick<'b>, y: &'a U64) -> &'b U64:
+    return x.slot
+fn main(console: Console<Write>):
+    let mut n: U64 = 42
+    let m: U64 = 7
+    let x: Pick<&U64> = Pick(&n, &n)
+    let r = get(x, &m)
+    console.print_int(*r)
+    n = 0

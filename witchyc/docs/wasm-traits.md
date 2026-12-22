@@ -982,8 +982,46 @@ beyond the declared requirements.
 A data type can refer to an earlier parameter, as in `type Duo<A, B = A>`.
 Use `Duo<Duration>` for two durations or `Duo<Instant, Duration>` for
 the mixed pair. An explicit argument takes precedence. Defaults must be
-trailing. A forward reference or a cycle in the missing arguments is an
-error. See `traits/defaults-args.wy` and `traits/defaults-nested.wy`.
+trailing. The compiler checks them at the declaration even if every
+caller supplies the argument. A later parameter or a name available
+only at the call site cannot supply a default.
+
+A default can project through the bounds of an earlier parameter.
+
+```wy
+trait Read:
+    type Item
+
+type Pair<S: Read, V = S.Item>:
+    tag: S
+    val: V
+
+trait Tag<V = Self.Item>: Read:
+    fn val(self: &Self) -> V
+```
+
+If `One` implements `Read` with `Item = U64`, then `Pair<One>`
+stores a `One` and a `U64`. A [generic caller](../tests/fixtures/defaults/scope-projection.wy)
+can return the second field as `S.Item`. The same rule works with
+[a where clause](../tests/fixtures/defaults/scope-where.wy).
+If the default uses a declared lifetime, the resulting borrow uses
+the [actual lifetime](../tests/fixtures/defaults/scope-renamed.wy)
+supplied in that position. Passing a type as an argument preserves
+the lifetimes in that type.
+
+`Tag` can use the output of `Read` because that supertrait is
+available before choosing `V`. A parent that [needs `V`](../tests/fixtures/defaults/scope-super-cycle.refused.wy)
+cannot determine it. The same restriction applies to an output of
+`Tag` itself. If both traits declare `Item`, use
+[`(Self as Read).Item`](../tests/fixtures/defaults/scope-super-both.wy)
+to select the parent's output. Parent outputs also work directly
+in a [required method](../tests/fixtures/traits/parent-output-repeated.wy)
+or a [generic default method](../tests/fixtures/traits/parent-output-generic-forward.wy).
+
+An implementation can mention a bounded type before the implementation
+that satisfies its bound. See [an example](../tests/fixtures/where/header-ordinary.wy).
+The dependencies must bottom out. A [cycle](../tests/fixtures/where/header-recursive.refused.wy)
+does not establish a bound.
 
 ### Bounds on a constructed type
 

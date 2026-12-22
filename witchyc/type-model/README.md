@@ -490,6 +490,33 @@ the selection of concrete impls, building the environment, normalizing
 projections, and establishing the issuer of each piece of evidence
 remain separate obligations.
 
+## Completing trailing arguments
+
+[Defaults.lean](Defaults.lean) checks every default in a context made
+of the required inputs and the preceding slots, including any receiver
+and lifetime binders. Written arguments have the caller's context.
+Each omitted argument is instantiated simultaneously with the completed
+prefix. The rules prove that completion preserves the written prefix
+and each argument's kind. Supplying the first omitted term explicitly
+after substitution gives the same result. A forward reference still
+fails when a caller supplies all the arguments.
+
+The composition with [Formation.lean](Formation.lean) preserves every
+premise through a later substitution satisfying the caller's facts.
+No variable outside the caller's scope can occur in a completed argument,
+the result or a required fact. These statements concern scoped terms.
+Tracking a runtime loan along a projection and selecting a concrete
+supertrait implementation require separate judgments.
+
+[DefaultsGrid.lean](DefaultsGrid.lean) compares 600 ordered observations
+with the arguments retained by Rust after lifting and checking. There are
+504 record, sum and alias cases, 60 trait applications and 36 scalar
+applications. Of those, 432 succeed and 168 fail. The negative controls
+change a lifetime, a receiver, a slot, a forward reference, a captured
+name and a scalar kind, and remove or duplicate a row. The transcript
+checks these observations before layout erasure. The Rust parser and
+the correspondence between source names and model indices remain trusted.
+
 ## Projected arguments of a generic method
 
 [Method.lean](Method.lean) checks a provider selected by receiver,

@@ -1,0 +1,17 @@
+import console
+trait Read:
+    type Item
+type One:
+    n: U64
+impl Read for One:
+    type Item = U64
+type Holder<T>:
+    t: T
+type Pair<S: Read, V = Holder<S.Item>>:
+    tag: S
+    val: V
+fn value<S: Read>(x: Pair<S>) -> S.Item:
+    return x.val.t
+fn main(c: Console<Write>):
+    let x: Pair<One> = Pair(One(0), Holder(42))
+    c.print_int(value(x))

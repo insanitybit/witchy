@@ -1,0 +1,4 @@
+type A<X = Self>:
+    value: X
+fn main():
+    return

@@ -83,6 +83,8 @@ mod unchecked_read_tests;
 #[cfg(test)]
 mod traits_tests;
 #[cfg(test)]
+mod defaults_tests;
+#[cfg(test)]
 mod invariant_tests;
 mod record_contract;
 mod record_value;

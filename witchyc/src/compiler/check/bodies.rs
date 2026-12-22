@@ -180,10 +180,7 @@ pub(super) fn checked_program(
     }
 }
 
-pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut Types) -> Result<Impls> {
-    // Every impl, its header read over its own type parameters (`impl<T> Walk<T> for Vec<T>`, a
-    // closure made in a generic function): each is a parameter of `IMPL`, which the arguments
-    // of the type a bound is asked of take the place of (`satisfies`).
+fn impl_constants(program: &a::Program) -> Impls {
     let mut impls = Impls::default();
     for d in &program.declarations {
         if let a::Declaration::Function(f) = d && f.name.contains(".#const#")
@@ -191,95 +188,157 @@ pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut T
             impls.constants.insert(f.name.clone(), value);
         }
     }
-    for i in &program.implements {
-        let blanket = i.target.starts_with('#');
-        let placed = |mut refusal: Diagnostic| { if refusal.span == (0..0) { refusal.span = i.at..i.at + 4; } refusal };
-        let projections = layouts.read_projections(IMPL, &i.parameters, &i.bounds, &i.projections).map_err(placed)?;
-        let predicates = super::declarations::requirements(layouts, IMPL, &i.parameters, &i.bounds, &i.predicates).map_err(placed)?;
-        let arguments = i.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<Vec<_>>>().map_err(placed)?;
-        // `impl Hash for str`: a type with no size of its own is read behind a reference.
-        let this = match layouts.ty_in(&i.self_type, IMPL, &i.parameters) {
-            Ok(this) => this,
-            Err(refusal) => match layouts.ty_in(&a::Type::borrow(false, i.self_type.clone()), IMPL, &i.parameters) {
-                Ok(Ty::Borrow { pointee, .. }) => pointee.ty(),
-                _ => return Err(placed(refusal)),
-            },
-        };
-        let mut families = Vec::new();
-        for (name, params, body, any) in &i.families {
-            families.push(crate::compiler::impls::Family::check(layouts,i,name,params,body,any).map_err(placed)?);
-        }
-        let mut outputs = Vec::with_capacity(i.outputs.len());
-        for (name, given, any, borrowed) in &i.outputs {
-            let ty = layouts.ty_in(given, IMPL, &i.parameters).map_err(placed)?;
-            if let Some((_, expected)) = crate::compiler::methods::scalar(name) {
-                // An impl fixes the scalar, independently of which
-                // element types use it. Check each layout at formation.
-                let kind = match ty {
-                    Ty::Param { owner: IMPL, index } =>
-                        crate::parser::const_generics::scalar_bound(&i.bounds[index as usize]),
-                    _ => layouts.constant(ty).map(|c| c.kind()),
-                };
-                if kind != Some(expected) {
-                    return Err(placed(error("an associated constant must have its declared kind")));
-                }
-                outputs.push((name.clone(), ty));
-                continue;
-            }
-            // An associated type admits what a type parameter of its kind does: `type Item` a
-            // copied value, `type Item: Any` an owner too; either a reference or a value that
-            // holds one; never a capability. Read here for every type the impl could give: one
-            // that names an `Any` parameter of the impl may be an owner, and the rest of it is
-            // read with a number for each parameter. What a
-            // parameter is given is admitted again where each instance is made
-            // (`associated_argument`).
-            let shown = |name: &str| name.split('@').next().unwrap_or(name).to_string();
-            let copied = || placed(error(format!("`{}` is not copied, and `{}` declares `type {name}`, a copied value: declare it `type {name}: Any` in the trait to give an owner", given.render(), shown(&i.trait_name))));
-            let may_own = layouts.parameters_of(ty).into_iter().any(|t| matches!(t, Ty::Param { owner: IMPL, index } if i.any.get(index as usize).copied().unwrap_or(true)));
-            if may_own && !any { return Err(copied()); }
-            let mut numbers = vec![Ty::U64; i.parameters.len().max(1)];
-            // A scalar slot is not a type placeholder. Keep it scoped
-            // in a length until instantiation supplies the actual value.
-            for (index, bounds) in i.bounds.iter().enumerate() {
-                if crate::parser::const_generics::scalar_bound(bounds).is_some() {
-                    numbers[index] = Ty::Param { owner: IMPL, index: index as u32 };
-                }
-            }
-            let read = layouts.substitute(ty, IMPL, &numbers).map_err(placed)?;
-            if let Err(refusal) = layouts.associated_argument(read, *any, *borrowed) {
-                return Err(if refusal.message.contains("Copy storage") || refusal.message.contains("is not copied") { copied() }
-                    else { placed(error(format!("`{}` as `{name}`: {}", given.render(), refusal.message))) });
+    impls
+}
+
+// Each header uses its own names and the imports of its declaring file.
+fn implementation(program: &a::Program, layouts: &mut Types, i: &a::Implements) -> Result<Impl> {
+    layouts.formation_module(Some(i.module));
+    let blanket = i.target.starts_with('#');
+    let placed = |mut refusal: Diagnostic| { if refusal.span == (0..0) { refusal.span = i.at..i.at + 4; } refusal };
+    let projections = layouts.read_projections(IMPL, &i.parameters, &i.bounds, &i.projections).map_err(placed)?;
+    let predicates = super::declarations::requirements(layouts, IMPL, &i.parameters, &i.bounds, &i.predicates).map_err(placed)?;
+    let arguments = i.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<Vec<_>>>().map_err(placed)?;
+    // `impl Hash for str`: a type with no size of its own is read behind a reference.
+    let this = match layouts.ty_in(&i.self_type, IMPL, &i.parameters) {
+        Ok(this) => this,
+        Err(refusal) => match layouts.ty_in(&a::Type::borrow(false, i.self_type.clone()), IMPL, &i.parameters) {
+            Ok(Ty::Borrow { pointee, .. }) => pointee.ty(),
+            _ => return Err(placed(refusal)),
+        },
+    };
+    let mut families = Vec::new();
+    for (name, params, body, any) in &i.families {
+        families.push(crate::compiler::impls::Family::check(layouts,i,name,params,body,any).map_err(placed)?);
+    }
+    let mut outputs = Vec::with_capacity(i.outputs.len());
+    for (name, given, any, borrowed) in &i.outputs {
+        let ty = layouts.ty_in(given, IMPL, &i.parameters).map_err(placed)?;
+        if let Some((_, expected)) = crate::compiler::methods::scalar(name) {
+            // An impl fixes the scalar, independently of which
+            // element types use it. Check each layout at formation.
+            let kind = match ty {
+                Ty::Param { owner: IMPL, index } =>
+                    crate::parser::const_generics::scalar_bound(&i.bounds[index as usize]),
+                _ => layouts.constant(ty).map(|c| c.kind()),
+            };
+            if kind != Some(expected) {
+                return Err(placed(error("an associated constant must have its declared kind")));
             }
             outputs.push((name.clone(), ty));
+            continue;
         }
-        let home = program.derived.iter().find(|d| d.recipe.contains(&i.at) && d.recipe_module == i.module && d.target == i.target).map_or(i.module, |d| d.module);
-        layouts.made_at(&(i.at..i.at + 4))?;
-        let borrowed = if let a::Type::Borrow { inner, .. } = &i.self_type
-            && let a::Type::Named(root, inputs) = &**inner
-            && !i.parameters.is_empty() && !inputs.is_empty() {
-            if !matches!(this, Ty::Borrow { pointee, .. } if layouts.nominal(pointee.ty()) == Some(root.as_str())) {
-                return Err(placed(error("a generic reference impl needs a named pointee that determines its parameters")));
+        // An associated type admits what a type parameter of its kind does: `type Item` a
+        // copied value, `type Item: Any` an owner too; either a reference or a value that
+        // holds one; never a capability. Read here for every type the impl could give: one
+        // that names an `Any` parameter of the impl may be an owner, and the rest of it is
+        // read with a number for each parameter. What a
+        // parameter is given is admitted again where each instance is made
+        // (`associated_argument`).
+        let shown = |name: &str| name.split('@').next().unwrap_or(name).to_string();
+        let copied = || placed(error(format!("`{}` is not copied, and `{}` declares `type {name}`, a copied value: declare it `type {name}: Any` in the trait to give an owner", given.render(), shown(&i.trait_name))));
+        let may_own = layouts.parameters_of(ty).into_iter().any(|t| matches!(t, Ty::Param { owner: IMPL, index } if i.any.get(index as usize).copied().unwrap_or(true)));
+        if may_own && !any { return Err(copied()); }
+        let mut numbers = vec![Ty::U64; i.parameters.len().max(1)];
+        // A scalar slot is not a type placeholder. Keep it scoped
+        // in a length until instantiation supplies the actual value.
+        for (index, bounds) in i.bounds.iter().enumerate() {
+            if crate::parser::const_generics::scalar_bound(bounds).is_some() {
+                numbers[index] = Ty::Param { owner: IMPL, index: index as u32 };
             }
-            true
-        } else { false };
-        let mapped = if !blanket && !i.parameters.is_empty()
-            && (borrowed || i.bounds.iter().any(|b| crate::parser::const_generics::scalar_bound(b).is_some())
-                || matches!(&i.self_type, a::Type::Named(_, args) if args.iter().any(|a|
-                    matches!(a, a::Type::Named(n, _) if n.starts_with("Witchy#U64#") || n.starts_with("Witchy#Bool#"))))) {
-            let count = i.parameters.iter().take_while(|p| !p.contains('.')).count();
-            let slots = layouts.impl_arguments(this);
-            if slots.len() == count && slots.iter().enumerate().all(|(index,t)|
-                *t == Ty::Param { owner: IMPL, index: index as u32 }) { 0 } else { count }
-        } else { 0 };
-        impls.add(Impl {
-            families, mapped,
-            predicates,
-            trait_name: i.trait_name.clone(), owner: if blanket { format!("#{}", i.trait_name) } else { i.target.clone() }, blanket, number: i.number,
-            parameters: i.parameters.clone(), any: i.any.clone(), bounds: i.bounds.clone(), this, arguments, outputs, projections, home, at: i.at, header: i.header.clone(),
-        });
+        }
+        let read = layouts.substitute(ty, IMPL, &numbers).map_err(placed)?;
+        if let Err(refusal) = layouts.associated_argument(read, *any, *borrowed) {
+            return Err(if refusal.message.contains("Copy storage") || refusal.message.contains("is not copied") { copied() }
+                else { placed(error(format!("`{}` as `{name}`: {}", given.render(), refusal.message))) });
+        }
+        outputs.push((name.clone(), ty));
     }
+    let home = program.derived.iter().find(|d| d.recipe.contains(&i.at) && d.recipe_module == i.module && d.target == i.target).map_or(i.module, |d| d.module);
+    layouts.made_at(&(i.at..i.at + 4))?;
+    let borrowed = if let a::Type::Borrow { inner, .. } = &i.self_type
+        && let a::Type::Named(root, inputs) = &**inner
+        && !i.parameters.is_empty() && !inputs.is_empty() {
+        if !matches!(this, Ty::Borrow { pointee, .. } if layouts.nominal(pointee.ty()) == Some(root.as_str())) {
+            return Err(placed(error("a generic reference impl needs a named pointee that determines its parameters")));
+        }
+        true
+    } else { false };
+    let mapped = if !blanket && !i.parameters.is_empty()
+        && (borrowed || i.bounds.iter().any(|b| crate::parser::const_generics::scalar_bound(b).is_some())
+            || matches!(&i.self_type, a::Type::Named(_, args) if args.iter().any(|a|
+                matches!(a, a::Type::Named(n, _) if n.starts_with("Witchy#U64#") || n.starts_with("Witchy#Bool#"))))) {
+        let count = i.parameters.iter().take_while(|p| !p.contains('.')).count();
+        let slots = layouts.impl_arguments(this);
+        if slots.len() == count && slots.iter().enumerate().all(|(index,t)|
+            *t == Ty::Param { owner: IMPL, index: index as u32 }) { 0 } else { count }
+    } else { 0 };
+    Ok(Impl {
+        families, mapped,
+        predicates,
+        trait_name: i.trait_name.clone(), owner: if blanket { format!("#{}", i.trait_name) } else { i.target.clone() }, blanket, number: i.number,
+        parameters: i.parameters.clone(), any: i.any.clone(), bounds: i.bounds.clone(), this, arguments, outputs, projections, home, at: i.at, header: i.header.clone(),
+    })
+}
+
+pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut Types) -> Result<Impls> {
+    let mut impls = impl_constants(program);
+    for i in &program.implements { impls.add(implementation(program, layouts, i)?); }
     layouts.forget_impl_bounds();
+    layouts.formation_module(None);
     Ok(impls)
+}
+
+// A concrete bounded type in an impl header may need a different
+// implementation before the type can even be formed. Only this case
+// needs more than the ordinary single pass. Expose completed layers
+// together. A cycle can never act as its own evidence.
+#[cold]
+pub(in crate::compiler) fn dependent_implementations(program: &a::Program, layouts: &mut Types) -> Result<Impls> {
+    // Try a group against a private layout arena. A failing header
+    // may have partially built a record, so discard that arena and
+    // isolate blocked headers by splitting the group.
+    fn collect(program: &a::Program, layouts: &mut Types, group: &[usize],
+        ready: &mut Impls, blocked: &mut Vec<usize>, first: &mut Option<Diagnostic>) {
+        let mut trial = layouts.clone();
+        let mut checked = Vec::with_capacity(group.len());
+        for &index in group {
+            match implementation(program, &mut trial, &program.implements[index]) {
+                Ok(header) => checked.push(header),
+                Err(e) if group.len() == 1 => {
+                    first.get_or_insert(e);
+                    blocked.push(index);
+                    return;
+                }
+                Err(_) => {
+                    drop(trial);
+                    let (a, b) = group.split_at(group.len() / 2);
+                    collect(program, layouts, a, ready, blocked, first);
+                    collect(program, layouts, b, ready, blocked, first);
+                    return;
+                }
+            }
+        }
+        *layouts = trial;
+        for header in checked { ready.add(header); }
+    }
+    let mut ready = impl_constants(program);
+    let mut pending: Vec<usize> = (0..program.implements.len()).collect();
+    for _ in 0..32 {
+        layouts.available_impls(ready.clone());
+        let mut blocked = Vec::new();
+        let mut failure = None;
+        collect(program, layouts, &pending, &mut ready, &mut blocked, &mut failure);
+        if blocked.is_empty() {
+            // Read all headers with the complete environment in the
+            // source order used by coherence and the method table.
+            layouts.available_impls(ready);
+            return implementations(program, layouts);
+        }
+        if blocked.len() == pending.len() { return Err(failure.expect("blocked header")); }
+        pending = blocked;
+    }
+    Err(error("implementation header dependencies exceed 32 layers"))
 }
 
 fn headers(

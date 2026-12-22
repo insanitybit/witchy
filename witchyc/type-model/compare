@@ -237,15 +237,36 @@ for mutation in overlap slots kind; do
 done
 t/test rust --incremental --lib compiler::traits_tests::formation_grid -- --ignored --exact --nocapture >"$dir/formation-test" || { cat "$dir/formation-test"; exit 1; }
 grep '^formation-v1 ' "$dir/formation-test" >"$dir/formation-rust"
-LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Formation.lean "$dir/formation-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Formation.olean" witchyc/type-model/Formation.lean
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/FormationGrid.lean "$dir/formation-rust"
 sed '/^formation-v1 0 0 0 /s/ false$/ true/' "$dir/formation-rust" >"$dir/formation-erased"
 sed '/^formation-v1 2 8 11 /s/ true$/ false/' "$dir/formation-rust" >"$dir/formation-lifetime"
 for mutation in erased lifetime; do
-    if LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Formation.lean "$dir/formation-$mutation" >"$dir/formation-refusal" 2>&1; then
+    if LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/FormationGrid.lean "$dir/formation-$mutation" >"$dir/formation-refusal" 2>&1; then
         echo "incorrect formation $mutation accepted" >&2
         exit 1
     fi
     grep -q 'invalid formation transcript' "$dir/formation-refusal"
+done
+t/test rust --incremental --lib compiler::defaults_tests::defaults_grid -- --ignored --exact --nocapture >"$dir/defaults-test" || { cat "$dir/defaults-test"; exit 1; }
+grep '^defaults-v1 ' "$dir/defaults-test" >"$dir/defaults-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Defaults.olean" witchyc/type-model/Defaults.lean
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/DefaultsGrid.lean "$dir/defaults-rust"
+sed '/^defaults-v1 data 2 b 2 6 0 /s/&b/\&a/' "$dir/defaults-rust" >"$dir/defaults-region"
+sed '/^defaults-v1 trait One U64 0 0 /s/,One,One$/,Two,Two/' "$dir/defaults-rust" >"$dir/defaults-receiver"
+sed '/^defaults-v1 const U64 0 1 2 /s/4,7,4$/4,7,7/' "$dir/defaults-rust" >"$dir/defaults-slot"
+sed '/^defaults-v1 data 0 a 0 4 2 /s/refused$/a,P,\&aQ,P/' "$dir/defaults-rust" >"$dir/defaults-forward"
+sed '/^defaults-v1 data 1 b 1 5 2 /s/refused$/b,Q,\&aQ,P/' "$dir/defaults-rust" >"$dir/defaults-capture"
+sed '/^defaults-v1 const Bool 0 0 0 /s/F,F,F$/F,4,4/' "$dir/defaults-rust" >"$dir/defaults-kind"
+sed '1d' "$dir/defaults-rust" >"$dir/defaults-missing"
+sed '1p' "$dir/defaults-rust" >"$dir/defaults-duplicate"
+for mutation in region receiver slot forward capture kind missing duplicate; do
+    if cmp -s "$dir/defaults-rust" "$dir/defaults-$mutation" ||
+        LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/DefaultsGrid.lean "$dir/defaults-$mutation" >"$dir/defaults-refusal" 2>&1; then
+        echo "defaults $mutation mutation missing or accepted" >&2
+        exit 1
+    fi
+    grep -q 'invalid defaults transcript' "$dir/defaults-refusal"
 done
 
 t/test rust --incremental --lib compiler::traits_tests::capture_evidence::environments -- --ignored --exact --nocapture >"$dir/capture-test" || { tail -12 "$dir/capture-test"; exit 1; }

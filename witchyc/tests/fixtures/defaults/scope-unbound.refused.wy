@@ -1,0 +1,8 @@
+import console
+type A<X = T>:
+    value: X
+fn read<T>(a: A, hint: T) -> T:
+    return a.value
+fn main(console: Console<Write>):
+    let a: A<U64> = A(42)
+    console.print_int(read(a,0))

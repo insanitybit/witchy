@@ -1,0 +1,17 @@
+import console
+trait Read:
+    type Item
+type One:
+    n: U64
+impl Read for One:
+    type Item = U64
+
+type Project<S: Read> = S.Item
+trait Tag<T>:
+    fn tag(self: &Self, other: T) -> U64
+impl Tag<Project<One>> for One:
+    fn tag(self: &One, other: U64) -> U64:
+        return other
+fn main(c: Console<Write>):
+    let x = One(7)
+    c.print_int(x.tag(42))

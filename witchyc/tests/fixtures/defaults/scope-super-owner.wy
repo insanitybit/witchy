@@ -1,0 +1,19 @@
+import console
+trait Read:
+    type Item
+type One:
+    n: U64
+impl Read for One:
+    type Item = U64
+type Held<S: Any + Read>:
+    token: S
+trait Get<V = Held<Self>>: Read:
+    fn grab(self: &Self) -> V
+impl Get for One:
+    fn grab(self: &One) -> Held<One>:
+        return Held(*self)
+fn info<T: Get>(x: &T) -> Held<T>:
+    return x.grab()
+fn main(c: Console<Write>):
+    let x = One(42)
+    c.print_int(info(&x).token.n)

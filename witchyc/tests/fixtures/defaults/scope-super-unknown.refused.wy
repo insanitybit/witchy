@@ -1,0 +1,11 @@
+import console
+trait Read:
+    type Item
+type One:
+    n: U64
+impl Read for One:
+    type Item = U64
+trait Nothing<V=Foo<Self>>: Read:
+    fn read(self: &Self) -> V
+fn main():
+    return

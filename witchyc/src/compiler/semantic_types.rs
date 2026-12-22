@@ -399,7 +399,8 @@ impl Types {
             e
         })
     }
-    fn built(program: &a::Program, at: &mut Option<std::ops::Range<usize>>) -> Result<Self> {
+    fn templates(program: &a::Program, at: &mut Option<std::ops::Range<usize>>)
+        -> Result<(Self, Vec<std::ops::Range<usize>>, Vec<std::ops::Range<usize>>)> {
         let place = |span: &std::ops::Range<usize>| (*span != (0..0)).then(|| span.clone());
         // A type parameter may share its name with a type private to another file, which cannot
         // be named where the parameter is (a program's `type T` beside the library's `Vec<T>`).
@@ -592,6 +593,16 @@ impl Types {
                 types.sum_definitions[types.sum_names[name]].variants = resolved;
             }
         }
+        // An alias can be unused, or only appear as an overridden
+        // default. Resolve its body in its own scope after collecting
+        // all heads. No concrete layout is needed for this check.
+        for (name, (names, body)) in &types.aliases {
+            if types.opaque_aliases.contains_key(name) { continue; }
+            *at = program.type_homes.get(name).map(|&(_, pos)| pos..pos + 1);
+            let mut params = names.iter().cloned().enumerate().map(|(i, n)| (n, i)).collect();
+            types.output_slots(name, &mut params);
+            types.resolve(body, &params)?;
+        }
         for id in 0..types.definitions.len() {
             *at = record_spans.get(id).and_then(place);
             let params = vec![Role { leaves: 1, owners: 0 }; types.definitions[id].parameters.len()];
@@ -608,6 +619,11 @@ impl Types {
             if types.definitions[id].fields.iter().any(|(_, t)| matches!(t, TemplateType::Base(Ty::Unit))) { return Err(error("unit or duplicate aggregate field")); }
             if types.holds_itself(id) { return Err(error("a record type can contain itself only through indirection: its values have a fixed size")); }
         }
+        Ok((types, record_spans, sum_spans))
+    }
+    fn built(program: &a::Program, at: &mut Option<std::ops::Range<usize>>) -> Result<Self> {
+        let place = |span: &std::ops::Range<usize>| (*span != (0..0)).then(|| span.clone());
+        let (mut types, record_spans, sum_spans) = Self::templates(program, at)?;
         types.prepare_data(program, at)?;
         for id in 0..types.definitions.len() {
             *at = record_spans.get(id).and_then(place);

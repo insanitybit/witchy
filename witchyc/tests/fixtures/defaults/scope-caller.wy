@@ -1,0 +1,11 @@
+import console
+type Pair<'a, T, U = T>:
+    a: &'a U64
+    b: U
+    c: T
+fn both<'a, 'b>(v: Pair<'b, &'a U64>) -> Pair<'b, &'a U64, &'a U64>:
+    return v
+fn main(c: Console<Write>):
+    let n: U64 = 42
+    let t: Pair<&U64, &U64> = Pair(&n, &n, &n)
+    c.print_int(*both(t).b)

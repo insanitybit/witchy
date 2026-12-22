@@ -1,0 +1,8 @@
+trait Pack:
+    fn read(self: &Self) -> U64
+type Cell<T: Pack>:
+    t: T
+type Cache<T = Cell<U64>>:
+    v: T
+fn main():
+    return

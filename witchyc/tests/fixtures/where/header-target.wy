@@ -1,0 +1,18 @@
+import console
+trait Read:
+    type Item
+type One:
+    n: U64
+impl Read for One:
+    type Item = U64
+
+type Cache<T: Read>:
+    t: T
+trait Inspect:
+    fn inspect(self: &Self) -> U64
+impl Inspect for Cache<One>:
+    fn inspect(self: &Cache<One>) -> U64:
+        return self.t.n
+fn main(c: Console<Write>):
+    let x = Cache(One(42))
+    c.print_int(x.inspect())

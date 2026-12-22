@@ -1,0 +1,22 @@
+import console
+trait Read:
+    type Item
+type One:
+    n: U64
+impl Read for One:
+    type Item = U64
+trait ReadAs<X>:
+    type Out
+impl ReadAs<U8> for One:
+    type Out = U64
+trait Map<X, V = Self.Out>: ReadAs<X>:
+    fn get(self: &Self, x: X) -> V
+impl Map<U8> for One:
+    fn get(self: &One, x: U8) -> U64:
+        return self.n
+fn ask<T: Map<U8>>(x: &T) -> T.Out:
+    let y: U8 = 0
+    return x.get(y)
+fn main(c: Console<Write>):
+    let x = One(42)
+    c.print_int(ask(&x))

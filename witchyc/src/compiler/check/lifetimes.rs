@@ -306,14 +306,24 @@ impl Shapes {
                 },
                 _ => continue,
             };
-            // An opaque associated family keeps explicit lifetime arguments.
+            // Opaque families and transparent aliases for projected
+            // defaults keep the declaration's explicit lifetime arguments.
             // A generated closure instead obtains fresh capture regions.
-            let made = span == (0..0) || (name.contains('#') && !name.starts_with("#Opaque") && !name.starts_with("Dyn#"));
+            let made = span == (0..0) || (name.contains('#') && !name.starts_with("#Opaque")
+                && !name.starts_with("Dyn#") && !name.starts_with("#Default#"));
             spans.insert(name.clone(), span);
             types.insert(name.clone(), Shape { lifetimes: lifetimes.clone(), generics: generics.clone(), body, made });
         }
         let lending = family_origins::applications(program, &types)?;
         let mut shapes = Shapes { types, ties: trait_ties(program), lending, ..Shapes::default() };
+        // An overridden or unused default still has to name the right
+        // number of regions. Layout formation has erased these names.
+        for scope in &program.default_scopes {
+            for term in &scope.terms { arities(&shapes, term, &scope.span)?; }
+        }
+        for data in &program.data_bounds {
+            for term in &data.type_defaults { arities(&shapes, term, &data.span)?; }
+        }
         // A type the compiler wrote holds a reference when a field is one, or is of a type
         // that has lifetimes: read to a fixed point.
         loop {

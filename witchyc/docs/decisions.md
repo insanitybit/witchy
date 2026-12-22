@@ -10514,6 +10514,39 @@ argument can carry loans and the caller cannot separate them, check
 the whole holder. The independent loan comparison currently reports
 the mixed static bound and some inferred record constructions outside.
 
+### Trailing arguments and dependencies of impl headers
+
+Check each default at its declaration, including ones overridden
+everywhere. Instantiate it from the completed prefix in one substitution.
+In `Pick<'a, T = &'a U64>` a caller supplying `'b` gets a loan for
+`'b`. Lifetimes in an already supplied type belong to the caller.
+The independent [completion judgment](../type-model/Defaults.lean)
+also requires the substituted premises of an erased alias.
+
+For `Tag<V = Self.Item>: Read`, resolve the projection using the
+evidence for `Read` available before selecting `Tag`. A private
+transparent alias retains that evidence when we apply the default.
+The same rule handles a projected data default and an inherited
+output in a method signature. The declaring trait cannot establish
+its own input. Require qualification when it also declares `Item`.
+Allocate the output slots needed by an input before its dependent
+outputs. Keep the original order of bounds, since the first bound
+identifies the method's trait. A repeated head reached through a
+supertrait and the same completed head written by the caller give
+one premise.
+
+An impl header can need another implementation to form its receiver,
+arguments or outputs. The single pass remains sufficient when all
+headers are independent. On a missing concrete premise, start from
+the templates and admit each layer against only completed earlier
+layers. Discard any partially built layouts of unsuccessful attempts.
+Reject no progress and limit depth to 32 layers. Recheck the complete
+set in source order for the method table and coherence. A signature
+equation deferred until transparent aliases can be expanded still
+requires equal types. Comparing only the erased representation of
+an alias that carries a loan would lose an origin. Keep that case
+restricted to matching spellings until origin comparison covers it.
+
 ### Native pass build boundary
 
 The Cranelift IR passes that use only finalized native IR are compiled

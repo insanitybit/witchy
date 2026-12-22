@@ -1,7 +1,7 @@
 mod calls;
 mod bodies;
 use bodies::checked_program;
-pub(super) use bodies::implementations;
+pub(super) use bodies::{implementations, dependent_implementations};
 pub(super) use bodies::BodyCache;
 pub(super) use bodies::reached::unchecked_body;
 mod declarations;

@@ -3,6 +3,67 @@
 use super::{a, refuse, refused, BTreeMap, BTreeSet, Diagnostic};
 use std::ops::Range;
 
+pub(super) type Source<'a> = (a::ProjectionRoot, String, Vec<a::Type>, &'a a::AssociatedType, Option<a::Type>);
+
+// A trait input such as Project<T> can need an output of a different
+// bound on T. Give that output a slot first, for both declaration
+// checking and left-to-right substitution at a call. Keep the bounds
+// themselves in place (the first one can be the trait being checked).
+// These edges only schedule work. Actual evidence still requires the
+// complete receiver, trait and arguments, including after alias expansion.
+pub(super) fn order_inputs(items: &mut Vec<Source<'_>>, names: &[String], data: &[a::DataBounds]) {
+    if items.len() < 2 || data.is_empty() || items.iter().all(|s| s.2.is_empty()) { return; }
+    fn requirements(ty: &a::Type, data: &[a::DataBounds], needs: &mut Vec<(String, String)>) {
+        match ty {
+            a::Type::Named(name, args) if !args.is_empty() => {
+                if let Some(d) = data.iter().find(|d| d.name == *name) {
+                    let inputs = args.iter().filter(|a| !matches!(a, a::Type::Lifetime(_)));
+                    for (arg, bounds) in inputs.zip(&d.bounds) {
+                        for b in bounds { needs.push((subject(arg), super::bound_name(b).to_owned())); }
+                    }
+                }
+                for arg in args { requirements(arg, data, needs); }
+            }
+            a::Type::Borrow { inner, .. } | a::Type::Slice(inner) | a::Type::Array { element: inner, .. } =>
+                requirements(inner, data, needs),
+            a::Type::Record(fields) => for (_, t) in fields { requirements(t, data, needs); },
+            a::Type::Union(tags) => for (_, t) in tags { if let Some(t) = t { requirements(t, data, needs); } },
+            _ => {}
+        }
+    }
+    let mut edges = Vec::new();
+    let mut needs = Vec::new();
+    for (i, (_, _, args, _, _)) in items.iter().enumerate() {
+        for arg in args { requirements(arg, data, &mut needs); }
+        if needs.is_empty() { continue; }
+        for (j, (root, head, ..)) in items.iter().enumerate() {
+            if i != j && needs.iter().any(|(n, h)| h == head && *n == super::projection_subject(root, names)) {
+                edges.push((i, j));
+            }
+        }
+        needs.clear();
+    }
+    if edges.iter().all(|(to, from)| from < to) { return; }
+    let mut layer = vec![0usize; items.len()];
+    // Unresolved cycles get no evidence from the ordering pass.
+    for _ in 0..items.len().min(32) {
+        let mut changed = false;
+        for &(to, from) in &edges {
+            if layer[to] <= layer[from] {
+                layer[to] = layer[from] + 1;
+                changed = true;
+            }
+        }
+        if !changed {
+            let mut order = (0..items.len()).collect::<Vec<_>>();
+            order.sort_by_key(|&i| layer[i]);
+            let mut old: Vec<_> = items.drain(..).map(Some).collect();
+            items.extend(order.into_iter().map(|i| old[i].take().unwrap()));
+            return;
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Choice {
     head: a::Type,
@@ -13,8 +74,8 @@ struct Choice {
 
 #[derive(Default, Clone)]
 pub(super) struct Written {
-    pub(super) defaults: BTreeMap<String, (Vec<String>, Vec<a::Type>)>,
-    pub(super) heads: BTreeMap<String, (Vec<String>, Vec<a::Type>)>,
+    pub(super) defaults: BTreeMap<String, super::defaults::Inputs>,
+    pub(super) heads: BTreeMap<String, super::defaults::Inputs>,
     choices: BTreeMap<String, Vec<Choice>>,
     // Self.Item inside an implementation is determined by that implementation.
     local: BTreeMap<String, a::Type>,
@@ -56,9 +117,10 @@ impl Written {
     fn fill<'a>(&'a self, name: &str, args: &mut Vec<a::Type>, receiver: Option<&a::Type>,
         at: &Range<usize>, state: &mut Expansion<'a>) -> Result<(), Diagnostic> {
         let definitions = if receiver.is_some() { &self.heads } else { &self.defaults };
-        if let Some((names, defaults)) = definitions.get(name) {
+        if let Some(inputs) = definitions.get(name) {
             let written = args.len();
-            super::defaults::complete(names, defaults, args, receiver, at)?;
+            let defaults = &inputs.values;
+            super::defaults::apply(&inputs.regions, &inputs.names, defaults, args, receiver, at)?;
             let first = defaults.len() - (args.len() - written);
             for (source, value) in defaults[first..].iter().zip(&mut args[written..]) {
                 if state.active.iter().any(|prior| std::ptr::eq(*prior, source)) {
@@ -162,10 +224,10 @@ impl Written {
                         let [choice] = choices.as_slice() else {
                             let receiver = path.rsplit_once('.').expect("projection").0;
                             if let Some(item) = part.strip_prefix("#extent#") {
-                                let options = choices.iter().map(|c| format!("({receiver} as {}).{item}", c.head.render())).collect::<Vec<_>>();
+                                let options = choices.iter().map(|c| format!("({receiver} as {}).{item}", super::defaults::shown(&c.head))).collect::<Vec<_>>();
                                 return Err(refused(at, format!("ambiguous associated length: write {}", options.join(" or "))));
                             }
-                            let alternatives = choices.iter().map(|c| format!("`({receiver} as {}).{part}`", c.head.render())).collect::<Vec<_>>();
+                            let alternatives = choices.iter().map(|c| format!("`({receiver} as {}).{part}`", super::defaults::shown(&c.head))).collect::<Vec<_>>();
                             return Err(refused(at, format!("`{path}` is the associated type of two of `{receiver}`'s bounds: bind it in the bound meant or write {}", alternatives.join(" or "))));
                         };
                         if !choice.bound { continue; }
@@ -305,12 +367,13 @@ pub(super) fn data_paths(data: &[a::DataBounds], declarations: &[a::Declaration]
             let mut paths = BTreeSet::new();
             let declarations = self.declarations;
             let data = self.data;
-            let mut read = |ty: &a::Type| demand_with(&mut paths, ty, data,
+            let mut read_into = |paths: &mut Paths, ty: &a::Type| demand_with(paths, ty, data,
                 &mut |j, args, paths| {
                     self.read(j, depth + 1)?;
                     for used in self.paths[j].as_ref()? { transfer(paths, &data[j], args, used)?; }
                     Some(())
                 });
+            let mut read = |ty: &a::Type| read_into(&mut paths, ty);
             for ty in &d.type_defaults { read(ty)?; }
             predicates(&d.predicates, &mut read)?;
             for item in declarations {
@@ -324,7 +387,10 @@ pub(super) fn data_paths(data: &[a::DataBounds], declarations: &[a::Declaration]
                     a::Declaration::Alias { name, ty, .. } if *name == d.name => read(ty)?,
                     _ => continue,
                 }
-                header(&mut paths, &d.parameters, &d.bounds, data)?;
+                // Bounds can form other bounded types too. Their slots
+                // have not been assigned yet, so use the same recursive
+                // transfer as fields, including for forward declarations.
+                header_with(&mut paths, &d.parameters, &d.bounds, &mut read_into)?;
                 self.paths[i] = Some(paths);
                 return Some(());
             }
@@ -359,7 +425,7 @@ fn demand_with(paths: &mut BTreeSet<String>, t: &a::Type, data: &[a::DataBounds]
             demand_with(paths, receiver, data, nested)?;
             demand_with(paths, head, data, nested)?;
         }
-        a::Type::Named(name, args) if !name.contains('#') => {
+        a::Type::Named(name, args) if !name.contains('#') || name.starts_with("#Default#") => {
             prefixes(paths, name);
             if args.is_empty() { return Some(()); }
             if name.contains('.') { return None; }
@@ -459,9 +525,43 @@ pub(super) fn alias(names: &[String], bounds: &[Vec<String>], data: &[a::DataBou
     Some(paths)
 }
 
+// A required method stores its own outputs separately. Reading a
+// supertrait input such as Tag<Project<Self>> can also require a
+// projection of Self even if the method just returns a scalar.
+pub(super) fn parent_inputs(f: &mut a::Function, parents: &[String], data: &[a::DataBounds],
+    traits: &BTreeMap<String, super::Trait>) -> Result<(), Diagnostic> {
+    if data.is_empty() || parents.is_empty() { return Ok(()); }
+    let mut paths = Paths::new();
+    for ty in f.parameters.iter().map(|(_, t)| t).chain([&f.result]) {
+        if super::defaults::uses_parent(ty) && demand(&mut paths, ty, data).is_none() {
+            return Err(refuse(&f.span, "cannot determine the inherited projection of this method"));
+        }
+    }
+    for bound in parents {
+        if bound_terms(bound, &mut |t| demand(&mut paths, t, data)).is_none() { return Ok(()); }
+    }
+    if paths.is_empty() { return Ok(()); }
+    let n = f.generics.len();
+    let mut bounds = vec![Vec::new(); n];
+    bounds[0] = parents.to_vec();
+    let mut clauses = Vec::new();
+    let (extra, _) = super::project(Some(&paths), &mut f.generics, &mut f.any, &mut bounds,
+        &mut clauses, traits, data, &f.span)?;
+    f.predicates.extend(clauses);
+    f.bounds.extend(bounds.into_iter().skip(n));
+    f.nosuspend.resize(f.generics.len(), false);
+    f.projections.extend(extra);
+    Ok(())
+}
+
 // Where-clause receivers and either side of an equation are direct
 // demands, including when they appear nowhere in the value signature.
 fn header(paths: &mut Paths, names: &[String], bounds: &[Vec<String>], data: &[a::DataBounds]) -> Option<()> {
+    header_with(paths, names, bounds, &mut |paths, t| demand(paths, t, data))
+}
+
+fn header_with(paths: &mut Paths, names: &[String], bounds: &[Vec<String>],
+    read: &mut dyn FnMut(&mut Paths, &a::Type) -> Option<()>) -> Option<()> {
     let mut aliases = Vec::new();
     for (root, list) in names.iter().zip(bounds) {
         for bound in list {
@@ -474,16 +574,16 @@ fn header(paths: &mut Paths, names: &[String], bounds: &[Vec<String>], data: &[a
                     let path = format!("{root}.{item}");
                     prefixes(paths, &path);
                     let ty = crate::parser::parse_type(rhs).ok()?;
-                    demand(paths, &ty, data)?;
+                    read(paths, &ty)?;
                     if let Some(name) = named(&ty) { aliases.push((path, name.to_owned())); }
                 }
             } else if bound.contains('<') {
                 let (_, args, equations) = crate::parser::parse_bound(bound).ok()?;
-                for t in args { demand(paths, &t, data)?; }
+                for t in args { read(paths, &t)?; }
                 for (item, ty) in equations {
                     let path = format!("{root}.{item}");
                     prefixes(paths, &path);
-                    demand(paths, &ty, data)?;
+                    read(paths, &ty)?;
                     if let Some(name) = named(&ty) { aliases.push((path, name.to_owned())); }
                 }
             }
@@ -996,6 +1096,7 @@ impl<'a> Uses<'a, '_> {
         // caller analysis must fall back to complete projections.
         let mut mapped = None;
         if !decl.generics.is_empty() || !sig.generics.is_empty()
+            || !decl.supers.is_empty() && sig.parameters.iter().map(|(_, t)| t).chain([&sig.result]).any(super::defaults::uses_parent)
             || self.families && decl.outputs.iter().any(|o| !o.parameters.is_empty()) {
             let mut map = super::families::arguments(sig, written, 1, given)?;
             map.insert("Self".into(), a::Type::Named(path.clone(), vec![]));

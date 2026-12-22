@@ -1,0 +1,24 @@
+import console
+trait Read:
+    type Item
+type One:
+    n: U64
+impl Read for One:
+    type Item = U64
+trait Tag<V = Self.Item>: Read:
+    type Other
+    fn val(self: &Self) -> V
+impl Tag for One:
+    type Other = Bool
+    fn val(self: &One) -> U64:
+        return self.n
+type Hold<T: Tag>:
+    token: T
+    field: T.Item
+    extra: T.Other
+fn test<T: Tag>(x: &T) -> T.Item:
+    return x.val()
+fn main(c: Console<Write>):
+    let n = One(42)
+    let y: Hold<One> = Hold(n, 8, true)
+    c.print_int(test(&y.token))

@@ -1,0 +1,10 @@
+trait Give<T>:
+    fn value(self: &Self, v: T) -> T
+type Mark:
+    n: U64
+type Hold<'a> = &'a U64
+impl Give<Hold<'static>> for Mark:
+    fn value(self: &Mark, v: &'static U64) -> &'static U64:
+        return v
+fn main():
+    return
