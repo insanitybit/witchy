@@ -834,3 +834,48 @@ cover completed walks on those terms. Recovering the terms from source,
 selecting the implementation, checking what each body does, proving
 termination within resource limits and combining the rule with open
 rows and arithmetic remain separate obligations.
+
+## Recursive calls and cleanup
+
+[EffectGraph.lean](EffectGraph.lean) checks four promises on each
+body in a finite, closed graph. An ordinary call needs a callee that
+meets the demand. An interface call also needs a suitable signature
+and a callee that meets that signature. The [permission model](Permissions.lean)
+checks the borrow, method and witness before dynamic dispatch.
+The `dynamic` theorem uses this authorization and the selected body
+table to prove the effect guarantee for a concrete execution prefix.
+The proof assumes the mapping from witnesses to bodies. It checks
+the actual body's effect obligations and those of its callees.
+
+The stack machine executes without consulting the summaries. It
+can emit an event, branch, recurse, register cleanup, return early,
+or use an external operation by name. A frame runs pending cleanup
+calls in reverse registration order on either exit. Every finite
+prefix from a checked entry respects its guarantees and leaves a
+safe stack. Progress requires availability for the named host
+operations. In the audit trace the number of invocations plus the
+pending count equals registrations plus the initial pending count
+for each cleanup identity. Starting with no registrations and
+returning to an empty stack therefore accounts for one invocation
+per registration. This counts entry into the body. Divergence is
+possible. Normal and early exits in the example both invoke one
+cleanup, return from the modeled external call and finish.
+
+[EffectGraphGrid.lean](EffectGraphGrid.lean) reconstructs 1,024
+`effect-graph-v1` decisions. Each seed sets the interface and caller
+promises, the location of the dynamic call, the guard's cleanup and
+the method's permission to pause. Two routes use mutually recursive
+helpers. The other two call directly or do not use the dynamic
+method. For each accepted caller the reader also checks each of the
+four individual promises. The concrete implementation reads a field.
+A console write is assumed to allow blocking and allocation and to
+exclude task reentry and suspension. Seven negative controls change
+cleanup, recursion, reachability, a promise, the version or the row
+population.
+
+The graph abstracts from branch values and ownership transfer.
+It assumes the resolved bodies, declared signatures and call edges,
+including the branches on which a cleanup is registered. The theorem
+does not establish that the compiler inserts the right registrations,
+that a Rust host operation meets its contract, or that a real scheduler
+resumes a paused operation. The independent comparison runs offline.

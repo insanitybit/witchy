@@ -1,0 +1,20 @@
+import console
+import "promised.wy"
+
+pub type Guard<'a>:
+    out: &'a Console<Write>
+
+impl<'a> Discard for Guard<'a>:
+    fn discard(self: Guard<'a>):
+        let Guard(out) = self
+        out.print_int(1)
+
+pub fn first(r: &dyn Read, g: Guard, stop: Bool) -> U64:
+    if stop:
+        return 9
+    return second(r, g, true)
+
+fn second(r: &dyn Read, g: Guard, stop: Bool) -> U64:
+    if stop:
+        return r.ask()
+    return first(r, g, true)

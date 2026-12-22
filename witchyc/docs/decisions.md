@@ -10872,3 +10872,26 @@ error for type and scalar arguments, including nested applications.
 A generated placeholder cannot stand in for a name written by the
 author. The decision and the rule for checking an implementation
 are unchanged.
+
+## Check effect promises across recursive calls and exits (2026-12-22)
+
+Keep the four fixed promises and existing compiler reports. The
+offline model checks the proposed bounds of every body in a finite
+graph. Recursive edges use those bounds. Each interface edge checks
+both what a caller may assume and what the selected body provides.
+Execution then takes steps without reading those promises. A proof
+by steps covers recursive prefixes and calls made by cleanup.
+
+The model accounts for registered and invoked cleanup by body identity.
+It treats early return as an exit that preserves registered cleanup.
+It assumes the source of registrations and the mapping from selected
+slots to bodies. Named external operations have explicit effect and
+availability premises. Proving real host behavior, exactly which
+source operations need cleanup, the origin of held borrows and
+scheduler behavior requires further work.
+
+The offline `effect-graph-v1` comparison varies the effect bounds,
+the position of the call in a recursive pair, and a console write
+during disposal. The `source-effects/recursive-*` fixtures check
+execution with a borrowed counter or console and reject a forbidden
+effect or reuse of the guard after a move.

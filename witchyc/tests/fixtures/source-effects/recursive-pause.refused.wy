@@ -1,0 +1,31 @@
+import console
+import "parts/promised.wy"
+
+type Guard<'a>:
+    count: &'a mut U64
+
+impl<'a> Discard for Guard<'a>:
+    fn discard(self: Guard<'a>):
+        let Guard(count) = self
+        *count += 1
+
+fn first(r: &dyn Read, g: Guard, stop: Bool) -> U64 suspends:
+    if stop:
+        return 9
+    return second(r, g, true)
+
+fn second(r: &dyn Read, g: Guard, stop: Bool) -> U64 suspends:
+    if stop:
+        return r.step()
+    return first(r, g, true)
+
+fn through(r: &dyn Read, g: Guard) -> U64:
+    nosuspend:
+        return first(r, g, false)
+
+fn main(out: Console<Write>):
+    let m = Memory(42)
+    let mut count: U64 = 0
+    let answer = through(&m, Guard(&mut count))
+    out.print_int(count)
+    out.print_int(answer)

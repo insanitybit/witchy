@@ -45,6 +45,7 @@ test "$(wc -l <"$dir/view-lean")" -eq 128
 diff -u "$dir/view-lean" "$dir/view-rust"
 echo 'view-v1 128 comparisons agree'
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Permissions.olean" witchyc/type-model/Permissions.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/EffectGraph.olean" witchyc/type-model/EffectGraph.lean
 printf '%s\n' 'import Permissions' 'def main := Permissions.printGrid' >"$dir/RunPermissions.lean"
 LEAN_PATH="$dir" "$lean_bin/lean" --run "$dir/RunPermissions.lean" >"$dir/permissions-lean"
 t/test rust --incremental --lib compiler::execution::interface_evidence::grid -- --ignored --exact --nocapture >"$dir/permissions-test" || { cat "$dir/permissions-test"; exit 1; }
@@ -52,6 +53,25 @@ grep '^permission-v1 ' "$dir/permissions-test" >"$dir/permissions-rust"
 test "$(wc -l <"$dir/permissions-lean")" -eq 512
 diff -u "$dir/permissions-lean" "$dir/permissions-rust"
 echo 'permission-v1 512 comparisons agree'
+t/test rust --incremental --lib compiler::execution::interface_evidence::cleanup -- --ignored --exact --nocapture >"$dir/graph-test" || { tail -12 "$dir/graph-test"; exit 1; }
+grep '^effect-graph-v1 ' "$dir/graph-test" >"$dir/graph-rust"
+test "$(wc -l <"$dir/graph-rust")" -eq 1024
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/EffectGraphGrid.lean "$dir/graph-rust"
+sed '/^effect-graph-v1 327 /s/0011/1111/' "$dir/graph-rust" >"$dir/graph-cleanup"
+sed '/^effect-graph-v1 640 /s/reject/accept 1111/' "$dir/graph-rust" >"$dir/graph-recursion"
+sed '/^effect-graph-v1 704 /s/accept 1111/reject/' "$dir/graph-rust" >"$dir/graph-unused"
+sed '/^effect-graph-v1 0 /s/0001/1001/' "$dir/graph-rust" >"$dir/graph-permission"
+sed '1s/effect-graph-v1/effect-graph-v2/' "$dir/graph-rust" >"$dir/graph-version"
+sed '1d' "$dir/graph-rust" >"$dir/graph-missing"
+sed '1p' "$dir/graph-rust" >"$dir/graph-duplicate"
+for mutation in cleanup recursion unused permission version missing duplicate; do
+    if cmp -s "$dir/graph-rust" "$dir/graph-$mutation" ||
+        LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/EffectGraphGrid.lean "$dir/graph-$mutation" >"$dir/graph-refusal" 2>&1; then
+        echo "effect graph $mutation mutation missing or accepted" >&2
+        exit 1
+    fi
+    grep -q 'invalid effect graph transcript' "$dir/graph-refusal"
+done
 "$lean_bin/lean" witchyc/type-model/Rows.lean
 "$lean_bin/lean" --run witchyc/type-model/Refinement.lean >"$dir/refine-lean"
 t/test rust --incremental --lib compiler::traits_tests::refinement_grid -- --ignored --exact --nocapture >"$dir/refine-test" || { cat "$dir/refine-test"; exit 1; }
