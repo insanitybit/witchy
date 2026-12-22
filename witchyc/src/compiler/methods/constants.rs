@@ -549,7 +549,7 @@ pub(super) const ALIAS: &str = "Witchy#Alias#";
 // application or identify two previously distinct type arguments.
 pub(super) fn qualify_aliases(
     program: &a::Program,
-    traits: &mut BTreeMap<String, super::Trait>,
+    traits: &mut super::Traits,
 ) -> Result<(), Diagnostic> {
     for d in &program.declarations {
         let D::Trait { name, supers, constraints, span, .. } = d else { continue };
@@ -583,13 +583,22 @@ pub(super) fn attach(
     bounds: &mut Vec<String>,
     predicates: &mut Vec<(Type, Vec<String>)>,
     at: &Range<usize>,
-    traits: &BTreeMap<String, super::Trait>,
+    traits: &super::Traits,
 ) -> Result<(), Diagnostic> {
     for bound in bounds.iter() {
         let Some(applied) = bound.strip_prefix(ALIAS) else { continue };
         let (head, args, _) = crate::parser::parse_bound(applied)?;
         let declared = traits.get(&head).filter(|t| t.alias && t.generics.len() == args.len())
             .ok_or_else(|| refuse(at, "invalid constrained trait alias"))?;
+        // A type argument must form even if no constituent uses it. An
+        // empty list asks for formation without adding a trait premise.
+        // Const arguments were checked in the parser's scalar scope.
+        for (input, required) in args.iter().zip(&declared.input_bounds) {
+            if crate::parser::const_generics::scalar_bound(required).is_none() {
+                predicates.push((input.clone(), Vec::new()));
+            }
+        }
+        if declared.constraints.is_empty() { continue; }
         let mut names: BTreeMap<_, _> = declared.generics.iter().cloned().zip(args).collect();
         names.insert("Self".into(), receiver.clone());
         let mut clauses = declared.constraints.clone();
@@ -600,12 +609,28 @@ pub(super) fn attach(
     Ok(())
 }
 
+/// Output slots can be introduced after the enclosing declaration's
+/// predicates have been processed. Attach only the new applications.
+pub(super) fn outputs(
+    slots: &[String],
+    bounds: &mut [Vec<String>],
+    predicates: &mut Vec<(Type, Vec<String>)>,
+    at: &Range<usize>,
+    traits: &super::Traits,
+) -> Result<(), Diagnostic> {
+    if !bounds.iter().flatten().any(|b| b.starts_with(ALIAS)) { return Ok(()); }
+    let mut attached = Vec::new();
+    requirements(slots, bounds, &mut attached, at, traits)?;
+    predicates.extend(attached);
+    Ok(())
+}
+
 pub(super) fn requirements(
     generics: &[String],
     parameters: &mut [Vec<String>],
     predicates: &mut Vec<(Type, Vec<String>)>,
     at: &Range<usize>,
-    traits: &BTreeMap<String, super::Trait>,
+    traits: &super::Traits,
 ) -> Result<(), Diagnostic> {
     let attached = |s: &String| s.starts_with("#test:") || s.starts_with(ALIAS);
     if predicates.is_empty() && !parameters.iter().flatten().any(attached) {
@@ -653,9 +678,13 @@ pub(super) fn requirements(
         if entry.0 > entry.1 {
             return Err(refuse(at, "contradictory associated constant bounds"));
         }
-        bounds.clear();
+        // Mark only the scalar clause we consumed. An empty bound list
+        // still requires the subject type to be well formed.
+        bounds[0].clear();
     }
-    predicates.retain(|(_, bounds)| !bounds.is_empty());
+    if !ranges.is_empty() {
+        predicates.retain(|(_, bounds)| !matches!(bounds.as_slice(), [s] if s.is_empty()));
+    }
     for ((i, owner, item), (lo, hi)) in ranges {
         // Bind the equation on the selected head, never on a short
         // name that may also belong to a different application.
@@ -688,7 +717,7 @@ fn owner(
     item: &str,
     qualified: Option<&str>,
     kind: Option<&str>,
-    traits: &BTreeMap<String, super::Trait>,
+    traits: &super::Traits,
     at: &Range<usize>,
 ) -> Result<String, Diagnostic> {
     let mut owners = BTreeMap::new();
@@ -748,7 +777,7 @@ pub(super) fn applied(
     generics: &mut Vec<String>,
     any: &mut Vec<bool>,
     bounds: &mut Vec<Vec<String>>,
-    traits: &BTreeMap<String, super::Trait>,
+    traits: &super::Traits,
     at: &Range<usize>,
 ) -> Result<(), Diagnostic> {
     for (operand, _) in predicates {

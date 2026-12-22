@@ -1,0 +1,10 @@
+import console
+import "parts/ignored.wy"
+
+fn read<T: Source<Item = X>, X>(t: &T) -> U64 where X: Marker:
+    let y = t.item()
+    return y.mark()
+
+fn main(c: Console<Write>):
+    let x = Flag(42)
+    c.print_int(read(&x))

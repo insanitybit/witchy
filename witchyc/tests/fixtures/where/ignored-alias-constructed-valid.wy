@@ -1,0 +1,19 @@
+import console
+import "parts/ignored.wy"
+
+trait Caller:
+    fn get<T>(self: &Self, u: &T) -> U64 where Boxed<T>: Core
+type Log:
+    active: Bool
+impl Caller for Log:
+    fn get<V>(self: &Log, u: &V) -> U64 where Boxed<V>: Ignore<Bounded<Flag>>:
+        return 42
+type Boxed<T>:
+    item: T
+impl<T> Core for Boxed<T>:
+    fn value(self: &Boxed<T>) -> U64:
+        return 42
+fn main(c: Console<Write>):
+    let x = Flag(2)
+    let y = Log(true)
+    c.print_int(y.get(&x))

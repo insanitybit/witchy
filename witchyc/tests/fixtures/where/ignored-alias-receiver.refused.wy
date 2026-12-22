@@ -1,0 +1,7 @@
+import console
+import "parts/ignored.wy"
+
+type Boxed<T: Ignore<Missing>>:
+    value: T
+fn main(c: Console<Write>):
+    c.print_int(42)

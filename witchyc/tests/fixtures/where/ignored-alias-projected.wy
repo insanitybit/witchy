@@ -1,0 +1,8 @@
+import console
+import "parts/ignored.wy"
+
+fn read<T: Source + Core + Ignore<Bounded<T.Item>>>(t: &T) -> U64:
+    return t.value()
+fn main(c: Console<Write>):
+    let x = Flag(42)
+    c.print_int(read(&x))

@@ -1,0 +1,10 @@
+import console
+import "parts/output-constraints.wy"
+
+fn read<T, U>(data: &Container<T>) -> U where Container<T>: Family<Other = U>:
+    return data.other()
+
+fn main(c: Console<Write>):
+    let data: Container<U64> = Container(42)
+    let b: Bool = read<U64, Bool>(&data)
+    c.print_int(42)

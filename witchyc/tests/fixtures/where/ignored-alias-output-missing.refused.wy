@@ -1,0 +1,8 @@
+import console
+import "parts/ignored.wy"
+
+trait Carrier:
+    type Out: Ignore<Missing>
+    fn get(self: &Self) -> Self.Out
+fn main(c: Console<Write>):
+    c.print_int(42)

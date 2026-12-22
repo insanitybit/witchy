@@ -1,0 +1,19 @@
+import console
+trait Read:
+    type Item
+type One:
+    n: U64
+impl Read for One:
+    type Item = U64
+trait Tag: Read<Item = U64>:
+    fn val(self: &Self) -> U64
+impl Tag for One:
+    fn val(self: &One) -> U64:
+        return self.n
+fn source() -> impl Tag + Read + Read<Item = U64>:
+    return One(42)
+fn test<T: Read<Item = U64>>(x: &T) -> T.Item:
+    return 42
+fn main(c: Console<Write>):
+    let x = source()
+    c.print_int(test(&x))

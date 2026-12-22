@@ -60,6 +60,10 @@ fn named(message: &str, name: &str) -> Diagnostic {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[derive(witchy_library_image::Image)]
 pub(super) enum Kind { Record(String), Array(Ty, Extent) }
+
+/// A partially applied term is either determined or waiting for one
+/// of its actual arguments. The index belongs to the requested owner.
+pub(super) enum PartialTerm { Ready(Ty), Waiting(usize) }
 #[derive(Clone, Debug, PartialEq)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Field { pub name: String, pub ty: Ty }
@@ -1335,7 +1339,7 @@ impl Types {
             return self.intern_constant(c);
         }
         let resolved = self.resolve_inner(source, Parameters::Names(names), 0, &mut 0)?;
-        let parameter = |i: usize| Ty::Param { owner, index: i as u32 };
+        let parameter = |i: usize| self.parameter_type(owner, i, names);
         match resolved {
             TemplateType::Base(ty) => Ok(ty),
             TemplateType::Param(index) => Ok(parameter(index)),
@@ -3011,14 +3015,24 @@ impl Types {
             _=>t })
     }
     pub fn partial(&mut self,t:Ty,owner:FunctionId,args:&[Option<Ty>])->Result<Option<Ty>> {
+        Ok(match self.partial_term(t, owner, args)? {
+            PartialTerm::Ready(ty) => Some(ty),
+            PartialTerm::Waiting(_) => None,
+        })
+    }
+    pub fn partial_term(&mut self, t: Ty, owner: FunctionId, args: &[Option<Ty>]) -> Result<PartialTerm> {
         if let Ty::Param { owner: source, index } = t {
-            return Ok(if source == owner { args[index as usize] } else { Some(t) });
+            if source != owner { return Ok(PartialTerm::Ready(t)); }
+            let slot = index as usize;
+            return Ok(args[slot].map_or(PartialTerm::Waiting(slot), PartialTerm::Ready));
         }
         let mut needed=vec![false;args.len()];self.parameters_in(t,owner,&mut needed);
-        if needed.iter().enumerate().any(|(i,n)|*n&&args[i].is_none()){return Ok(None);}
+        if let Some(i) = needed.iter().enumerate().position(|(i, n)| *n && args[i].is_none()) {
+            return Ok(PartialTerm::Waiting(i));
+        }
         // Unused entries retain THEIR real symbolic identity, never a physical stand-in.
         let args=args.iter().enumerate().map(|(i,t)|t.unwrap_or(Ty::Param{owner,index:i as u32})).collect::<Vec<_>>();
-        self.substitute(t,owner,&args).map(Some)
+        self.substitute(t,owner,&args).map(PartialTerm::Ready)
     }
     /// Whether a type written in `owner`'s signature names any of its `count` type parameters:
     /// one that names none has nothing for an argument to settle.

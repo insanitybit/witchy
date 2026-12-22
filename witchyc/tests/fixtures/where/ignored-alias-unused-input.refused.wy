@@ -1,0 +1,8 @@
+import console
+import "parts/ignored.wy"
+
+trait Parent<K>:
+    fn n(self: &Self) -> U64
+trait Unused<A> = Parent<Missing>
+fn main(c: Console<Write>):
+    c.print_int(42)

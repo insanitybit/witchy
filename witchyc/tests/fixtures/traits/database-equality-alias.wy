@@ -1,0 +1,13 @@
+import console
+import hash
+import "parts/database.wy"
+
+trait From<X> = Database<Table = X>
+fn read<D: From<T>, T>(d: &D) -> T.Row.Key:
+    let tab: T = d.table()
+    let row: T.Row = tab.row()
+    return row.key()
+
+fn main(c: Console<Write>):
+    let data: Store<Sheet<Entry<U64>>> = Store(Sheet(Entry(42)))
+    c.print_int(read(&data))

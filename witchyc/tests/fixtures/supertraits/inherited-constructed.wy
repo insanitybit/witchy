@@ -1,0 +1,22 @@
+import console
+type Box<T>:
+    v: T
+trait Read<K>:
+    type Item
+    fn get(self: &Self) -> Self.Item
+trait Tag: Read<Self, Item = U64>:
+    fn val(self: &Self) -> U64
+impl Read<Box<U64>> for Box<U64>:
+    type Item = U64
+    fn get(self: &Box<U64>) -> U64:
+        return self.v
+impl Tag for Box<U64>:
+    fn val(self: &Box<U64>) -> U64:
+        return self.v
+fn forward<X>(x: &Box<X>) -> U64 where Box<X>: Read<Box<X>, Item = U64>:
+    return 42
+fn test<X>(x: &Box<X>) -> U64 where Box<X>: Tag:
+    return forward(x)
+fn main(c: Console<Write>):
+    let x: Box<U64> = Box(42)
+    c.print_int(test(&x))

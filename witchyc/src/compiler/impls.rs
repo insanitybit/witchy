@@ -128,7 +128,7 @@ pub(super) struct Associated { pub receiver: Ty, pub trait_name: String, pub arg
 impl Associated {
     pub fn read(types: &mut Types, p: &crate::ast::Projection, owner: FunctionId, names: &[String]) -> Result<Self> {
         let receiver = match &p.receiver {
-            crate::ast::ProjectionRoot::Slot(index) => Ty::Param { owner, index: *index },
+            crate::ast::ProjectionRoot::Slot(index) => types.parameter_type(owner, *index as usize, names),
             crate::ast::ProjectionRoot::Applied(ty) => types.ty_in(ty, owner, names)?,
         };
         Ok(Self {
@@ -388,12 +388,18 @@ impl Impls {
         if depth > 32 { return Err(error(format!("the associated type `{name}` of `{shown}` is nested too deep to read here"))); }
         if let Some(here) = own && let Some(output) = here.projections.iter().find(|p|
             p.receiver == ty && p.trait_name == trait_name && p.name == name && p.arguments == arguments) {
-            // A nominal receiver can already select a visible implementation even
-            // when its scalar arguments are symbolic. Use that implementation's
-            // associated type instead of treating the where premise as a new
-            // caller-chosen output. A written binding must agree with it.
+            // A nominal receiver may determine an open output slot. A written
+            // equation can also restrict the permitted instantiations, e.g.
+            // Container<T>: Family<Item = Entry<U64>> where the impl gives
+            // Entry<T>. Use that fact for this application only. Every caller
+            // must still discharge it against the selected implementation.
             if !matches!(ty, Ty::Param { .. }) && types.impl_owner(ty).is_some()
                 && let Ok(actual) = self.project(types, ty, trait_name, arguments, name, None, depth + 1) {
+                if actual != output.ty && (!types.concrete(actual) || !types.concrete(output.ty))
+                    && types.nominal(ty).is_some() && !name.starts_with('#')
+                    && types.written_output(here.definition, output.ty) {
+                    return Ok(output.ty);
+                }
                 if !matches!(output.ty, Ty::Param { .. }) && output.ty != actual {
                     return Err(error(bound_mismatch(types, ty, name, actual, output.ty)));
                 }

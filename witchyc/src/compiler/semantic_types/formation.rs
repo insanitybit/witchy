@@ -10,6 +10,7 @@ struct Scope {
     bounds: Vec<Vec<String>>,
     projections: Vec<Associated>,
     conditions: Vec<Predicate>,
+    reduced: Vec<(usize, Ty)>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, witchy_library_image::Image)]
@@ -36,6 +37,7 @@ impl Types {
         items: &[a::Projection]) -> Result<Vec<Associated>> {
         self.remember_bounds(owner, names, bounds);
         let mut projections: Vec<Associated> = Vec::with_capacity(items.len());
+        let mut equations = None;
         for item in items {
             let p = Associated::read(self, item, owner, names)?;
             // Reference implementations cannot dispatch by lifetime.
@@ -48,8 +50,37 @@ impl Types {
                 && q.name == p.name && q.ty != p.ty && !slot(q.ty)) {
                 return Err(error(format!("conflicting bindings for `{}.{}` on the same reference implementation", p.trait_name, p.name)));
             }
+            // A nominal implementation may fix the output even before
+            // its inputs are concrete. Use that answer when reading this
+            // declaration's types. Keep the equation and its slot intact
+            // so the caller still checks the premise and supplies evidence.
+            let reduced = if owner != IMPL && self.nominal(p.receiver).is_some()
+                && let Some(impls) = self.formation.as_ref().and_then(|e| e.implementations.clone())
+                && let Ok(actual) = impls.project(self, p.receiver, &p.trait_name, &p.arguments, &p.name, None, 0) {
+                if let Ty::Param { index, .. } = p.ty && slot(p.ty) {
+                    Some((index as usize, actual))
+                } else {
+                    if actual != p.ty {
+                        if self.concrete(actual) && self.concrete(p.ty) {
+                            return Err(error(crate::compiler::impls::bound_mismatch(self, p.receiver, &p.name, actual, p.ty)));
+                        }
+                        // All written equations must hold at the same
+                        // instantiation. Keep this check local to the
+                        // header. No caller or body learns a substitution.
+                        let check = equations.get_or_insert_with(|| coherence::Comparison::outputs(owner, names.len()));
+                        if !check.equate(self, actual, p.ty)? {
+                            let shown = |t| self.display_type(t, owner, names).unwrap_or_else(|_| "a type parameter".into());
+                            return Err(error(format!("conflicting or circular binding for `{}.{}`: this implementation gives `{}` where the declaration requires `{}`",
+                                shown(p.receiver), p.name, shown(actual), shown(p.ty))));
+                        }
+                    }
+                    None
+                }
+            } else { None };
             if let Some(scope) = self.formation.as_mut().and_then(|env| env.scopes.get_mut(&owner.0)) {
-                Arc::make_mut(scope).projections.push(p.clone());
+                let scope = Arc::make_mut(scope);
+                if let Some(pair) = reduced { scope.reduced.push(pair); }
+                scope.projections.push(p.clone());
             }
             projections.push(p);
         }
@@ -58,8 +89,26 @@ impl Types {
 
     fn remember_bounds(&mut self, owner: FunctionId, names: &[String], bounds: &[Vec<String>]) {
         if let Some(env) = &mut self.formation && (!bounds.is_empty() || owner == IMPL) {
-            env.scopes.insert(owner.0, Arc::new(Scope { conditions: Vec::new(), names: names.to_vec(), bounds: bounds.to_vec(), projections: Vec::new() }));
+            env.scopes.insert(owner.0, Arc::new(Scope { conditions: Vec::new(), names: names.to_vec(), bounds: bounds.to_vec(), projections: Vec::new(), reduced: Vec::new() }));
         }
+    }
+
+    pub(in crate::compiler) fn parameter_type(&self, owner: FunctionId, index: usize, names: &[String]) -> Ty {
+        if names.get(index).is_some_and(|n| n.contains("#subject#"))
+            && let Some(scope) = self.formation.as_ref().and_then(|e| e.scopes.get(&owner.0))
+            && let Some((_, ty)) = scope.reduced.iter().find(|(i, _)| *i == index) {
+            return *ty;
+        }
+        Ty::Param { owner, index: index as u32 }
+    }
+
+    /// Only an explicit equation can further constrain the implementation's
+    /// answer. A fresh output slot for a constructed subject has no such fact.
+    pub(in crate::compiler) fn written_output(&self, owner: FunctionId, ty: Ty) -> bool {
+        if owner == IMPL { return false; }
+        let Some(scope) = self.formation.as_ref().and_then(|e| e.scopes.get(&owner.0)) else { return false };
+        !matches!(ty, Ty::Param { owner: who, index } if who == owner
+            && scope.names.get(index as usize).is_some_and(|n| n.contains("#subject#")))
     }
 
     /// Add the family's own scalar and type binders only while reading
@@ -108,7 +157,10 @@ impl Types {
 
     pub(super) fn declare_data(&mut self, program: &a::Program) {
         if program.data_bounds.is_empty()
-            && !program.type_uses.iter().any(|(n, _)| n.starts_with("#extent#")) { return; }
+            && !program.type_uses.iter().any(|(n, _)| n.starts_with("#extent#"))
+            && !program.declarations.iter().any(|d| matches!(d, a::Declaration::Function(f)
+                if f.projections.iter().any(|p| matches!(&p.receiver, a::ProjectionRoot::Applied(t)
+                    if matches!(t.as_ref(), a::Type::Named(..)))))) { return; }
         let mut env = Formation { reach: Arc::new(crate::compiler::check::Reach::of(program)), ..Formation::default() };
         for data in &program.data_bounds {
             env.declarations.insert(data.name.clone(), Arc::new(data.clone()));

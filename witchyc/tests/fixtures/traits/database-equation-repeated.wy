@@ -1,0 +1,9 @@
+import console
+import hash
+import "parts/database.wy"
+
+fn read<D: Database<Table = T>, T: Table<Row = Entry<U64>>>(d: &D) -> U64 where T.Row.Key = U64, Entry<U64>: Row<Key = U64>:
+    return 42
+
+fn main(c: Console<Write>):
+    c.print_int(42)

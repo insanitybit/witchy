@@ -1,0 +1,7 @@
+import console
+import "parts/ignored.wy"
+
+fn make() -> impl Ignore<Missing>:
+    return Flag(42)
+fn main(c: Console<Write>):
+    c.print_int(42)

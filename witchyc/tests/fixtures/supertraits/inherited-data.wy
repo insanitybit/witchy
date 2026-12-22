@@ -1,0 +1,20 @@
+import console
+trait Read:
+    type Item
+type One:
+    n: U64
+impl Read for One:
+    type Item = U64
+trait Tag: Read<Item = U64>:
+    fn val(self: &Self) -> U64
+impl Tag for One:
+    fn val(self: &One) -> U64:
+        return self.n
+type Cache<A: Tag + Read>:
+    item: A.Item
+    src: A
+fn test<T>(k: &Cache<T>) -> U64:
+    return k.item
+fn main(c: Console<Write>):
+    let x: Cache<One> = Cache(42, One(1))
+    c.print_int(test(&x))

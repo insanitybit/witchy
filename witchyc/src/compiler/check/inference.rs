@@ -1,4 +1,5 @@
 mod constraints;
+mod evidence;
 mod later_use;
 
 // An inference failure may include the open slots and a suggested
@@ -242,91 +243,6 @@ impl Checker<'_> {
             _ => None,
         }
     }
-    /// The associated types of the type parameters a call has settled so far: each is the type
-    /// the impl for that parameter's type gives, and is what its place in the signature is
-    /// (a parameter of its own, `I.Item`, or what a bound binds it to, which must agree).
-    fn project_into(&mut self,sig:&Signature,solved:&mut Vec<Option<Ty>>)->Result<()> {
-        for projection in &sig.projections {
-            let Some(of) = self.layouts.partial(projection.receiver, sig.definition, solved)? else { continue };
-            let mut arguments=Vec::with_capacity(projection.arguments.len());
-            for argument in &projection.arguments { if let Some(t)=self.layouts.partial(*argument,sig.definition,solved)? { arguments.push(t); } }
-            if arguments.len()!=projection.arguments.len() { continue; }
-            let actual=match self.project(of,&projection.trait_name,&arguments,&projection.name) {
-                Ok(actual)=>actual,
-                // No impl for these arguments: said as a bound not met is, with the impls the type has.
-                Err(refusal)=>{
-                    let n = self.impls.inputs(&projection.trait_name).unwrap_or(arguments.len()).min(arguments.len());
-                    self.satisfies(of,&projection.trait_name,&arguments[..n])?;
-                    if let Some(item) = projection.name.strip_prefix("#extent#")
-                        && self.predicates.iter().any(|p| p.receiver == of && p.name == projection.trait_name
-                            && p.arguments == arguments[..n]) {
-                        let who = self.show_type(of);
-                        let head = &projection.trait_name;
-                        return Err(Diagnostic::new("W0402", 0..0, format!(
-                            "the bound on `{who}` provides no evidence for the required `{head}.{item}` relation")));
-                    }
-                    return Err(refusal);
-                }
-            };
-            if self.layouts.unify(projection.ty,actual,sig.definition,solved).is_err() {
-                let asked=self.layouts.partial(projection.ty,sig.definition,solved)?.unwrap_or(projection.ty);
-                if let (Ty::Param { owner: a, index: i }, Ty::Param { owner: b, index: j }) = (actual, asked)
-                    && a == self.definition && b == self.definition
-                    && let (Some(found), Some(wanted)) = (self.generics.get(i as usize), self.generics.get(j as usize))
-                {
-                    if found.contains("#family") || wanted.contains("#family") {
-                        return Err(error(format!("associated family mismatch: the call requires `{}` but was given `{}`",
-                            self.show_type(actual), self.show_type(asked))));
-                    }
-                    let (found, wanted) = (self.show_type(actual), self.show_type(asked));
-                    if !found.contains('#') && !wanted.contains('#') {
-                        let receiver = self.show_type(of);
-                        return Err(error(format!("associated type mismatch in what `{receiver}` supplies as its `{}`: expected `{wanted}`, found `{found}`", projection.name)));
-                    }
-                }
-                return Err(error(crate::compiler::impls::bound_mismatch(self.layouts,of,&projection.name,actual,asked)));
-            }
-        }
-        Ok(())
-    }
-    /// A type parameter fixed only by another's bound (`U` in `F: WitchyFn1<T, U>`): the
-    /// one impl of that trait the type given for `F` has says what its arguments are. A
-    /// type with several is never asked which would fit: the arguments come from the call.
-    fn fixed_by_bounds(&mut self,sig:&Signature,mut solved:Vec<Option<Ty>>)->Result<Vec<Option<Ty>>> {
-        for premise in &sig.predicates {
-            if premise.arguments.is_empty() || premise.name.starts_with("Witchy#Compare#") { continue; }
-            let Ty::Param { owner, index } = premise.receiver else { continue };
-            if owner != sig.definition { continue; }
-            let Some(Some(given)) = solved.get(index as usize).copied() else { continue };
-            let concrete;
-            let arguments = if let Ty::Param { owner, index } = given && owner == self.definition {
-                let Some(args) = self.unique_inputs(index, &premise.name) else { continue };
-                args
-            } else {
-                if self.layouts.nominal(given).is_none() { continue; }
-                let Some(args) = self.only_trait_arguments(&premise.name, given)? else { continue };
-                concrete = args;
-                &concrete
-            };
-            if premise.arguments.len() != arguments.len() { continue; }
-            let mut tried = solved.clone();
-            if premise.arguments.iter().zip(arguments).all(|(pattern, t)|
-                self.layouts.unify(*pattern, *t, sig.definition, &mut tried).is_ok()) {
-                solved = tried;
-            }
-        }
-        Ok(solved)
-    }
-
-    // The declaration checker has already resolved these terms in the
-    // caller's scope. Two applications leave the choice to the arguments.
-    fn unique_inputs(&self, index: u32, name: &str) -> Option<&[Ty]> {
-        let receiver = Ty::Param { owner: self.definition, index };
-        let mut matches = self.predicates.iter().filter(|p| p.receiver == receiver && p.name == name);
-        let first = matches.next()?;
-        matches.next().is_none().then_some(&first.arguments)
-    }
-
     fn written_slots(&self, sig: &Signature, given: Option<&[Ty]>) -> Result<Vec<usize>> {
         // Type arguments written at the call (`zero<U64>()`): all of the function's written
         // type parameters, or all of a method's own (its impl's are the receiver's). Each is then
@@ -481,8 +397,8 @@ impl Checker<'_> {
             // No number among the arguments is open: what is left may be fixed by a bound
             // alone (`R` in `F: WitchyFn1<I.Item, R>`, of `map(source, f)` given to another call).
             let whole = if args.iter().any(|arg| matches!(arg.kind, a::Expression::Integer(_))) { None } else {
-                let mut tried = self.fixed_by_bounds(sig, solved.clone())?;
-                self.project_into(sig, &mut tried)?;
+                let mut tried = solved.clone();
+                self.solve_evidence(sig, &mut tried, true)?;
                 tried.iter().all(Option::is_some).then_some(tried)
             };
             match whole { Some(whole) => solved = whole, None => return Err(error("generic call has ambiguous type arguments")) }
@@ -495,14 +411,7 @@ impl Checker<'_> {
         if solved.iter().any(Option::is_none) && sig.generics.first().is_some_and(|g| g == "Self") && let Some(Some(this)) = solved.first().copied()
             && let Some([bound]) = sig.bounds.first().map(Vec::as_slice) && let Some((trait_name, _)) = bound.split_once('<')
             && args.iter().any(|arg| matches!(arg.kind, a::Expression::Integer(_))) {
-            let only = match this {
-                Ty::Param { owner, index } if owner == self.definition => {
-                    self.unique_inputs(index, trait_name).map(<[Ty]>::to_vec)
-                }
-                Ty::Param { .. } => None,
-                _ => self.only_trait_arguments(trait_name, this)?,
-            };
-            if let Some(arguments) = only {
+            if let Some(arguments) = self.unique_inputs(this, trait_name)? {
                 for (arg, pattern) in args.iter().zip(&sig.params) {
                     if !matches!(arg.kind, a::Expression::Integer(_)) { continue; }
                     let Ty::Param { owner, index } = *pattern else { continue };
@@ -544,21 +453,8 @@ impl Checker<'_> {
                 if let (Some(only),None)=(fits.next(),fits.next()) { solved[last]=Some(only[last-1]); }
             }
         }
-        if solved.iter().any(Option::is_none) { solved=self.fixed_by_bounds(sig,solved)?; }
-        // A trait method's own type parameters are the trait's arguments. Where `Self` is one of
-        // this function's type parameters, its bound gives them (`F: WitchyFn1<U64, U64>` says
-        // what `f.call(x)` returns), whatever the call's result is used for.
-        if solved.iter().any(Option::is_none) && let Some(Some(Ty::Param { owner, index })) = solved.first().copied()
-            && owner == self.definition && let Some([bound]) = sig.bounds.first().map(Vec::as_slice) && let Some((trait_name, _)) = bound.split_once('<') {
-            if let Some(given) = self.unique_inputs(index, trait_name) {
-                if given.len() + 1 == sig.generics.len() {
-                    let mut tried = solved.clone();
-                    let ok = given.iter().enumerate().all(|(at, t)| match tried[at + 1] { Some(found) => found == *t, None => { tried[at + 1] = Some(*t); true } });
-                    if ok { solved = tried; }
-                }
-            }
-        }
-        self.project_into(sig, &mut solved)?;
+        let use_inputs = solved.iter().any(Option::is_none);
+        self.solve_evidence(sig, &mut solved, use_inputs)?;
         if solved.iter().any(Option::is_none) && let Some(name) = args.iter().find_map(|arg| match &arg.kind { a::Expression::Name(name) if !self.scope.contains_key(name) && self.signatures.contains_key(name) => Some(name), _ => None }) {
             let shown = name.split('@').next().unwrap_or(name);
             return Err(error(format!("`{shown}` is a function, not a value: pass a closure that calls it, as in `fn(n: U64) -> U64: {shown}(n)`")));

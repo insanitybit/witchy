@@ -10721,3 +10721,129 @@ empty-tail fixtures distinguish a valid position from a read, and
 the frozen generic table and nested sums exercise shared projections.
 The fixed-capacity deque operations use the same proved bodies during
 constant evaluation and execution.
+
+## Repeated supertrait applications preserve their equations (2026-12-22)
+
+The earlier expansion could discard an inherited binding when an
+explicit bound already named the parent. In the other direction it
+could send a binding to the first of two parents with the same
+associated name. Both made the order of premises observable.
+
+Expand each receiver's applications with the actual inputs, completing
+defaults before comparing them. Preserve each edge and collect the
+equations on every path. A binding on the declaring trait is qualified.
+An inherited binding needs a unique declaring application among the
+ancestors of that bound. Two paths with the same application agree
+only when their equations agree. Reject a conflict even in an unused
+generic declaration. The original obligation on an implementation
+still checks all its parents.
+
+Transparent aliases can identify the same input or output. Compare
+their structure in the current scope and retain every application
+that carries a distinct formation obligation. A second spelling of the
+same output can require an additional type to be formed without giving
+the caller a new trait. Named refinements and opaque representations
+keep their own identities. An opaque result retains the merged bounds
+and all its lifetime captures.
+
+The independent model checks the reachable applications and qualified
+equations after input defaults. Source elaboration, the Rust worklist,
+normalization of aliases in these applications and checking actual
+implementations remain separate obligations.
+
+## Infer only the inputs named by a premise (2026-12-22)
+
+A call to `foo<U: Need<U64>, X>` from `relay<T: Need<U64>>` used to
+infer the unrelated `X` as `U64`. A shortcut for methods assumed the
+positions following the first parameter always represented trait
+arguments. Remove it. Use the checked term in each premise, substitute
+its receiver and unify the arguments actually present in that term.
+The same rule works for `Event<T>: Encode<K>` and for a plain parameter.
+Two distinct applications cannot justify choosing either by order.
+
+Before matching a method contract, apply its own lifetime renaming to
+the requirements too. Match the conjunction of receiver and trait terms
+in the implementation's scope. Retain the trait's order for elaboration.
+A transparent alias can state a requirement already in the contract.
+It cannot introduce a formation obligation. The examples in
+`inference/scoped-*` and `where/contract-*` cover both directions.
+The model of inherited bounds assumes completed inputs. Justifying
+the inferred substitution and the callee still requires separate proofs.
+
+## Carry output bounds through equations and erased applications (2026-12-22)
+
+Equating `D.Table` to `T` used to remove the slot that carried
+`Table`. A caller could supply a valid table and the definition
+would still reject `T.Row.Key`. Conversely, equating an output
+to a closed type that broke its bound could pass in a declaration
+with no callers.
+
+Substitute the receiver and trait inputs in the output's own
+requirements. Attach those requirements to the equated type. Read
+each new predicate in that declaration's scope. A nested equation
+follows the receiver through known equalities before choosing its
+last item. A short path with more than one declaring application
+is ambiguous. A qualified use must identify an actual application.
+
+When a nominal receiver such as `Entry<K>` selects an implementation,
+use its answer for the private output slot while reading the
+declaration. Keep the equation for substitution and checking at a
+call. Two different closed answers cannot be reconciled by any
+caller. Preserve the declared kinds, full receiver, trait and
+arguments in the remaining evidence. Lifetime and ownership checks
+still apply to the values and their origins.
+
+An erased application can introduce a formation obligation even when
+it contributes no new predicate. Keep its normalized type with an
+empty bound list so ordinary formation checks its arguments. This
+applies to phantom inputs of trait aliases and to alias spellings in
+qualified projections. A term discarded during alias expansion must
+not hide an unknown type or a missing bound.
+
+The independent parent and input models prove properties of supplied
+scoped terms and entries. They do not derive the nominal implementation
+from source, justify discarded spelling or prove the compiler's worklist.
+The paired regressions are under `where/associated-bound-*`,
+`where/ignored-alias-*` and `traits/database-*`.
+
+For paths crossing to a different receiver, the offline `carry-v1`
+comparison checks the typed equations, generic result and actual call
+arguments. The receiver and every trait input may have separate alias
+obligations. Lean proves that the result of a checked path is unique
+and the carried bounds are well formed. Transferring their truth to
+a caller requires the input facts and the parent and output contracts
+to hold. Validation of a transcript leaves those obligations explicit.
+
+## Check output equations together in the declaring scope (2026-12-22)
+
+A selected nominal implementation may determine a visible output such
+as `Entry<T>` even before the caller supplies `T`. Two different closed
+answers already conflict. Comparing only closed answers overlooked
+`Entry<T> = Bool`, `Entry<T> = T` and contradictions involving multiple
+outputs of the same receiver.
+
+The comparison in `semantic_types/coherence.rs` separates the parameter
+slots of two implementation headers. For equations within one declaration
+it gives both sides the same slots and retains the bindings across
+equations. Constructor comparisons descend into arguments. A slot
+cannot occur in its own replacement. The check allocates its binding
+table on the first unequal open pair. Exhausting the 16,384-step walk
+budget fails the declaration. The corresponding limit on checking
+implementation overlap conservatively retains possible overlap.
+Open arithmetic and row tails still need their own checks at application.
+
+Temporary bindings are local to that consistency check. The written
+equation is available on its receiver, trait application and output.
+For example, a method whose result is the constrained output can pass
+it to a function of that type. A direct field of the generic parameter
+keeps its original type. At a call the selected implementation must
+still satisfy every written binding. Replacing an unconstrained output
+slot with a known answer and admitting a written constraint are separate
+operations. See `where/output-equation-*`.
+
+The offline equation model proves a characterization of all solutions
+on finite terms over free constructors when its evaluator finishes.
+It also proves that an accepted caller may use each supplied equation.
+This assumes the chosen implementation, declared terms and scope. The
+work bounds of the Rust traversal, translation, visibility, body proofs,
+open rows and symbolic arithmetic are outside that result.

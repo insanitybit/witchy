@@ -1,21 +1,34 @@
-//! Impl intersection is syntactic. Each header has its own binders even
-//! when the two interned types have identical slot numbers. Never form a
-//! new application here. Doing so would recheck it under unrelated bounds.
-use super::{Extent, Kind, Ty, Types};
+//! Impl intersection compares two sets of binders. A declaration's
+//! equations share one set. Both comparisons inspect only existing
+//! terms. Forming new applications would use unrelated bounds.
+use super::{Extent, FunctionId, Kind, Ty, Types};
 use crate::compiler::impls::{IMPL, Impl};
 
 #[derive(Clone, Copy, PartialEq)]
 struct Term(usize, Ty);
 
-struct Comparison {
+pub(super) struct Comparison {
+    owner: FunctionId,
     counts: [usize; 2],
     bound: Vec<Option<Term>>,
     remaining: usize,
 }
 
 impl Comparison {
+    pub(super) fn outputs(owner: FunctionId, count: usize) -> Self {
+        Self { owner, counts: [count, 0], bound: vec![None; count], remaining: 16384 }
+    }
+
+    /// Contradictions are permanent. Success leaves the written premise
+    /// in place for the caller to discharge, including any open sizes.
+    pub(super) fn equate(&mut self, types: &Types, left: Ty, right: Ty) -> super::Result<bool> {
+        types.compatible(self, vec![(Term(0, left), Term(0, right))])
+            .ok_or_else(|| super::error("associated type equations exceed the comparison limit"))
+    }
+
     fn slot(&self, Term(side, ty): Term) -> Option<usize> {
-        let Ty::Param { owner: IMPL, index } = ty else { return None };
+        let Ty::Param { owner, index } = ty else { return None };
+        if owner != self.owner { return None; }
         let index = index as usize;
         (index < self.counts[side]).then_some(index + side * self.counts[0])
     }
@@ -49,38 +62,44 @@ impl Types {
         if left.arguments.len() != right.arguments.len() { return false; }
         let counts = [left, right].map(|i| i.parameters.iter().take_while(|p| !p.contains('.')).count());
         let mut comparison = Comparison {
-            counts, bound: vec![None; counts[0] + counts[1]], remaining: 16384,
+            owner: IMPL, counts, bound: vec![None; counts[0] + counts[1]], remaining: 16384,
         };
-        let mut stack = Vec::new();
         let mut equations = Vec::with_capacity(1 + left.arguments.len());
         for (&a, &b) in left.arguments.iter().zip(&right.arguments) {
             equations.push((Term(0, a), Term(1, b)));
         }
         equations.push((Term(0, left.this), Term(1, right.this)));
+        // Exhaustion cannot establish disjointness.
+        self.compatible(&mut comparison, equations).unwrap_or(true)
+    }
+
+    fn compatible(&self, comparison: &mut Comparison, mut equations: Vec<(Term, Term)>) -> Option<bool> {
+        let mut stack = Vec::new();
         while let Some((a, b)) = equations.pop() {
-            // Exhaustion cannot establish disjointness.
-            let (Some(a), Some(b)) = (comparison.walk(a), comparison.walk(b)) else { return true };
+            let (a, b) = (comparison.walk(a)?, comparison.walk(b)?);
             if a == b || (a.1 == b.1 && self.concrete(a.1)) { continue; }
             // A hidden associated output is unknown on each encounter.
             // Different open arithmetic terms may denote the same number.
             let unknown = |t: Term| match t.1 {
-                Ty::Param { owner: IMPL, .. } => comparison.slot(t).is_none(),
+                Ty::Param { .. } => comparison.slot(t).is_none(),
                 Ty::Const(_) => self.constant(t.1).is_some_and(|c| !c.closed()),
+                // A tail can add labels when the caller supplies the row.
+                Ty::Aggregate(i) if comparison.owner != IMPL =>
+                    self.aggregates[i as usize].fields.first().is_some_and(|f| f.name == "#row"),
+                Ty::Sum(i) if comparison.owner != IMPL =>
+                    self.sums[i as usize].names.first().is_some_and(|s| s == "#row"),
                 _ => false,
             };
             if unknown(a) || unknown(b) { continue; }
             if let Some((slot, other)) = comparison.slot(a).map(|i| (i, b))
                 .or_else(|| comparison.slot(b).map(|i| (i, a))) {
-                match comparison.occurs(self, slot, other, &mut stack) {
-                    None => return true,
-                    Some(true) => return false,
-                    Some(false) => comparison.bound[slot] = Some(other),
-                }
+                if comparison.occurs(self, slot, other, &mut stack)? { return Some(false); }
+                comparison.bound[slot] = Some(other);
             } else if !self.pair_heads(a.1, b.1, &mut |l, r| equations.push((Term(a.0, l), Term(b.0, r)))) {
-                return false;
+                return Some(false);
             }
         }
-        true
+        Some(true)
     }
 
     fn pair_heads(&self, a: Ty, b: Ty, pair: &mut dyn FnMut(Ty, Ty)) -> bool {

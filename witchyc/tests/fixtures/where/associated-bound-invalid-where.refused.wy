@@ -1,0 +1,8 @@
+import console
+import "parts/ignored.wy"
+
+fn read<T: Source>(t: &T) -> U64 where T.Item = U64:
+    return 42
+
+fn main(c: Console<Write>):
+    c.print_int(42)

@@ -1,0 +1,9 @@
+import console
+import hash
+import "parts/database.wy"
+
+fn read<D: Database<Table = T>, T: Table<Row = U64>>(d: &D) -> U64:
+    return 42
+
+fn main(c: Console<Write>):
+    c.print_int(42)

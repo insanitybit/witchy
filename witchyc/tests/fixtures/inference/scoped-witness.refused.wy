@@ -1,0 +1,17 @@
+import console
+trait Encode<K>:
+    fn encode(self: &Self) -> U64
+type Event<T>:
+    payload: T
+impl Encode<U64> for Event<U64>:
+    fn encode(self: &Event<U64>) -> U64:
+        return self.payload
+impl Encode<Bool> for Event<U64>:
+    fn encode(self: &Event<U64>) -> U64:
+        return 0
+
+fn relay<T>(e: &Event<T>) -> U64 where Event<T>: Encode<U8>:
+    return e.encode()
+fn main(c: Console<Write>):
+    let v: Event<U64> = Event(42)
+    c.print_int(relay(&v))

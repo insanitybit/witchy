@@ -1,0 +1,29 @@
+import console
+trait Marker:
+    fn mark(self: &Self) -> U64
+trait Other:
+    fn tick(self: &Self) -> U64
+impl Marker for U64:
+    fn mark(self: &U64) -> U64:
+        return *self
+impl Other for U64:
+    fn tick(self: &U64) -> U64:
+        return *self
+type Alias<T: Other> = T
+type Id<T: Marker> = T
+trait Read:
+    type Item
+type One:
+    n: U64
+impl Read for One:
+    type Item = U64
+trait Tag: Read:
+    fn val(self: &Self) -> U64
+impl Tag for One:
+    fn val(self: &One) -> U64:
+        return self.n
+fn test<T: Read<Item = Alias<U64>> + Tag>(x: &T) -> T.Item where T.Item = Id<U64>:
+    return x.val()
+fn main(c: Console<Write>):
+    let x = One(42)
+    c.print_int(test(&x))

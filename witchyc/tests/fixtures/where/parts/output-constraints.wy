@@ -1,0 +1,19 @@
+pub type Container<T>:
+    value: T
+
+pub type Entry<T>:
+    value: T
+
+pub trait Family:
+    type Item
+    type Other
+    fn item(self: &Self) -> Self.Item
+    fn other(self: &Self) -> Self.Other
+
+impl<T> Family for Container<T>:
+    type Item = Entry<T>
+    type Other = T
+    fn item(self: &Container<T>) -> Entry<T>:
+        return Entry(self.value)
+    fn other(self: &Container<T>) -> T:
+        return self.value

@@ -9,7 +9,7 @@ const DEFAULT: &str = "#OpaqueDefault#";
 
 pub(super) fn prepare(
     program: &mut a::Program,
-    traits: &super::BTreeMap<String, super::Trait>,
+    traits: &super::Traits,
 ) -> Result<(), Diagnostic> {
     let aliases = program
         .declarations
@@ -118,7 +118,7 @@ pub(super) fn prepare(
                 }
             }
             f.result = super::for_type(&a::Type::Named("#OpaqueResult".into(), exposed), &names);
-            super::widen_opaque(&mut f.result, traits, &f.span)?;
+            super::widen_opaque(f, traits)?;
         }
         let a::Declaration::Alias { ty, .. } = &mut program.declarations[slot] else { unreachable!() };
         *ty = a::Type::Named("#OpaqueAlias".into(), parts);
