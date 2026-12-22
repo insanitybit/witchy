@@ -28,6 +28,9 @@ For an entry point that returns `Err(3)`, put `status: 3` in
 `NAME.flags`. The Wasm and native fixture runners check that status
 and all output printed before the return. With no status line they
 require a successful exit.
+On a shared `run:` line, the native runners enforce a numeric
+`--deadline-ms` on the child process. Wasm resource limits belong
+on `run-wasm:` when they apply only to that target.
 
 `tests/pending/` holds fixtures, in the same layout, for features not built yet:
 each states the verdict its feature must give, in the syntax the design proposes.

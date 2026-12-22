@@ -50,6 +50,7 @@ for fresh proof checking. Each must be refused without publishing an executable.
 import collections, select, shlex, threading
 import argparse, concurrent.futures, os, re, signal, subprocess, sys, tempfile, time
 from pathlib import Path
+from native_fixture import launch
 
 p = argparse.ArgumentParser()
 p.add_argument('--compiler', type=Path, required=True)
@@ -110,35 +111,6 @@ for number, line in enumerate(a.list.read_text().splitlines() if a.list.exists()
 
 def name(fixture):
     return str(fixture.resolve().relative_to(repo / 'tests/fixtures'))
-
-# The native launcher takes the fixture's input path, but only the Wasm
-# host accepts these resource limits.
-METERING = ('--unmetered', '--fuel=', '--memory-pages=', '--module-bytes=',
-            '--input-bytes=', '--output-bytes=')
-
-def run_flags(fixture, scratch):
-    words = []
-    flags = fixture.with_suffix('.flags')
-    if flags.exists():
-        for line in flags.read_text().splitlines():
-            kind, _, rest = line.partition(':')
-            if kind.strip() == 'run':
-                scratch.mkdir(exist_ok=True)
-                words += rest.replace('{dir}', str(fixture.parent.resolve())).replace('{scratch}', str(scratch)).split()
-    return [word for word in words if not word.startswith(METERING)]
-
-def expected_status(fixture):
-    """A Result entry point may return Err(code) after writing output."""
-    flags = fixture.with_suffix('.flags')
-    if not flags.exists():
-        return 0
-    values = [line.partition(':')[2].strip() for line in flags.read_text().splitlines()
-              if line.partition(':')[0].strip() == 'status']
-    if not values:
-        return 0
-    if len(values) != 1 or not values[0].isdecimal() or int(values[0]) > 255:
-        raise ValueError(f'{flags}: expected one exit status from 0 through 255')
-    return int(values[0])
 
 def messages(stderr):
     # As scripts/run-fixtures.py: only the messages count, not the path or the source line.
@@ -245,12 +217,12 @@ def build(fixture, exe, extra, env=None):
         return ('refused', 'the build failed and left an executable\n' + built.stderr)
     return ('refused', built.stderr)
 
-def execute(fixture, exe, scratch):
+def execute(fixture, exe, scratch, plan):
     """(status, stdout, stderr) or ('timeout',)."""
     asks = re.search(r'fn main\([^)]*Allocator', fixture.read_text())
     try:
-        ran = subprocess.run([exe, '--output', *(['--allocator'] if asks else []), *run_flags(fixture, scratch)],
-                             env=base, capture_output=True, timeout=60)
+        ran = subprocess.run([exe, '--output', *(['--allocator'] if asks else []), *plan.arguments(fixture, scratch)],
+                             env=base, capture_output=True, timeout=plan.timeout)
     except subprocess.TimeoutExpired:
         return ('timeout',)
     # A listener on port 0 is announced on standard error, as the Wasm host announces it.
@@ -270,6 +242,7 @@ def one(index, fixture, scratch):
     rule = listed.get(key)
     if rule and rule[0] == 'skipped':
         return 'skipped', f'skipped        {key} ({rule[1]})', None
+    plan = launch(fixture, 60)
     def run_mode(pair, prepared=None):
         way, extra = pair
         retried = []
@@ -282,10 +255,10 @@ def one(index, fixture, scratch):
         else:
             # The native launcher cannot listen again on a port a run has just closed until the
             # system frees it (about 30 s on macOS), and each build's run uses the fixture's port.
-            waits = (5, 15, 30) if re.search(r'--listen=\S+:[1-9]', ' '.join(run_flags(fixture, Path(scratch) / f'{index}.flags'))) else (1, 2)
+            waits = (5, 15, 30) if re.search(r'--listen=\S+:[1-9]', ' '.join(plan.words)) else (1, 2)
             for attempt in range(len(waits) + 1):
                 started = time.monotonic()
-                result = execute(fixture, exe, Path(scratch) / f'{index}.{way}.{attempt}.files')
+                result = execute(fixture, exe, Path(scratch) / f'{index}.{way}.{attempt}.files', plan)
                 if a.measure:
                     print(f'run {key} {way} attempt {attempt + 1} status={result[0]} '
                           f'{time.monotonic() - started:.6f}s',
@@ -349,8 +322,7 @@ def one(index, fixture, scratch):
     elif kind == 'traps':
         natural = all_ways(lambda r: r[0] in TRAPS and r[1] == b'')
     else:
-        status = expected_status(fixture)
-        natural = all_ways(lambda r: r[0] == status and r[1] == expected and r[2] == b'')
+        natural = all_ways(lambda r: r[0] == plan.status and r[1] == expected and r[2] == b'')
     if rule:
         how, text = rule
         if natural:
@@ -423,7 +395,7 @@ with tempfile.TemporaryDirectory(prefix='witchy-checked-') as scratch:
         key = a.parallel_fixture
         fixture = next((fixture for fixture in fixtures if name(fixture) == key), None)
         if (fixture is None or key.endswith('.refused.wy') or key in listed
-                or run_flags(fixture, Path(scratch) / 'parallel-flags')):
+                or launch(fixture, 60).words):
             p.error(f'parallel fixture must run without launcher flags: {key}')
     if a.timings_from:
         durations = collections.Counter()

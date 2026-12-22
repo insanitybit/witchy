@@ -20,6 +20,7 @@ the compiler's message. The exit status is 0 when nothing failed.
 """
 import argparse, concurrent.futures, os, re, subprocess, sys, tempfile
 from pathlib import Path
+from native_fixture import launch
 
 p = argparse.ArgumentParser()
 p.add_argument('--compiler', type=Path, required=True)
@@ -29,25 +30,8 @@ p.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
 p.add_argument('fixtures', nargs='+', type=Path)
 a = p.parse_args()
 
-METERING = ('--unmetered', '--fuel=', '--memory-pages=', '--module-bytes=')
 env = {k: v for k, v in os.environ.items() if not k.startswith(('WITCHY_', 'LEAN_', 'LAKE_'))}
 env['WITCHY_WASM_LEAN_ROOT'] = str(a.lean_root.resolve())
-
-def run_flags(fixture, scratch):
-    words = []
-    status = None
-    flags = fixture.with_suffix('.flags')
-    if flags.exists():
-        for line in flags.read_text().splitlines():
-            kind, _, rest = line.partition(':')
-            if kind.strip() == 'status':
-                if status is not None or not rest.strip().isdecimal() or int(rest) > 255:
-                    raise ValueError(f'{flags}: expected one exit status from 0 through 255')
-                status = int(rest)
-            if kind.strip() == 'run':
-                scratch.mkdir(exist_ok=True)
-                words += rest.replace('{dir}', str(fixture.parent.resolve())).replace('{scratch}', str(scratch)).split()
-    return [word for word in words if not word.startswith(METERING)], status or 0
 
 def messages(stderr):
     return '\n'.join(re.findall(r'W\d{4}(?: \d+\.\.\d+| \([^)]*\))?: (.*)', stderr)
@@ -81,12 +65,13 @@ def one(index, fixture, scratch):
         return 'fail', f'FAIL        {name}: the build failed\n{built.stderr[:600]}'
     asks = re.search(r'fn main\([^)]*Allocator', fixture.read_text())
     try:
-        flags, status = run_flags(fixture, Path(scratch) / f'{index}.files')
+        plan = launch(fixture, 120)
+        flags = plan.arguments(fixture, Path(scratch) / f'{index}.files')
         ran = subprocess.run([exe, '--output', *(['--allocator'] if asks else []), *flags],
-                             env=env, capture_output=True, timeout=120)
+                             env=env, capture_output=True, timeout=plan.timeout)
     except subprocess.TimeoutExpired:
         return 'fail', f'FAIL        {name}: the run timed out'
-    if ran.returncode == status and ran.stdout == expected.read_bytes() and (not status or not ran.stderr):
+    if ran.returncode == plan.status and ran.stdout == expected.read_bytes() and (not plan.status or not ran.stderr):
         return 'pass', f'ok runs     {name}'
     if ran.returncode == 2 and not ran.stdout and ran.stderr.strip():
         return 'unsupported', f'unsupported {name}: the launcher refused: {ran.stderr.decode(errors="replace").strip().splitlines()[-1][:200] if ran.stderr.strip() else ""}'
