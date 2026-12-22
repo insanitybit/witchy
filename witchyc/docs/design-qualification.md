@@ -115,7 +115,7 @@ it with 256 pages.
 | Wasmtime, macOS ARM64 host | whole corpus, 2,156 | HTTP server (`tests/http_server/run.py`), HTTPS client, `t/test rust`, `t/test python` | qualified |
 | Native, macOS ARM64 | borrowed tasks, shared cell, task groups, closures, effects, exchanges, HTTP server: 108, each built three ways by `scripts/native-checked.py` | HTTP server `--native`, HTTPS client, the native Rust tests | qualified |
 | Native, Linux ARM64 | 19 directories this work touches, 310 fixtures: 292 pass, 3 unsupported, 13 trap fixtures not run, 2 fail (below); the changed directories again after the last library change, 90 pass | HTTP server `--native` | qualified, with the two exceptions |
-| Native, Linux x86-64 | 25 refusal fixtures pass; of those that run, only `static-eval/embed.wy` was tried, and passes | Coven and Grimoire's release and build witnesses, in an emulated machine (below) | partly qualified |
+| Native, Linux x86-64 | all 7 of `static-eval`, and a sample of 243 of the rest: 235 pass, 5 unsupported, 2 skipped, 1 fails (below) | Coven and Grimoire's release and build witnesses, in an emulated machine (below) | partly qualified |
 
 Linux ARM64 ran in a container on the same machine (Debian 12, glibc, kernel with
 Landlock and seccomp, `--security-opt seccomp=unconfined` so the program can install its
@@ -221,6 +221,11 @@ sandbox and so was compiled in the machine. There:
 This found one defect, since fixed: the filter for programs with package C code allowed
 `readlinkat`, `faccessat` and `unlinkat` but not `readlink`, `access` and `unlink`, which
 glibc still calls on x86-64, so `@sqlite3` could not open a database there.
+
+The fixtures were run there by `scripts/native-qualify.py`: `static-eval` whole, and every
+eighteenth of the others that are not trap fixtures. The five unsupported ones ask for launch
+flags native programs do not take. The one failure was a refusal whose expected message was
+out of date on every host, since corrected. `grimoire/install-native` also completed there.
 
 The rest of the corpus and the HTTP harnesses have not run on x86-64, and nothing here
 measures speed. That needs an x86-64 machine; the commands are those used for ARM64.
