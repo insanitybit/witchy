@@ -1,0 +1,6 @@
+type View<'a, T>:
+    val: &'a T
+fn get<'b,T>(v: View<'b, View<'b,T>>) -> &'static View<'b,T>:
+    return v.val
+fn main():
+    return

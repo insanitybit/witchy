@@ -108,7 +108,9 @@ pub(super) struct Reading {
     /// the body's own parameters there carry what its caller gave, which that caller held to
     /// this rule, so only what the body made is held to it.
     pub(super) generic_only: Vec<usize>,
-    /// Of `statics`, those a type parameter's `T: 'static` asks for. An impl's own
+    /// Parameters subject to a type parameter's `T: 'static`. A holder with another,
+    /// shorter lifetime is checked at a call but has no exemption in the body.
+    /// An impl's own
     /// `impl<R: 'static>` says which types implement the trait, so a generic caller's type
     /// argument met it where the impl was chosen (`satisfies`): no stricter requirement.
     pub(super) bounded: Vec<Lifetime>,
@@ -1209,7 +1211,16 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
                 });
             }
         }
-        for t in &out.parameters { if hashed_in(&static_names, t) { statics.push(Lifetime::Inner(p)); bounded.push(Lifetime::Inner(p)); } }
+        for t in &out.parameters {
+            if !hashed_in(&static_names, t) { continue; }
+            // T: 'static says nothing about the loan on a slot of T. For
+            // View<'b, T> the body still has to account for 'b, even when
+            // a caller gives T a type which carries no loans at all.
+            let mixed = out.lifetimes.iter().any(|(l, top)| !top && !static_names.contains(l))
+                && f.generics.iter().zip(&f.bounds).any(|(g, bounds)| g == t && super::static_bound(bounds));
+            if !mixed { statics.push(Lifetime::Inner(p)); }
+            bounded.push(Lifetime::Inner(p));
+        }
     }
     statics.sort(); statics.dedup();
     // The result's positions, as written.
@@ -1348,13 +1359,24 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
     if names_one && shapes.has_invariant(&f.result, Var::Co, &[], &|_| false, 0) && let Some(held) = lends_itself(&f.result, shapes, &reaches) {
         return Err(refuse_itself(&at, "the result is, or holds,", &held));
     }
-    // Per parameter, the lifetimes it holds as one set: a position can lose it only where there
-    // are two or more, and where none has, `body` is `positions` and nothing is read through.
+    // Per parameter, the lifetimes it holds as one set. An inner loan can
+    // also enter a result via a type parameter shared with the result.
+    // In View<'b, T> -> &'c T, T alone cannot justify the loan at 'c.
     let unsplit: Vec<Vec<&String>> = named.iter().map(|out| {
         let mut each: Vec<&String> = out.lifetimes.iter().zip(&out.parts).filter(|((_, top), part)| !*top && part.is_none()).map(|((l, _), _)| l).collect();
         each.sort(); each.dedup(); each
     }).collect();
     let (mut body, mut through) = (None, BTreeMap::new());
+    // At a generic result a holder can supply one part as T and another
+    // as &'b T. Checking the union can accept a longer loan, and removing
+    // it from the union can forbid moving T unchanged. In this case
+    // retain the written types for a position-by-position return check.
+    let mixed_result = !opaque && !f.required && by_payload.iter().any(|out| !out.parameters.is_empty())
+        && positions.iter().zip(&spoken).any(|(position, words)| position.iter().any(|l| {
+            let Lifetime::Inner(p) = l else { return false };
+            !named[*p].parameters.is_empty() && named[*p].lifetimes.iter().any(|(m, top)|
+                !top && !static_names.contains(m) && words.iter().any(|w| !reaches(m, w)))
+        }));
     if unsplit.iter().any(|each| each.len() >= 2) {
         let mut each = positions.clone();
         for (k, position) in each.iter_mut().enumerate() {
@@ -1534,29 +1556,31 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
         for t in out.parameters.iter().filter(|t| !branded(f, t) && (!some || generic.contains(t))) { allow(&format!("#{t}"), hashed(&sets, t)); }
         all.unwrap_or_default()
     }).collect();
-    // Elided lifetimes of a `&mut` result are the one elision gives.
-    let unique_result = match &f.result {
-        a::Type::Borrow { mutable: true, .. } if !opaque && !invariant.is_empty() => {
-            let mut counter = 1 << 21;
-            let t = super::declared::explicit(&f.result, shapes, &mut counter, 0);
-            let elided: BTreeMap<String, String> = ((1 << 21) + 1..=counter).filter_map(|k| Some((format!("'#{k}"), given.first()?.clone()))).collect();
-            (given.len() == 1 || elided.is_empty() && counter == 1 << 21).then(|| substitute(&t, &elided, &BTreeMap::new(), None))
-        }
-        _ => None,
+    let unique = !opaque && !invariant.is_empty() && matches!(f.result, a::Type::Borrow { mutable: true, .. });
+    let written_result = || {
+        let mut counter = 1 << 21;
+        let t = super::declared::explicit(&f.result, shapes, &mut counter, 0);
+        let elided: BTreeMap<String, String> = ((1 << 21) + 1..=counter).filter_map(|k| Some((format!("'#{k}"), given.first()?.clone()))).collect();
+        (given.len() == 1 || counter == 1 << 21).then(|| substitute(&t, &elided, &BTreeMap::new(), None))
+    };
+    let declare = |params, bounds| {
+        let brands = f.generics.iter().filter(|g| branded(f, g)).cloned().collect();
+        let result = unique.then(written_result).flatten();
+        let mut d = super::declared::declared(f, params, result, bounds, &static_names, brands, shapes);
+        if mixed_result { d.mixed_result = written_result().map(Box::new); }
+        crate::image::Deferred::new(d)
     };
     let declared = (place && !invariant.is_empty()).then(|| {
-        let brands = f.generics.iter().filter(|g| branded(f, g)).cloned().collect();
-        crate::image::Deferred::new(super::declared::declared(f, explicit.into_iter().map(std::borrow::Cow::into_owned).collect(), unique_result, bounds, &static_names, brands, shapes))
+        declare(explicit.into_iter().map(std::borrow::Cow::into_owned).collect(), bounds)
     });
     // A parameter whose lifetimes are read apart may hold a reference behind another, which is
     // copied out for its own lifetime (`Checker::copied_out`): that takes its type in full.
-    let declared = declared.or_else(|| (!through.is_empty() && invariant.is_empty()).then(|| {
+    let declared = declared.or_else(|| ((!through.is_empty() || mixed_result) && invariant.is_empty()).then(|| {
         let mut counter = 0;
         let explicit: Vec<a::Type> = f.parameters.iter().map(|(_, t)| super::declared::explicit_parameter(t, shapes, &mut counter).into_owned()).collect();
         let mut outlives: BTreeSet<(String, String)> = edges.iter().cloned().collect();
         for t in &explicit { shapes.implied_by(t, &f.generics, &mut outlives); }
-        let brands = f.generics.iter().filter(|g| branded(f, g)).cloned().collect();
-        crate::image::Deferred::new(super::declared::declared(f, explicit, None, outlives.into_iter().collect(), &static_names, brands, shapes))
+        declare(explicit, outlives.into_iter().collect())
     }));
     let family = family_origins::compare(f, shapes, &named, &given, &reaches)?;
     let tied = tied(f, shapes, &named, &given, family, &|a: &String, b: &String| a == b || (reaches(a, b) && reaches(b, a)));

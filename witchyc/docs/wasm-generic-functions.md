@@ -494,6 +494,30 @@ A lending equation declares one lifetime and borrows a type parameter
 or an array of it. An ordinary storage family without a lending binder
 still rejects [a borrowed argument](../tests/fixtures/typed-family/borrow.refused.wy).
 
+### Returning a borrowed field
+
+The lifetime on a field describes a loan of the slot holding the
+value. The value's type can carry separate loans.
+
+~~~witchy
+type View<'a, T>:
+    val: &'a T
+
+fn get<'b, T: 'static>(v: View<'b, T>) -> &'b T:
+    return v.val
+~~~
+
+A [local number](../tests/fixtures/lifetimes/generic-field-static.wy)
+can supply the slot. Even with `T: 'static`, returning `&'static T`
+would promise the caller more than the field gives. The caller keeps
+the number lent through the last use of the reference.
+
+For [two fields of the same type](../tests/fixtures/lifetimes/generic-field-split.wy)
+each loan must fit the result field that receives it. Exchanging
+the fields requires exchanging the lifetimes too, or evidence that
+the source lifetimes outlive their destinations. An immutable local
+can keep a record made from fields whose origins are known.
+
 ### Borrowing a dynamic interface
 
 Declare a trait with `dyn trait` when clients need to choose an

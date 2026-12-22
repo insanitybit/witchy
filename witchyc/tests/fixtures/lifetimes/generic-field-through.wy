@@ -1,0 +1,13 @@
+import console
+type View<'a, T>:
+    val: &'a T
+type Chunk<'a, 'c,T>:
+    pos: &'a T
+    item: &'c T
+fn get<'b,'c,T>(v: &Chunk<'b,'c,T>) -> &'b T:
+    return (*v).pos
+fn main(c: Console<Write>):
+    let n: U64 = 42
+    let m: U64 = 7
+    let pair = Chunk(&n,&m)
+    c.print_int(*get(&pair))

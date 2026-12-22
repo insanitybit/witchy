@@ -26,6 +26,9 @@ pub(super) struct Declared {
     pub(super) params: Vec<a::Type>,
     /// The result's, where it is a `&mut` (`Checker::declared_value`).
     pub(super) result: Option<a::Type>,
+    /// A generic holder may contribute independent loans through a
+    /// lifetime and through T. Check their positions at each return.
+    pub(super) mixed_result: Option<Box<a::Type>>,
     /// `(longer, shorter)`, lifetimes and type parameters (`#T`): declared, implied by the types,
     /// or tied by a bound.
     pub(super) outlives: Vec<(String, String)>,
@@ -516,13 +519,38 @@ impl Checker<'_> {
     /// another value, and what it points at keeps its type.
     pub(super) fn declare_local(&mut self, local: &Local, value: &Expr, written: &std::ops::Range<usize>) {
         let called = self.declared_call.take().filter(|(at, _)| at == written).map(|(_, t)| t);
-        if local.mutable || !matches!(local.ty, Ty::Borrow { .. }) { return; }
+        if local.mutable { return; }
+        // An immutable holder built one field at a time keeps the same
+        // declared origins when returned by name. Only record the result
+        // type on direct evidence for each borrowing field.
+        if !matches!(local.ty, Ty::Borrow { .. }) {
+            if local.ty == self.result && let Some(d) = self.own.declared.as_ref()
+                && let Some(result) = d.mixed_result.as_deref()
+                && let Some(actual) = self.declared_value(value).or_else(|| {
+                    let Value::Aggregate(fields) = &value.kind else { return None };
+                    for (i, field) in fields.iter().enumerate() {
+                        if !self.layouts.carries(field.ty) { continue; }
+                        let wanted = self.declared_field(result.clone(), i as u32)?;
+                        let have = self.declared_value(field)?;
+                        if !d.subtype(&have, &wanted, Var::Co, &self.shapes, 0) { return None; }
+                    }
+                    Some(result.clone())
+                }) {
+                self.declared_locals.insert(local.id, actual);
+            }
+            return;
+        }
         if let Some(t) = self.declared_value(value).or(called.filter(|_| matches!(value.kind, Value::Call(_)))) { self.declared_locals.insert(local.id, t); }
+    }
+
+    pub(super) fn declared_return(&self, value: &Expr) -> bool {
+        self.own.declared.as_ref().is_some_and(|d| d.mixed_result.as_deref().is_some_and(|wanted|
+            self.declared_value(value).is_some_and(|given| d.subtype(&given, wanted, Var::Co, &self.shapes, 0))))
     }
 }
 /// The signature's declared types, for `Reading::declared`.
 pub(super) fn declared(f: &a::Function, params: Vec<a::Type>, result: Option<a::Type>, outlives: Vec<(String, String)>, statics: &BTreeSet<String>, brands: Vec<String>, shapes: &Shapes) -> Declared {
-    let mut out = Declared { params, result, outlives, statics: statics.clone(), generics: f.generics.clone(), brands, mixes: Vec::new() };
+    let mut out = Declared { params, result, mixed_result: None, outlives, statics: statics.clone(), generics: f.generics.clone(), brands, mixes: Vec::new() };
     out.mixes = out.params.iter().map(|t| mixes(t, &out, shapes, 0)).collect();
     out
 }

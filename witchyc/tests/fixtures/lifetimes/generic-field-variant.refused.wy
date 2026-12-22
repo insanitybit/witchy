@@ -1,0 +1,9 @@
+type View<'a, T>:
+    val: &'a T
+type Maybe<T>:
+    Some(T)
+    None
+fn get<'b,T>(v: View<'b,T>) -> Maybe<&'static T>:
+    return Some(v.val)
+fn main():
+    return

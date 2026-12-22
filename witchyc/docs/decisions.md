@@ -10496,6 +10496,24 @@ the compiler. It tests the two judgments on a closed set of programs.
 A proof connecting source elaboration to those inputs remains open.
 The ordinary compiler and loan comparison use their existing paths.
 
+### Lifetimes and type parameters in a generic holder
+
+In `View<'b, T> -> &'c T`, a loan can reach the result through the
+slot `T` even when `'b` does not outlive `'c`. Preserve the caller's
+conservative loan sets. Where the sets conflate a type parameter
+with an independent lifetime, check each return against the declared
+type as well. Direct reads use the declared field's type and variance.
+Builds check the component types and a value with unknown positions
+must fit by its loans. Immutable bindings can retain the checked
+component origins. See [the exchanged fields](../tests/fixtures/lifetimes/generic-field-swap.refused.wy)
+and [a direct read](../tests/fixtures/lifetimes/generic-field-through.wy).
+
+A bound `T: 'static` constrains a substitution. A holder with its own
+shorter loan has no static exemption from that bound. If a bounded
+argument can carry loans and the caller cannot separate them, check
+the whole holder. The independent loan comparison currently reports
+the mixed static bound and some inferred record constructions outside.
+
 ### Native pass build boundary
 
 The Cranelift IR passes that use only finalized native IR are compiled

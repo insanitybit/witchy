@@ -1,0 +1,13 @@
+import console
+type View<'a, T>:
+    val: &'a T
+fn get<'b, T: 'static>(v: View<'b, T>) -> &'b T:
+    return v.val
+fn wrap() -> U64:
+    let mut n: U64 = 42
+    let v: View<U64> = View(&n)
+    let p = get(v)
+    n = 0
+    return *p
+fn main(c: Console<Write>):
+    c.print_int(wrap())

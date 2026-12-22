@@ -1,0 +1,9 @@
+import console
+type View<'a, T>:
+    val: &'a T
+fn get<'b, 'c,T>(v: View<'b,T>) -> &'c T where 'b: 'c:
+    return v.val
+fn main(c: Console<Write>):
+    let n: U64 = 42
+    let v = View(&n)
+    c.print_int(*get(v))

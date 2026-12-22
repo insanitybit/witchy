@@ -264,7 +264,15 @@ impl Checker<'_> {
         let _loan_time = crate::compiler::loan_time::span();
         self.returned_invariant(value)?;
         self.returned_referent()?;
-        let positions = self.own.body.as_ref().unwrap_or(&self.own.positions);
+        if let Some(wanted) = self.own.declared.as_ref().and_then(|d| d.mixed_result.as_deref())
+            && let Err(root) = self.fits(self.forwarded_field(value), wanted, &self.carried)
+            && let Some(lifetime) = self.lifetime_of(root & !UNIQUE) {
+            let name = self.parameter_names.get(lifetime.parameter()).map_or("the argument", String::as_str);
+            return Err(error(format!("lifetime may not live long enough: a loan from `{name}` does not fit the lifetime at its position in the result; sharing a type parameter with the result does not extend that loan")));
+        }
+        // For a direct read with a proven declared type, fields behind
+        // a reference can be told apart. Keep every caller-side tie.
+        let positions = self.own.body.as_ref().filter(|_| !self.declared_return(value)).unwrap_or(&self.own.positions);
         if positions.is_empty() || !self.layouts.lends(self.result) { return Ok(()); }
         let known: Option<&Vec<Vec<u32>>> = if self.own.by_variant && let (Value::Call(call), Some((at, definition, Held { variants: Some(parts), .. }))) = (&value.kind, &self.split)
             && *at == self.returned_at && call.definition == *definition && call.result == self.result { Some(parts) }

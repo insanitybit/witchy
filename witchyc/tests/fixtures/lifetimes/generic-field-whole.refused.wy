@@ -1,0 +1,9 @@
+type View<'a, T>:
+    val: &'a T
+type Chunk<'a, 'c,T>:
+    pos: &'a T
+    item: &'c T
+fn get<'b,'c,T>(v: Chunk<'b,'c,T>) -> Chunk<'c,'b,T>:
+    return v
+fn main():
+    return

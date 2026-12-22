@@ -1,0 +1,15 @@
+import console
+type View<'a, T>:
+    val: &'a T
+type Chunk<'a, T>:
+    pos: &'a U64
+    item: T
+fn get<'b, 'c, T>(x: Chunk<'b,T>, p: &'c U64) -> Chunk<'c,T>:
+    let y = Chunk(p,x.item)
+    return y
+fn main(c: Console<Write>):
+    let n: U64 = 42
+    let m: U64 = 7
+    let x = Chunk(&m,n)
+    let r = get(x,&n)
+    c.print_int(r.item)

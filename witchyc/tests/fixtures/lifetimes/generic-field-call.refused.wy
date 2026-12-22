@@ -1,0 +1,8 @@
+type View<'a, T>:
+    val: &'a T
+fn unwrap<'b,T>(v: View<'b,T>) -> &'b T:
+    return v.val
+fn get<'b,T>(v: View<'b,T>) -> &'static T:
+    return unwrap(v)
+fn main():
+    return

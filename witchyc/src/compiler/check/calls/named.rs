@@ -192,7 +192,12 @@ impl Checker<'_> {
             self.made_into(sig, &args, &borrowed, &params, &free, result, name, call_span)?;
         }
         // `'static`: an argument at a `'static` lifetime carries no loan (§4.2).
-        for lifetime in &sig.reading.statics {
+        // A generic holder can have a shorter loan alongside a static
+        // type argument. Only inspect the whole holder for that bound
+        // when a substitution can itself carry a loan.
+        let mixed = sig.reading.bounded.iter().filter(|l| !sig.reading.statics.contains(l)
+            && substitutions.iter().zip(&sig.bounds).any(|(t, b)| static_bound(b) && self.layouts.carries(*t)));
+        for lifetime in sig.reading.statics.iter().chain(mixed) {
             let index = lifetime.parameter();
             // What a reference given here points at holds no reference: it carries nothing
             // there (`group: &mut TaskGroup<R>` with `R: 'static`, given a `TaskGroup<U64>`).
