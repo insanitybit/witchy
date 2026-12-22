@@ -1,4 +1,5 @@
-// Keep one captured byte sequence per reachable production source and file it embeds.
+// Keep one captured byte sequence per reachable production source, file it embeds, and
+// file of the package's C code.
 import "package_encode.wy"
 import "package_imports.wy"
 import "package_paths.wy"
@@ -6,6 +7,9 @@ import fs
 import span
 import string
 import vec
+
+// The files hold more than a release may: 1 MiB.
+pub let TOO_LARGE: U64 = 3
 
 pub fn pack_sources(source: &Dir<Read>, entry: &String, exclude_tests: Bool, allocator: &Allocator) -> Result<Vec<ReleaseSource>, U64>:
     using mut files: Vec<ReleaseSource> = Vec.with_capacity(allocator, 4)?:
@@ -18,7 +22,45 @@ pub fn pack_sources(source: &Dir<Read>, entry: &String, exclude_tests: Bool, all
                 while let Ok(path) = paths.take_last_mut():
                     capture(source, path, &mut files, exclude_tests, &mut remaining, allocator)?
             cursor += 1
+        // The compiler takes a package's C code from `c/` beside its entry. Witchy sources there
+        // are packed when they are imported.
+        if source.is_dir("c"):
+            capture_c(source, "c", 1, &mut files, &mut remaining, allocator)?
         return Ok(files)
+
+fn capture_c(package: &Dir<Read>, path: &str, depth: U64, files: &mut Vec<ReleaseSource>, remaining: &mut U64, allocator: &Allocator) -> Result<(), U64>:
+    if depth > 8:
+        return Err(1)
+    let Ok(folder): Dir<Read> = package.dir(path) else Err(_):
+        return Err(1)
+    let listed = folder.list(allocator)
+    folder.close()
+    let Ok(found): String = listed else Err(_):
+        return Err(1)
+    using names: String = found:
+        let mut lines = names.span().lines()
+        while let Some(line) = lines.next():
+            if line.is_empty():
+                continue
+            let directory = line.ends_with_text("/")
+            let end = if directory: line.len() - 1 else: line.len()
+            using mut below: String = String.from_str(allocator, path)?:
+                below.push_text(allocator, "/")?
+                below.push_utf8_slice(allocator, line.part(0, end).as_bytes())?
+                if directory:
+                    capture_c(package, below.as_str(), depth + 1, files, remaining, allocator)?
+                else if c_path(below.span()) && !captured(files, below.span()):
+                    if !release_path(below.span()):
+                        return Err(1)
+                    let name = String.from_str(allocator, below.as_str())?
+                    capture(package, name, files, false, remaining, allocator)?
+        return Ok(())
+
+fn captured(files: &Vec<ReleaseSource>, path: Span) -> Bool:
+    for file in files.as_slice():
+        if file.path.span().same(path):
+            return true
+    return false
 
 fn capture(source: &Dir<Read>, path: String, files: &mut Vec<ReleaseSource>, exclude_tests: Bool, remaining: &mut U64, allocator: &Allocator) -> Result<(), U64>:
     using name: String = path:
@@ -44,7 +86,7 @@ fn snapshot(file: File<Read>, remaining: U64, allocator: &Allocator) -> Result<V
 fn source_bytes(source: &File<Read>, remaining: U64, allocator: &Allocator) -> Result<Vec<U8>, U64>:
     let length = source.snapshot_remaining()
     if length > remaining:
-        return Err(1)
+        return Err(TOO_LARGE)
     using mut bytes: Vec<U8> = Vec.filled(allocator, length, 0)?:
         let Ok(read) = source.read_to_end_into(bytes.as_mut_slice()) else Err(_):
             return Err(1)

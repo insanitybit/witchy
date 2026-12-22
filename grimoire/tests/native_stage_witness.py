@@ -49,9 +49,12 @@ def exercise(binary):
             "lib/deep/helper.wy": b"// a reached module\n",
         }
         second = witchy_release.pack(name, version, {"peer": "0.1.0"}, "main.wy", sources)
+        with_c = witchy_release.pack(name, version, {}, "main.wy", {
+            "main.wy": b"pub trusted extern fn one() -> U64\n", "c/flags": b"-DONE=1\n",
+            "c/deep/one.h": b"// one\n", "c/one.c": b'#include "deep/one.h"\n'})
         empty = witchy_release.pack(name, version, {}, "only.wy", {"only.wy": b""})
         maximum = empty + bytes(witchy_release.PAYLOAD_BYTES - len(empty))
-        for label, payload in [("single", first), ("empty-body", empty), ("maximum", maximum), ("multiple", second)]:
+        for label, payload in [("single", first), ("empty-body", empty), ("maximum", maximum), ("multiple", second), ("c", with_c)]:
             root = folder(label)
             payload_path.write_bytes(payload)
             legacy = witchy_release.parse_payload(payload)
@@ -100,6 +103,11 @@ def exercise(binary):
             raw(("main.wy", b""), ("words.txt", b"a\n")),
             raw(("main.wy", embedding), ("words.txt", b"\xff")),
             raw(("main.wy", b'import "words.txt"\n'), ("words.txt", b"a\n")),
+            # C code is only what is in `c/`. A Witchy source there is imported, like any other.
+            raw(("main.wy", b""), ("shim.c", b"")),
+            raw(("main.wy", b""), ("src/c/shim.c", b"")),
+            raw(("c/extra.wy", b""), ("main.wy", b"")),
+            raw(("c/shim.c", b"\xff"), ("main.wy", b"")),
         ]
         traversal = second.replace(b"file lib/deep/helper.wy ", b"file ../outside.wy ", 1)
         for altered in [second[:-1] + b"!", unreferenced, traversal, *bad_data]:

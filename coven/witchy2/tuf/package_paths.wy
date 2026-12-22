@@ -3,7 +3,11 @@ import span
 pub fn source_path(path: Span) -> Bool:
     return path.ends_with_text(".wy") && release_path(path)
 
-// A file of a release: a source, or data a source embeds.
+// A file of the package's C code, which the compiler reads whole and no source names.
+pub fn c_path(path: Span) -> Bool:
+    return path.starts_with_text("c/") && !path.ends_with_text(".wy")
+
+// A file of a release: a source, data a source embeds, or C code.
 pub fn release_path(path: Span) -> Bool:
     if path.len() > 255:
         return false

@@ -2,8 +2,8 @@
 stage_package.wy: Allocator, Args, Console<Write>, Dir<Write>, File<Read>, Stderr
 diagnostics.wy: Stderr
 @release-files: Allocator ; no unchecked ; digest sha384:b71891902bda3459d6e788b5253963377d358e5936226421191568d1bf8d77f959e79c2525090261345232c3c57ebc2f
-@release-files/package_imports.wy: Allocator ; no unchecked ; digest sha384:1b2367a7e083bc25846812a3b665ee57e0e6ce7e4757b5517d636170a9adaf5708c651e203b2076b46c68ce0d5d0f3a6
+@release-files/package_imports.wy: Allocator ; no unchecked ; digest sha384:09bd3ec560f90668193b3211469fbe0add625e48a4d2b0613e3298ff88c9acec83d44ff1f3143624e8b70b21b7f235be
 @release-files/package_record.wy: Allocator ; no unchecked ; digest sha384:976fd989471214ba826e13101930689802324defe5544a3550021d4b32c83a9ac8941c2d85287a382e227c9ef1f250d7
 @release-files/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62
-@release-files/package_paths.wy: nothing ; no unchecked ; digest sha384:b93945cec3fc7ffedb939076fa72459bc448d0998ad02d4ff025a6fc58085202262269f8c3d14825b48ecdc5f481284a
+@release-files/package_paths.wy: nothing ; no unchecked ; digest sha384:d80a703cb405541d7968182b1f80abad0a455d835209120fdfd308e526d81032473264e8f41711f107af542287e91c86
 digest.wy: Allocator

@@ -80,6 +80,9 @@ cache. The linker is made to select the Witchy runtime entrypoint, and package o
 define `main`. Object validation refuses executable initializer section types regardless of their
 names.
 
+A Coven release carries the package's `c/` tree, and the consumer's policy approves it the same
+way. A release holds at most 1 MiB, so `@sqlite3`, whose C is 9 MB, is used from a checkout.
+
 A `.wy` module under `c/` keeps its own policy entry, just like a module in any other
 directory. An empty `c/` or one containing only Witchy sources leaves the package entry
 digest unchanged. Checkout and frozen release review use the same rule.

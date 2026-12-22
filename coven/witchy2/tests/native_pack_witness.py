@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import sys
@@ -79,6 +80,35 @@ def check(binary, workspace):
     assert inspected.returncode == 0 and b"data/words.txt" in inspected.stdout, inspected
     (listing / "more-1.txt").write_bytes(b"\xff")
     refused(project)
+    # C code beside the entry is packed whole, though nothing names it. A `.wy` file there is
+    # packed only when it is imported.
+    (listing / "more-1.txt").write_bytes("é\n".encode())
+    code = project / "src/c"
+    (code / "inner").mkdir(parents=True)
+    c_files = {"c/shim.c": b'#include "inner/one.h"\n', "c/inner/one.h": b"#define ONE 1\n", "c/flags": b"-DNAME\n"}
+    for name, data in c_files.items():
+        (project / "src" / name).write_bytes(data)
+    (code / "unused.wy").write_bytes(contents)
+    matches("main.wy", embedded | c_files, project)
+    for name in ("Upper.c", ".hidden"):
+        (code / name).write_bytes(b"")
+        refused(project)
+        (code / name).unlink()
+    (code / "linked.c").symlink_to("shim.c")
+    refused(project)
+    (code / "linked.c").unlink()
+    (code / "binary.c").write_bytes(b"\xff")
+    refused(project)
+    (code / "binary.c").write_bytes(b" " * (1 << 20))
+    assert b"1 MiB" in invoke(project).stderr
+    refused(project)
+    (code / "binary.c").unlink()
+    # A single source with C code is two files.
+    (project / "src/main.wy").write_bytes(contents)
+    matches("main.wy", {"main.wy": contents} | c_files, project)
+    shutil.rmtree(code)
+    matches("main.wy", {"main.wy": contents}, project)
+    (listing / "more-1.txt").write_bytes(b"\xff")
     # Data cannot be imported, and every file must be reached.
     (project / "src/main.wy").write_bytes(b'import "./dep.wy"\nimport "data/words.txt"\n')
     refused(project)

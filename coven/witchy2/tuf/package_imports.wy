@@ -8,6 +8,13 @@ pub fn check_import_closure(payload: Span, requirements: Span, files: &Vec<Packa
     queue[0] = entry
     let mut known: U64 = 1 << entry
     let mut count: U64 = 1
+    for i in 0..files.len():
+        let Ok(file): &PackageFile = files.at(i) else Err(code):
+            return Err(InvalidImports)
+        if i != entry && c_path(file_name(payload, file)):
+            known = known | (1 << i)
+            queue[count] = i
+            count += 1
     let mut cursor: U64 = 0
     while cursor < count:
         let Ok(file): &PackageFile = files.at(queue[cursor]) else Err(code):
@@ -29,7 +36,7 @@ fn file_imports(payload: Span, requirements: Span, file: &PackageFile, files: &V
     let body = file_content(payload, file)
     if !body.is_utf8():
         return Err(InvalidImports)
-    // Data names no other file, whatever it says.
+    // Data and C code name no other file, whatever they say.
     if !source_path(name):
         return Ok(0)
     let mut imports: U64 = 0

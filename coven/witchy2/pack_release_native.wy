@@ -11,8 +11,8 @@ import vec
 fn main(project: Dir<Read>, args: Args, out: Console<Write>, err: Stderr, allocator: Allocator) -> Result<(), U64>:
     let result = pack(&project, &args, &out, &allocator)
     project.close()
-    if let Err(_) = result:
-        let message: Text = "coven: could not pack the selected release\n"
+    if let Err(code) = result:
+        let message: Text = if code == TOO_LARGE: "coven: the package's files are more than the 1 MiB a release holds\n" else: "coven: could not pack the selected release\n"
         for index in 0..message.byte_len():
             if let Ok(byte) = message.byte_at(index):
                 err.print_byte(byte)
