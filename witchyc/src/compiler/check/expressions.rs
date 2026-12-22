@@ -44,7 +44,12 @@ impl Checker<'_> {
             let vector = self.expr(receiver)?;
             if self.layouts.record_name(vector.ty) != Some("Vec")
                 || !self.layouts.sealed_in(vector.ty).is_some_and(|module| self.reach.standard(module)) {
-                return Err(error("freeze consumes a standard library Vec"));
+                // Any other owned value is kept whole, behind a shared reference: nothing can
+                // change it, or end what it owns.
+                crate::compiler::static_eval::check_element(self.layouts, vector.ty)?;
+                let pointee = Pointee::from_ty(vector.ty).ok_or_else(|| error("this value cannot be frozen"))?;
+                return self.finish_expression(Ty::Borrow { mutable: false, pointee }, Value::Compile(
+                    crate::compiler::logical_body::StaticOp::Freeze, Box::new(vector)));
             }
             // The primitive consumes exactly the sealed library representation.
             let fields = &self.layouts.get(vector.ty).expect("Vec is a record").fields;

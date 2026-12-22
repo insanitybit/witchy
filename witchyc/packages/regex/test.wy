@@ -14,6 +14,7 @@ import "tests/tables_3.wy"
 import "tests/programs.wy"
 import "tests/api.wy"
 import "tests/errors.wy"
+import "tests/frozen.wy"
 
 fn eq(got: &String, want: &str, site: U64 = source_site()) -> Result<(), Failure>:
     return testing.eq_bytes(got.as_bytes(), want.as_bytes(), site)

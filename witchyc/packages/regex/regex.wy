@@ -9,6 +9,16 @@
 // compiled pattern never changes, so any number of searches can share it; each needs a
 // cache of its own, made once with all its memory. Searching allocates nothing and
 // cannot fail. Text is bytes: what is not UTF-8 matches only what asks for bytes.
+//
+// A pattern known when the program is built can be compiled then, and a wrong one stops the
+// build at its byte:
+//
+//     const DATE: &'static Regex = static(allocator):
+//         match Regex.new(&allocator, "(?<y>\\d{4})-(?<m>\\d{2})"):
+//             Ok(regex):
+//                 return regex.freeze()
+//             Err(problem):
+//                 static error problem.mistake()
 import vec
 import option
 import string
@@ -28,12 +38,20 @@ pub type Error:
     at: U64
 
 impl From<U64> for Error:
-    fn from(code: U64) -> Error:
+    const fn from(code: U64) -> Error:
         return Error(code & 255, code >> 8)
 
 impl Error:
-    pub fn message(self: Error) -> &'static str:
+    pub const fn message(self: Error) -> &'static str:
         return explain(self.code)
+
+    // What a constant says when its pattern is refused: `static error problem.mistake()`.
+    pub const fn mistake(self: Error) -> Mistake:
+        return Mistake(self.message(), self.at)
+
+pub type Mistake:
+    message: &'static str
+    offset: U64
 
 pub type Options:
     case_insensitive: Bool
@@ -53,7 +71,7 @@ pub type Options:
     cache_size: U64
 
 impl Options:
-    pub fn new() -> Options:
+    pub const fn new() -> Options:
         return Options(false, false, false, false, false, false, true, true, 10, 500000, 262144)
 
 pub type Match:
@@ -127,7 +145,7 @@ pub type Cache derive(Discard):
     slots: Vec<U64>
 
 // One value in memory of its own: a record may hold only so many numbers itself.
-fn boxed<T: Any + Discard>(allocator: &Allocator, value: T) -> Result<Vec<T>, U64>:
+const fn boxed<T: Any + Discard>(allocator: &Allocator, value: T) -> Result<Vec<T>, U64>:
     let mut made: Vec<T> = Vec.new()
     if let Err(back) = made.push_mut(allocator, value):
         back.discard()
@@ -310,10 +328,10 @@ fn seek(regex: &Regex, cache: &mut Cache, which: U64, given: Input, seen: Bool, 
     return search(program, pike, input.text, input.from, input.to, input.anchored, soon, slots)
 
 impl Regex:
-    pub fn new(allocator: &Allocator, pattern: &str) -> Result<Regex, Error>:
+    pub const fn new(allocator: &Allocator, pattern: &str) -> Result<Regex, Error>:
         return Regex.with_options(allocator, pattern, Options.new())
 
-    pub fn with_options(allocator: &Allocator, pattern: &str, options: Options) -> Result<Regex, Error>:
+    pub const fn with_options(allocator: &Allocator, pattern: &str, options: Options) -> Result<Regex, Error>:
         using mut tree: Tree = Tree.new(allocator)?:
             Regex.add(allocator, &mut tree, pattern.as_bytes(), options)?
             return Regex.finish(allocator, &tree, options)
@@ -321,11 +339,11 @@ impl Regex:
     // Add one of several patterns to a tree for `finish`. Of two that match at one place the
     // one added first wins, as if they stood either side of a `|`. Groups are numbered on
     // from those of the patterns before, and group 0 is the whole match of any.
-    pub fn add(allocator: &Allocator, tree: &mut Tree, pattern: &[U8], options: Options) -> Result<(), Error>:
+    pub const fn add(allocator: &Allocator, tree: &mut Tree, pattern: &[U8], options: Options) -> Result<(), Error>:
         parse(tree, pattern, allocator, flags_of(options), U8.to_u64(options.line_terminator), options.utf8)?
         return Ok(())
 
-    pub fn finish(allocator: &Allocator, tree: &Tree, options: Options) -> Result<Regex, Error>:
+    pub const fn finish(allocator: &Allocator, tree: &Tree, options: Options) -> Result<Regex, Error>:
         let names = names_of(tree, allocator)?
         let mut rooted = true
         for root in &(*tree).roots:
@@ -713,7 +731,7 @@ pub fn escape(allocator: &Allocator, text: &str) -> Result<String, U64>:
         made.push(allocator, c)?
     return Ok(made)
 
-fn flags_of(options: Options) -> U64:
+const fn flags_of(options: Options) -> U64:
     let mut flags: U64 = 0
     if options.case_insensitive:
         flags = flags | CASELESS
@@ -732,7 +750,7 @@ fn flags_of(options: Options) -> U64:
     return flags
 
 // The fewest bytes a node can match.
-fn least_bytes(tree: &Tree, at: U64) -> U64:
+const fn least_bytes(tree: &Tree, at: U64) -> U64:
     let node = tree.node(at)
     let kind = U32.to_u64(node.kind)
     let a = U32.to_u64(node.a)
@@ -762,7 +780,7 @@ fn least_bytes(tree: &Tree, at: U64) -> U64:
     return size
 
 // Whether every match begins with `^` or `\A`.
-fn starts_rooted(tree: &Tree, at: U64) -> Bool:
+const fn starts_rooted(tree: &Tree, at: U64) -> Bool:
     let node = tree.node(at)
     let kind = U32.to_u64(node.kind)
     let a = U32.to_u64(node.a)
@@ -782,7 +800,7 @@ fn starts_rooted(tree: &Tree, at: U64) -> Bool:
     return false
 
 // Whether every match ends with `$` or `\z`.
-fn ends_tailed(tree: &Tree, at: U64) -> Bool:
+const fn ends_tailed(tree: &Tree, at: U64) -> Bool:
     let node = tree.node(at)
     let kind = U32.to_u64(node.kind)
     let a = U32.to_u64(node.a)
@@ -807,7 +825,7 @@ fn ends_tailed(tree: &Tree, at: U64) -> Bool:
     return false
 
 // The most bytes a node can match, or NONE. No scalar has more than four.
-fn most_bytes(tree: &Tree, at: U64) -> U64:
+const fn most_bytes(tree: &Tree, at: U64) -> U64:
     let node = tree.node(at)
     let kind = U32.to_u64(node.kind)
     let a = U32.to_u64(node.a)
@@ -830,7 +848,7 @@ fn most_bytes(tree: &Tree, at: U64) -> U64:
         return size
     return if kind == SET: 4 else: 1
 
-fn names_of(tree: &Tree, allocator: &Allocator) -> Result<Vec<U8>, U64>:
+const fn names_of(tree: &Tree, allocator: &Allocator) -> Result<Vec<U8>, U64>:
     let mut made: Vec<U8> = Vec.new()
     for group in 0..tree.groups():
         let from = U32.to_u64((*tree).name_at[group])
@@ -849,13 +867,13 @@ pub type RegexSet derive(Discard):
     cache_size: U64
 
 impl RegexSet:
-    pub fn new(allocator: &Allocator, patterns: &[Text], options: Options) -> Result<RegexSet, Error>:
+    pub const fn new(allocator: &Allocator, patterns: &[Text], options: Options) -> Result<RegexSet, Error>:
         using mut tree: Tree = Tree.new(allocator)?:
             for pattern in patterns:
                 Regex.add(allocator, &mut tree, (*pattern).as_str().as_bytes(), options)?
             return RegexSet.finish(allocator, &tree, options)
 
-    pub fn finish(allocator: &Allocator, tree: &Tree, options: Options) -> Result<RegexSet, Error>:
+    pub const fn finish(allocator: &Allocator, tree: &Tree, options: Options) -> Result<RegexSet, Error>:
         let mut rooted = true
         for root in &(*tree).roots:
             rooted = rooted && starts_rooted(tree, U32.to_u64(*root))
@@ -896,7 +914,7 @@ impl RegexSet:
             return search(program, pike, text, 0, text.len(), false, true, none.slice_mut().part(0, 0)) != NONE
         return search_all(program, pike, text, 0, text.len(), false, false, hits)
 
-fn explain(code: U64) -> &'static str:
+const fn explain(code: U64) -> &'static str:
     match code:
         1:
             return "out of memory"

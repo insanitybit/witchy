@@ -79,6 +79,7 @@ impl Machine<'_> {
                 .heap
                 .get_mut(id)
                 .and_then(Option::as_mut)
+                .filter(|buffer| !buffer.frozen)
                 .ok_or_else(invalid)?
                 .elements
                 .get_mut(i)
@@ -113,6 +114,17 @@ impl Machine<'_> {
         Ok(value)
     }
 
+    /// Move a value out of its place.
+    pub(super) fn vacate(&mut self, addr: &Address) -> Result<Data> {
+        self.read(addr)?;
+        let value = std::mem::replace(self.write(addr)?, Data::Vacant);
+        if let Root::Cell(id, i) = addr.root {
+            let buffer = self.buffer_mut(id)?;
+            buffer.full = buffer.full.min(i);
+        }
+        Ok(value)
+    }
+
     pub(super) fn grant(&self, value: &Data) -> Result<()> {
         if let Data::Ref(addr) = value
             && matches!(self.read(addr)?, Data::Grant)
@@ -134,7 +146,7 @@ impl Machine<'_> {
             _ => Err(invalid()),
         }
     }
-    fn buffer(&self, id: usize) -> Result<&Allocation> {
+    pub(super) fn buffer(&self, id: usize) -> Result<&Allocation> {
         self.heap
             .get(id)
             .and_then(Option::as_ref)
@@ -144,15 +156,13 @@ impl Machine<'_> {
         self.heap
             .get_mut(id)
             .and_then(Option::as_mut)
+            .filter(|buffer| !buffer.frozen)
             .ok_or_else(invalid)
     }
 
     pub(super) fn remove(&mut self, id: usize) -> Result<Allocation> {
-        let buffer = self
-            .heap
-            .get_mut(id)
-            .and_then(Option::take)
-            .ok_or_else(invalid)?;
+        self.buffer_mut(id)?;
+        let buffer = self.heap[id].take().ok_or_else(invalid)?;
         self.live_bytes -= buffer.bytes;
         self.live_cells -= buffer.elements.len();
         Ok(buffer)
@@ -205,6 +215,8 @@ impl Machine<'_> {
             elements: vec![Data::Vacant; count],
             bytes,
             element: ty,
+            frozen: false,
+            full: 0,
         }));
         Ok(Some(id))
     }
@@ -230,20 +242,27 @@ impl Machine<'_> {
             return Err(invalid());
         }
         new.elements[..length].swap_with_slice(&mut old.elements[..length]);
+        new.full = length;
         Ok(Data::arm(0, Data::Owner(next)))
     }
 
     fn take(&mut self, id: usize, i: usize) -> Result<Data> {
-        let slot = self.buffer_mut(id)?.elements.get_mut(i).ok_or_else(range)?;
+        let buffer = self.buffer_mut(id)?;
+        let slot = buffer.elements.get_mut(i).ok_or_else(range)?;
         present(slot)?;
+        buffer.full = buffer.full.min(i);
         Ok(std::mem::replace(slot, Data::Vacant))
     }
     fn init(&mut self, id: usize, i: usize, item: Data) -> Result<()> {
-        let slot = self.buffer_mut(id)?.elements.get_mut(i).ok_or_else(range)?;
+        let buffer = self.buffer_mut(id)?;
+        let slot = buffer.elements.get_mut(i).ok_or_else(range)?;
         if !matches!(slot, Data::Vacant) {
             return Err(error("static allocation cell already initialized"));
         }
         *slot = item;
+        if buffer.full == i {
+            buffer.full += 1;
+        }
         Ok(())
     }
 
@@ -291,9 +310,16 @@ impl Machine<'_> {
                 if end > size || end < index {
                     return Err(range());
                 }
-                self.charge(end - index)?;
-                for item in &self.buffer(id)?.elements[index..end] {
-                    present(item)?;
+                let known = self.buffer(id)?.full.max(index);
+                if known < end {
+                    self.charge(end - known)?;
+                    for item in &self.buffer(id)?.elements[known..end] {
+                        present(item)?;
+                    }
+                    let buffer = self.heap[id].as_mut().unwrap();
+                    if index <= buffer.full {
+                        buffer.full = end;
+                    }
                 }
                 return Ok(Data::Slice(View::Buffer(id), index, end - index));
             }

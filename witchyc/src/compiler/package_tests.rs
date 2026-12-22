@@ -1492,7 +1492,7 @@ fn build_snapshot(
             }
         }
         let checked = methods::lift(syntax)
-            .and_then(CheckedSource::from_syntax)
+            .and_then(|syntax| CheckedSource::from_syntax(syntax, dialect))
             .map_err(|mut e| {
                 if let Some(offset) = e.span.start.checked_sub(generated)
                     && let Some((_, i)) =

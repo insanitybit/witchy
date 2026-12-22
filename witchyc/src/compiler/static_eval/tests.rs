@@ -499,20 +499,6 @@ fn frozen_sum_uses_active_target_cells_only() {
             assert_eq!(table.length, 3);
             assert_eq!(table.bytes, expected);
         }
-        let (source, modules) = files::standard_client("wasm-vec.wy").unwrap();
-        let prefix = source.rsplit_once("fn main(").unwrap().0;
-        let nested = format!(
-            "{prefix}
-type Item:
-    text: &'static str
-const BAD: &'static [Item] = static(a):
-    let v: Vec<Item> = Vec.new()
-    return v.freeze()
-fn main():
-    return
-"
-        );
-        refused(&nested, &modules, "freeze");
     })
 }
 
@@ -794,4 +780,188 @@ fn main():
             "is a runtime function",
         );
     });
+}
+
+#[test]
+fn nested_storage_is_linked_once_and_read_back() {
+    on_stack(|| {
+        let (source, modules) = fixture("nested.wy");
+        for target in [Target::Wasm, Target::Native] {
+            if target == Target::Native && !cfg!(witchy_native_host) {
+                continue;
+            }
+            let width = if target == Target::Wasm { 4 } else { 8 };
+            let p = checked(&source, &modules, target).unwrap();
+            // Read through the frozen rows and records, not computed beside them.
+            assert!(matches!(output(&p, "SECOND").kind, Value::U64(307)));
+            let words = object(&p, "WORDS");
+            assert_eq!(words.length, 2);
+            assert_eq!(words.links.len(), 2);
+            assert_eq!(words.links[0].2.bytes, b"alpha");
+            for (at, size, target) in &words.links {
+                assert_eq!(*size, width);
+                // The place of an address is zero until the module is laid out.
+                let at = *at as usize;
+                assert!(words.bytes[at..at + width as usize].iter().all(|byte| *byte == 0));
+                assert!(target.links.is_empty());
+            }
+            // A row without elements leads to an empty object, never to nothing.
+            let rows = object(&p, "ROWS");
+            assert_eq!(rows.links.iter().map(|link| link.2.length).collect::<Vec<_>>(), [0, 1, 2, 3]);
+            assert_eq!(object(&p, "TREE").length, 1);
+        }
+    })
+}
+
+#[test]
+fn a_shared_object_is_one_and_doubling_is_bounded() {
+    on_stack(|| {
+        let (source, modules) = files::standard_client("wasm-vec.wy").unwrap();
+        let prefix = source.rsplit_once("fn main(").unwrap().0;
+        let twice = format!(
+            "{prefix}
+type Pair:
+    left: &'static [U64]
+    right: &'static [U64]
+const PAIR: &'static Pair = static(a):
+    let mut v: Vec<U64> = Vec.new()
+    if let Err(item) = v.push_mut(&a, 9):
+        static error \"room\"
+    let shared = v.freeze()
+    let pair = Pair(shared, shared)
+    return pair.freeze()
+fn main():
+    return
+"
+        );
+        let p = checked(&twice, &modules, Target::Wasm).unwrap();
+        let pair = object(&p, "PAIR");
+        assert!(Arc::ptr_eq(&pair.links[0].2, &pair.links[1].2));
+        // Each level leads twice to the one before it, so 40 of them would be walked 2^40 times.
+        let mut levels = String::from("type L0:\n    n: U64\n");
+        let mut body = String::from("    let l0 = L0(1)\n    let r0 = l0.freeze()\n");
+        for i in 1..40 {
+            levels += &format!("type L{i}:\n    a: &'static L{0}\n    b: &'static L{0}\n", i - 1);
+            body += &format!("    let l{i} = L{i}(r{0}, r{0})\n    let r{i} = l{i}.freeze()\n", i - 1);
+        }
+        refused(
+            &format!("{levels}const DEEP: &'static L39 = static(a):\n{body}    return r39\nfn main():\n    return\n"),
+            &[],
+            "too many times",
+        );
+    })
+}
+
+#[test]
+fn floating_point_is_the_programs_own() {
+    on_stack(|| {
+        let p = checked(
+            "const fn f(n: U64) -> F64:\n    return F64.sqrt(F64.from_u64(n)) / 3.0\nconst A: F64 = f(2)\nconst NAN: U64 = F64.bits(F64.sqrt(0.0 - 1.0))\nconst T: I64 = F64.to_i64(0.0 - 2.9)\nfn main():\n    return\n",
+            &[],
+            Target::Wasm,
+        )
+        .unwrap();
+        let Value::Float(_, bits) = &output(&p, "A").kind else { panic!("expected a number") };
+        assert!(matches!(bits[0].kind, Value::U64(n) if n == (2f64.sqrt() / 3.0).to_bits()));
+        assert!(matches!(output(&p, "NAN").kind, Value::U64(0x7ff8_0000_0000_0000)));
+        refused(
+            "const T: I64 = F64.to_i64(9223372036854775808.0)\nfn main():\n    return\n",
+            &[],
+            "outside I64",
+        );
+    })
+}
+
+#[test]
+fn cells_that_emptied_and_filled_again_are_read_right() {
+    on_stack(|| {
+        let (source, modules) = files::standard_client("wasm-vec.wy").unwrap();
+        let prefix = source.rsplit_once("fn main(").unwrap().0;
+        let program = |body: &str| format!("{prefix}\nconst KEPT: &'static [U64] = static(a):\n    let mut v: Vec<U64> = Vec.new()\n{body}    return v.freeze()\nfn main():\n    return\n");
+        let p = checked(&program("    for n in 0..9:
+        if let Err(item) = v.push_mut(&a, n):
+            static error \"room\"
+    if v[8] != 8:
+        static error \"read\"
+    let _ = v.take_last_mut()
+    let _ = v.take_last_mut()
+    if let Err(item) = v.push_mut(&a, 70):
+        static error \"room\"
+    if v[7] != 70 || v.len() != 8:
+        static error \"read again\"
+"), &modules, Target::Wasm).unwrap();
+        // Spare room is not published.
+        let kept = object(&p, "KEPT");
+        assert_eq!((kept.length, kept.bytes.len(), kept.bytes[56]), (8, 64, 70));
+        // Reading an element makes a slice of the vector. That must not cost its whole length:
+        // 20,000 reads of 20,000 elements would be 400 million steps, past the limit.
+        checked(&program("    let mut sum: U64 = 0
+    for n in 0..20000:
+        if let Err(item) = v.push_mut(&a, 1):
+            static error \"room\"
+    for i in 0..20000:
+        sum = sum + v[i]
+    if sum != 20000:
+        static error \"sum\"
+"), &modules, Target::Wasm).unwrap();
+    })
+}
+
+#[test]
+fn what_derive_writes_runs_only_where_all_it_calls_may() {
+    on_stack(|| {
+        let (source, modules) = files::standard_client("wasm-vec.wy").unwrap();
+        let prefix = source.rsplit_once("fn main(").unwrap().0;
+        let program = format!("{prefix}
+type Bag derive(Discard):
+    items: Vec<U64>
+type Slow:
+    n: U64
+impl Slow:
+    pub fn discard(self: Slow):
+        return
+type Holder derive(Discard):
+    slow: Slow
+fn at_run_time(held: Holder):
+    held.discard()
+const COUNT: U64 = static(a):
+    let mut bag = Bag(Vec.new())
+    if let Err(item) = bag.items.push_mut(&a, 9):
+        static error \"room\"
+    let count = bag.items.len()
+    bag.discard()
+    return count
+fn main():
+    return
+");
+        // `Holder` is fine at run time, and only a constant that ends one is refused.
+        let p = checked(&program, &modules, Target::Wasm).unwrap();
+        let reached = program.replace("    let count = bag.items.len()\n", "    let count = bag.items.len()\n    let held = Holder(Slow(1))\n    held.discard()\n");
+        assert_ne!(reached, program);
+        refused(&reached, &modules, "is a runtime function");
+        assert!(matches!(output(&p, "COUNT").kind, Value::U64(1)));
+    })
+}
+
+#[test]
+fn text_can_be_frozen_whole() {
+    on_stack(|| {
+        let (source, modules) = files::standard_client("wasm-string.wy").unwrap();
+        let prefix = source.rsplit_once("fn main(").unwrap().0;
+        let p = checked(&format!("{prefix}
+const NAME: &'static String = static(a):
+    let Ok(mut text) = String.from_str(&a, \"h\") else Err(code):
+        static error \"room\"
+    if let Err(code) = text.push(&a, 233):
+        static error \"room\"
+    if let Err(code) = text.push_decimal(&a, 42):
+        static error \"room\"
+    return text.freeze()
+const SIZE: U64 = NAME.as_bytes().len()
+fn main():
+    return
+"), &modules, Target::Wasm).unwrap();
+        assert_eq!(object(&p, "NAME").links[0].2.bytes, "h\u{e9}42".as_bytes());
+        assert!(matches!(output(&p, "SIZE").kind, Value::U64(5)));
+    })
 }

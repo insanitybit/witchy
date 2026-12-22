@@ -94,3 +94,38 @@ pub(super) fn signed(op: Signed, a: u64, b: u64) -> Result<Data> {
     n.map(|n| Data::Number(n as u64))
         .ok_or_else(|| error("signed overflow during constant evaluation"))
 }
+
+/// A number is held as its bits. A NaN's payload is not something a program can see, so every
+/// NaN is the canonical one, as `F64.bits` gives it.
+pub(super) fn float(op: super::super::operations::Float, a: u64, b: u64) -> Result<Data> {
+    use super::super::operations::Float::*;
+    let (x, y) = (f64::from_bits(a), f64::from_bits(b));
+    let number = |n: f64| if n.is_nan() { 0x7ff8_0000_0000_0000 } else { n.to_bits() };
+    Ok(Data::Number(match op {
+        Add => number(x + y),
+        Sub => number(x - y),
+        Mul => number(x * y),
+        Div => number(x / y),
+        Neg => number(-x),
+        Eq => (x == y) as u64,
+        Ne => (x != y) as u64,
+        Lt => (x < y) as u64,
+        Le => (x <= y) as u64,
+        Gt => (x > y) as u64,
+        Ge => (x >= y) as u64,
+        FromBits | Bits => number(x),
+        FromU64 => (a as f64).to_bits(),
+        FromI64 => (a as i64 as f64).to_bits(),
+        ToI64 => {
+            // -2^63 is an I64 and 2^63 is not.
+            let whole = x.trunc();
+            if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&whole) {
+                return Err(error("a number outside I64 in constant evaluation"));
+            }
+            whole as i64 as u64
+        }
+        Sqrt => number(x.sqrt()),
+        Abs => number(x.abs()),
+        Floor => number(x.floor()),
+    }))
+}

@@ -32,8 +32,14 @@ mod layout;
 
 pub(super) fn frozen_layout(types: &crate::compiler::semantic_types::Types, element: crate::compiler::logical_body::Ty)
     -> Result<(usize, Vec<(usize, usize)>)> {
-    let storage = layout::Layout::new(types).storage(element)?;
-    Ok((storage.size as usize, storage.cells.iter().map(|cell| (cell.offset as usize, cell.bytes as usize)).collect()))
+    let layout = layout::Layout::new(types);
+    let mut cells = vec![];
+    layout.frozen_cells(element, 0, &mut cells)?;
+    Ok((layout.storage(element)?.size as usize, cells))
+}
+/// The arm of `ty` that is a null address, when the other is only that address.
+pub(super) fn frozen_zero_arm(types: &crate::compiler::semantic_types::Types, ty: crate::compiler::logical_body::Ty) -> Option<u8> {
+    layout::Layout::new(types).zero_arm(ty)
 }
 mod link;
 #[cfg(witchy_native_aws_lc)]

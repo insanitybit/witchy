@@ -1053,7 +1053,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     let lends = may_lend(&element, &f.generics) && (!flat.lent_items.is_empty() || !flat.pins.direct.is_empty() || !owned.is_empty() || pointing || f.parameters.iter().any(|(_, ty)| unique(ty)));
     let made = Made::Step { lent: lends };
     let next = Function {
-        const_fn: false, name: "next".into(), generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, sealed: false, pure: false, nopanic: None, span: f.span.clone(),
+        const_fn: false, derived: false, name: "next".into(), generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, sealed: false, pure: false, nopanic: None, span: f.span.clone(),
         suspends: false, nosuspend: Vec::new(), quiet: Vec::new(), defaults: vec![None],
         parameters: vec![("self".into(), Type::borrow(true, this.clone()))],
         result: Type::Named("Option".into(), vec![element.clone()]), body, requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(),
@@ -1112,7 +1112,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
         let names: Vec<String> = field_names.iter().map(|n| if owned.iter().any(|(o, _)| o == n) { n.clone() } else { format!("gen#{n}") }).collect();
         let bounds: Vec<Vec<String>> = bounds.iter().zip(&any).map(|(bounds, any)| if *any && !bounds.iter().any(|b| b == "Discard") { bounds.iter().cloned().chain(["Discard".to_string()]).collect() } else { bounds.clone() }).collect();
         let discard = Function {
-            const_fn: false, name: "discard".into(), parameters: vec![("self".into(), this.clone())], result: Type::Unit,
+            const_fn: false, derived: false, name: "discard".into(), parameters: vec![("self".into(), this.clone())], result: Type::Unit,
             body: [Statement::Open { record: record.clone(), names, value: flat.expr(Expression::Unary("move", Box::new(flat.name("self")))) }].into_iter().chain(ending(&[])).collect(),
             defaults: vec![None], keeps: Vec::new(), made: None,
             ..next.clone()
@@ -1144,7 +1144,7 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
         }
         if homes.is_empty() { body.extend(ending(&[])); body.push(Statement::Return(Some(value), 0..0)); } else { body.push(Statement::Unreachable(Site { span: span.clone(), why: Why::Lowered })); }
         let finish = Function {
-            const_fn: false, name: "finish".into(), parameters: vec![("self".into(), this.clone())], result,
+            const_fn: false, derived: false, name: "finish".into(), parameters: vec![("self".into(), this.clone())], result,
             body,
             defaults: vec![None], keeps: Vec::new(), made: None,
             ..next

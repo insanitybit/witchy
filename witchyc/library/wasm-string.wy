@@ -74,7 +74,7 @@ impl AsciiStr:
         return AsciiStr.from_str(text)
 
     // Lend the original text without allocating, copying or scanning it.
-    pub fn as_str(self: AsciiStr) -> &str:
+    pub const fn as_str(self: AsciiStr) -> &str:
         return self.text
 
 pub type Scalar:
@@ -84,7 +84,7 @@ pub type Scalar:
 impl String:
     // An empty String with no room. It requests nothing from the allocator and always gives
     // Ok: the parameter and the Result stay so that existing callers compile unchanged.
-    pub fn new(allocator: &Allocator) -> Result<String, U64>:
+    pub const fn new(allocator: &Allocator) -> Result<String, U64>:
         ensures match result:
             Ok(output):
                 output.bytes.length == 0
@@ -128,7 +128,7 @@ fn input_is_utf8(input: &Vec<U8>) -> Bool:
 
 impl String:
     // Own a copy of text whose source already guarantees valid UTF-8.
-    pub fn from_str(allocator: &Allocator, source: &str) -> Result<String, U64>:
+    pub const fn from_str(allocator: &Allocator, source: &str) -> Result<String, U64>:
         ensures match result:
             Ok(text):
                 memory.utf8(text.bytes.data, 0, text.bytes.length)
@@ -207,7 +207,7 @@ impl String:
         return (*text).bytes.word_at(from, count)
 
     // How many bytes the text is (not how many scalars: `scalar_count`).
-    pub fn byte_len(value: &String) -> U64:
+    pub const fn byte_len(value: &String) -> U64:
         ensures memory.unchanged(value.bytes.data, old(value.bytes.data))
         ensures result == value.bytes.length
         proof:
@@ -320,7 +320,7 @@ impl String:
         return String(Vec.truncate_utf8(bytes, length))
 
     // Release the text and its room.
-    pub fn close(input: String):
+    pub const fn close(input: String):
         ensures memory.released(old(input.bytes.data))
         proof:
             auto
@@ -440,7 +440,7 @@ impl Discard for String:
         self.close()
 
 // Reserve additional room while preserving the initialized bytes.
-fn utf8_room(bytes: &mut Vec<U8>, allocator: &Allocator, more: U64) -> Result<(), U64>:
+const fn utf8_room(bytes: &mut Vec<U8>, allocator: &Allocator, more: U64) -> Result<(), U64>:
     ensures bytes.length == old(bytes.length)
     ensures memory.equal_prefix(bytes.data, old(bytes.data), bytes.length)
     proof:
@@ -464,7 +464,7 @@ impl String:
             auto
         return (*self).bytes.fill_ascii_spare(byte, count)
 
-    fn push_ascii_spare(self: &mut String, byte: U8) -> Result<(), U64>:
+    const fn push_ascii_spare(self: &mut String, byte: U8) -> Result<(), U64>:
         ensures true
         proof:
             auto
@@ -472,7 +472,7 @@ impl String:
 
     // Append one Unicode scalar value in place. Err(1): no room. Err(2): a surrogate or a
     // value above U+10FFFF. The text is then as it was.
-    pub fn push(self: &mut String, allocator: &Allocator, scalar: U64) -> Result<(), U64>:
+    pub const fn push(self: &mut String, allocator: &Allocator, scalar: U64) -> Result<(), U64>:
         // The lead and continuation marks are set with `|`: the bits beside them are free for
         // the range each case has tested, and nothing here can overflow, so a `nopanic fn` may push.
         if scalar > 1114111 || (scalar >= 55296 && scalar <= 57343):
@@ -496,7 +496,7 @@ impl String:
 
     // Make room for `more` further bytes, at least doubling when it grows. Err(1): no room; the
     // text is as it was. After it, appending that many bytes needs no allocation.
-    pub fn reserve(self: &mut String, allocator: &Allocator, more: U64) -> Result<(), U64>:
+    pub const fn reserve(self: &mut String, allocator: &Allocator, more: U64) -> Result<(), U64>:
         ensures self.bytes.length == old(self.bytes.length)
         ensures memory.equal_prefix(self.bytes.data, old(self.bytes.data), self.bytes.length)
         proof:
@@ -523,7 +523,7 @@ impl String:
     // Append the first `count` bytes of `word` (at most eight, lowest first), each ASCII, in one
     // write. Err(1): no room. Err(2): a byte of them is 128 or more, or `count` is over eight.
     // The text is then as it was. ASCII bytes are whole scalars, so the text stays well-formed.
-    pub fn push_ascii(self: &mut String, allocator: &Allocator, word: U64, count: U64) -> Result<(), U64>:
+    pub const fn push_ascii(self: &mut String, allocator: &Allocator, word: U64, count: U64) -> Result<(), U64>:
         if count > 8:
             return Err(2)
         let mut bytes: [U8; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
@@ -537,7 +537,7 @@ impl String:
         return self.push_utf8_slice(allocator, bytes.slice().part(0, count))
 
     // Append the decimal digits using a bounded stack scratch space.
-    pub fn push_decimal(self: &mut String, allocator: &Allocator, number: U64) -> Result<(), U64>:
+    pub const fn push_decimal(self: &mut String, allocator: &Allocator, number: U64) -> Result<(), U64>:
         // Decimal pairs from 00 through 99. Small numbers borrow their
         // entire representation from the table, with no scratch buffer.
         let table = "00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899"
@@ -566,7 +566,7 @@ impl String:
         return self.push_utf8_slice(allocator, digits.slice().part(start, 20))
 
     // Append borrowed UTF-8 in one copy. The source already guarantees valid UTF-8.
-    pub fn push_text(self: &mut String, allocator: &Allocator, source: &str) -> Result<(), U64>:
+    pub const fn push_text(self: &mut String, allocator: &Allocator, source: &str) -> Result<(), U64>:
         ensures true
         proof:
             auto
@@ -587,13 +587,13 @@ impl String:
         return self.push_text(allocator, text.part(from, to))
 
     // Append a copy of another String. Err(1): no room; the text is as it was.
-    pub fn push_string(self: &mut String, allocator: &Allocator, suffix: &String) -> Result<(), U64>:
+    pub const fn push_string(self: &mut String, allocator: &Allocator, suffix: &String) -> Result<(), U64>:
         return self.push_text(allocator, suffix.as_str())
 
 impl String:
     // Validate borrowed bytes before appending them directly. Err(1): no room.
     // Err(2): the bytes do not form UTF-8. Either error preserves the text.
-    pub fn push_utf8_slice(self: &mut String, allocator: &Allocator, bytes: &[U8]) -> Result<(), U64>:
+    pub const fn push_utf8_slice(self: &mut String, allocator: &Allocator, bytes: &[U8]) -> Result<(), U64>:
         match str.from_utf8_bytes(bytes):
             Ok(text):
                 return self.push_text(allocator, text)
@@ -603,11 +603,11 @@ impl String:
 impl String:
     // The UTF-8 bytes as a slice (docs/design-slices.md): no copy; the String stays lent while
     // the slice is in use.
-    pub fn as_bytes(text: &String) -> &[U8]:
+    pub const fn as_bytes(text: &String) -> &[U8]:
         return (*text).bytes.as_slice()
 
     // Borrow the proved initialized UTF-8 prefix without scanning or copying.
-    pub fn as_str(text: &String) -> &str:
+    pub const fn as_str(text: &String) -> &str:
         ensures result.len() == text.bytes.length
         proof:
             auto

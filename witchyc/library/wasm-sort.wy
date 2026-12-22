@@ -14,32 +14,32 @@ pub trait Before:
 
 // `a > b` and `a <= b` on a program's type: whether `b` is before `a`, with `a` evaluated first,
 // as written (red-team review: `b.before(&a)` evaluated `b` first).
-pub fn sort_after<T: Any + Before>(a: &T, b: &T) -> Bool:
+pub const fn sort_after<T: Any + Before>(a: &T, b: &T) -> Bool:
     return b.before(a)
 
 impl Before for U64:
-    fn before(self: &U64, other: &U64) -> Bool:
+    const fn before(self: &U64, other: &U64) -> Bool:
         return *self < *other
 
 impl Before for U8:
-    fn before(self: &U8, other: &U8) -> Bool:
+    const fn before(self: &U8, other: &U8) -> Bool:
         return *self < *other
 
 impl Before for U16:
-    fn before(self: &U16, other: &U16) -> Bool:
+    const fn before(self: &U16, other: &U16) -> Bool:
         return *self < *other
 
 impl Before for U32:
-    fn before(self: &U32, other: &U32) -> Bool:
+    const fn before(self: &U32, other: &U32) -> Bool:
         return *self < *other
 
 // `false` before `true`.
 impl Before for Bool:
-    fn before(self: &Bool, other: &Bool) -> Bool:
+    const fn before(self: &Bool, other: &Bool) -> Bool:
         return !*self && *other
 
 impl Before for I64:
-    fn before(self: &I64, other: &I64) -> Bool:
+    const fn before(self: &I64, other: &I64) -> Bool:
         return *self < *other
 
 // IEEE 754's totalOrder, an order for every F64: -inf, the negatives, -0.0, 0.0, the positives,
@@ -49,12 +49,12 @@ impl Before for I64:
 // no NaN is on either side of: not an order, so where NaNs went, and with them the order of
 // the rest, was not specified.)
 impl Before for F64:
-    fn before(self: &F64, other: &F64) -> Bool:
+    const fn before(self: &F64, other: &F64) -> Bool:
         return total_key(*self) < total_key(*other)
 
 // A U64 whose order is the F64's totalOrder: a negative's bits reversed, a positive's above
 // every negative's.
-pub fn total_key(value: F64) -> U64:
+pub const fn total_key(value: F64) -> U64:
     let bits = F64.bits(value)
     if bits >= 9223372036854775808:
         return 18446744073709551615 - bits
@@ -66,7 +66,7 @@ impl Before for String:
         return self.less(other)
 
 // Whether the element at `first` comes before the one at `second`.
-pub fn precedes<T: Any + Before>(items: &Vec<T>, first: U64, second: U64) -> Bool:
+pub const fn precedes<T: Any + Before>(items: &Vec<T>, first: U64, second: U64) -> Bool:
     match items.at(first):
         Ok(one):
             match items.at(second):
@@ -78,7 +78,7 @@ pub fn precedes<T: Any + Before>(items: &Vec<T>, first: U64, second: U64) -> Boo
             return false
 
 // Whether the element at `first` of a slice comes before the one at `second`.
-fn slice_precedes<T: Any + Before>(items: &[T], first: U64, second: U64) -> Bool:
+const fn slice_precedes<T: Any + Before>(items: &[T], first: U64, second: U64) -> Bool:
     match items.at(first):
         Ok(one):
             match items.at(second):
@@ -93,7 +93,7 @@ fn slice_precedes<T: Any + Before>(items: &[T], first: U64, second: U64) -> Bool
 // nothing is copied and no element is ever missing. The sort works on a slice, whose start and
 // length are values the loops keep, not fields read again through the Vec at every step (the
 // sort benchmark: 134 to 81 ms written this way by hand).
-fn sort_swap<T: Any>(items: &mut [T], hand: &mut T, first: U64, second: U64):
+const fn sort_swap<T: Any>(items: &mut [T], hand: &mut T, first: U64, second: U64):
     if first == second || first >= items.len() || second >= items.len():
         return
     let one = items.cell(first)
@@ -105,7 +105,7 @@ fn sort_swap<T: Any>(items: &mut [T], hand: &mut T, first: U64, second: U64):
 
 // Elements `base + root + 1 .. base + end` are a heap with the greatest first; let the one at
 // `base + root` sink to its place.
-fn sort_sink<T: Any + Before>(items: &mut [T], hand: &mut T, base: U64, root: U64, end: U64):
+const fn sort_sink<T: Any + Before>(items: &mut [T], hand: &mut T, base: U64, root: U64, end: U64):
     let mut at = root
     while at * 2 + 1 < end:
         let mut child = at * 2 + 1
@@ -117,7 +117,7 @@ fn sort_sink<T: Any + Before>(items: &mut [T], hand: &mut T, base: U64, root: U6
         at = child
 
 // Heap sort of `low .. high`: what introsort falls back to, so no input takes more than n log n.
-fn sort_heap<T: Any + Before>(items: &mut [T], hand: &mut T, low: U64, high: U64):
+const fn sort_heap<T: Any + Before>(items: &mut [T], hand: &mut T, low: U64, high: U64):
     let count = high - low
     let mut start = count / 2
     while start > 0:
@@ -130,7 +130,7 @@ fn sort_heap<T: Any + Before>(items: &mut [T], hand: &mut T, low: U64, high: U64
         sort_sink(items, hand, low, 0, last)
 
 // Insertion sort of `low .. high`, for short ranges.
-fn sort_insert<T: Any + Before>(items: &mut [T], hand: &mut T, low: U64, high: U64):
+const fn sort_insert<T: Any + Before>(items: &mut [T], hand: &mut T, low: U64, high: U64):
     for next in low + 1..high:
         let mut at = next
         while at > low && slice_precedes(items, at, at - 1):
@@ -140,7 +140,7 @@ fn sort_insert<T: Any + Before>(items: &mut [T], hand: &mut T, low: U64, high: U
 // Introsort of `low .. high`: quicksort with the median of three as pivot and Hoare's
 // partition, insertion sort below 17 elements, heap sort once `depth` levels are used up. The
 // smaller side is sorted by a call and the larger by the loop, so calls nest at most log n deep.
-fn sort_range<T: Any + Before>(items: &mut [T], hand: &mut T, low: U64, high: U64, depth: U64):
+const fn sort_range<T: Any + Before>(items: &mut [T], hand: &mut T, low: U64, high: U64, depth: U64):
     let mut from = low
     let mut to = high
     let mut budget = depth
@@ -189,7 +189,7 @@ fn sort_range<T: Any + Before>(items: &mut [T], hand: &mut T, low: U64, high: U6
 // rest are sorted, so each exchange is three trades in place and only that one element leaves
 // the vector (owners and copied values alike); it then goes where it belongs. Equal elements
 // may change places with each other.
-pub fn sort<T: Any + Before>(items: &mut Vec<T>):
+pub const fn sort<T: Any + Before>(items: &mut Vec<T>):
     let count = items.len()
     if count < 2:
         return
@@ -227,7 +227,7 @@ pub fn sort<T: Any + Before>(items: &mut Vec<T>):
     items.put_back(hand)
 
 // Whether each element is not before the one ahead of it.
-pub fn is_sorted<T: Any + Before>(items: &Vec<T>) -> Bool:
+pub const fn is_sorted<T: Any + Before>(items: &Vec<T>) -> Bool:
     for index in 1..items.len():
         if precedes(items, index, index - 1):
             return false
@@ -235,7 +235,7 @@ pub fn is_sorted<T: Any + Before>(items: &Vec<T>) -> Bool:
 
 // Where `key` is in `items`, which are sorted least first: Ok(an index holding an element
 // neither before nor after it), or Err(where it would go to keep them sorted). Binary search.
-pub fn search<T: Any + Before>(items: &Vec<T>, key: &T) -> Result<U64, U64>:
+pub const fn search<T: Any + Before>(items: &Vec<T>, key: &T) -> Result<U64, U64>:
     let mut low: U64 = 0
     let mut high = items.len()
     while low < high:
@@ -253,7 +253,7 @@ pub fn search<T: Any + Before>(items: &Vec<T>, key: &T) -> Result<U64, U64>:
     return Err(low)
 
 // The first index whose element equals `key`. Err(1): none does.
-pub fn index_of<T: Any + Eq>(items: &Vec<T>, key: &T) -> Result<U64, U64>:
+pub const fn index_of<T: Any + Eq>(items: &Vec<T>, key: &T) -> Result<U64, U64>:
     for index in 0..items.len():
         match items.at(index):
             Ok(other):
@@ -378,7 +378,7 @@ pub fn partition_point<T: Any, F: fn(&T) -> Bool>(items: &Vec<T>, front: F) -> U
     return low
 
 // Whether an element equals `key`.
-pub fn contains<T: Any + Eq>(items: &Vec<T>, key: &T) -> Bool:
+pub const fn contains<T: Any + Eq>(items: &Vec<T>, key: &T) -> Bool:
     for index in 0..items.len():
         if items.cell(index).eq(key):
             return true

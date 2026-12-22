@@ -78,13 +78,15 @@ impl Cost {
     }
 }
 
+fn object(data: &Frozen) -> usize {
+    data.reach as usize + data.name.len() + std::mem::size_of::<Frozen>()
+}
+
 pub(super) fn size(e: &Expr) -> usize {
     std::mem::size_of::<Expr>()
         + match &e.kind {
             Value::StaticStr(text) => text.len(),
-            Value::Frozen(data) => {
-                data.bytes.len() + data.name.len() + std::mem::size_of::<Frozen>()
-            }
+            Value::Frozen(data) => object(data),
             Value::Aggregate(fields) | Value::Signed(_, fields) => fields.iter().map(size).sum(),
             Value::Sum { payload, .. } => size(payload),
             _ => 0,

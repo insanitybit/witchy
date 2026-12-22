@@ -75,16 +75,18 @@ index in decoded UTF-8. A diagnostic can also be an ordinary Copy record
 with fields `message: &'static str` and `offset: U64`, in that order. Use
 `static error problem` to report it.
 
-`freeze()` consumes a standard `Vec<T>` in the initializer. It requires
-ownership and the end of any loan that prevents a move. Only the initialized
+`freeze()` consumes a standard `Vec<T>` in the initializer and gives a
+`&'static [T]`. Any other owned value gives a `&'static` reference to all of
+it ([below](#values-that-own-storage)). It requires ownership and the end of any loan that prevents a move. Only the initialized
 elements are published. A plain `as_slice()` still borrows the vector.
 Dispose of remaining owners on every successful path. An aborted initializer
 loses its private storage and publishes nothing.
 
-An element may contain integers, booleans, arrays and immutable Copy records
-or sums of these. References inside an element, interior mutation such as
-`Cell`, owners, pointers and capabilities are refused. Store graph edges as
-indices. Separate frozen vectors may be fields of one returned record.
+An element may contain integers, floating-point numbers, booleans, arrays,
+records and sums, vectors and what holds them, and references to what is
+frozen already. Interior mutation such as `Cell`, boxes, pointers and
+capabilities are refused, and so is a reference to anything that ends with the
+initializer. Separate frozen vectors may be fields of one returned record.
 The native backend emits aligned read-only data. Wasm puts the UTF-8 text
 segment just above the stack. If a program uses frozen bytes, a second
 active data segment extends down from the top of the reserved region in
@@ -93,6 +95,40 @@ segments together fit in 64,512 bytes, or 31,744 bytes with a guest heap.
 Use the host built with this compiler for Wasm modules with frozen data.
 It validates the segments and rejects host writes to the reserved region.
 Witchy exposes only shared access.
+
+## Values that own storage
+
+`freeze()` on a record or sum keeps the whole value, with every vector it owns
+at any depth, and gives a shared static reference to it. Its methods that take
+`&self` work on it as on any other value.
+
+```witchy
+import vec
+
+type Node:
+    weight: F64
+    kids: Vec<Node>
+
+const TREE: &'static Node = static(allocator):
+    let mut root = Node(1.5, Vec.new())
+    if let Err(node) = root.kids.push_mut(&allocator, Node(0.5, Vec.new())):
+        static error "no room"
+    return root.freeze()
+
+const LEAVES: U64 = TREE.kids.len()
+```
+
+Nothing frozen is ever changed, moved out of or discarded: only a shared
+reference to it exists. In an initializer `freeze` always means this, even for
+a type with a method of that name. A frozen vector keeps the capacity it says it had, but
+only its elements are in the program. What one constant froze can be used by
+another. A value frozen once is one object, however many frozen values refer
+to it. Two values cannot refer to each other, so store such edges as indices.
+
+The Wasm build of a program that only reads frozen storage needs no allocator.
+
+A compiled [regular expression](../packages/regex/README.md#patterns-in-constants)
+is such a value.
 
 ## Embedded files
 
@@ -136,8 +172,10 @@ code can still discard a `Vec<String>` when `String.discard` is runtime-only.
 The same ownership and proof obligations apply in both phases.
 
 Only the initializer can request a static allocator, freeze a vector or
-issue a static error. Host operations, tasks, foreign calls, floating-point
-and packed operations are unavailable during evaluation. Early `static if`
+issue a static error. Host operations, tasks, foreign calls and packed
+operations are unavailable during evaluation. A method that `derive` writes
+can run there if all it calls can. Floating-point arithmetic is IEEE 754
+binary64, as it is at run time. Early `static if`
 selection still controls which source is checked.
 
 The compiler limits each checked initializer to 50,000,000 steps, 64 calls on the
@@ -158,4 +196,6 @@ and the [bounded regex example](../tests/fixtures/static-eval/classes.wy).
 The latter supports ASCII ranges and `+`. It compares the same matcher
 with precomputed transition masks and with a compact runtime program.
 The [layout fixture](../tests/fixtures/static-eval/layout.wy) reads frozen
-records, sum variants and an empty slice without a runtime allocator.
+records, sum variants and an empty slice without a runtime allocator. The
+[nested fixture](../tests/fixtures/static-eval/nested.wy) reads a tree, rows of
+different lengths and records that hold text.

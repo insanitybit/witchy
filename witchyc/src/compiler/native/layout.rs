@@ -133,6 +133,26 @@ impl Layout<'_> {
             .ok_or_else(|| error("expected fixed array or record"))
     }
 
+    /// Where a stored value has its parts, with those of each arm of a sum in turn. An arm is
+    /// stored after the tag as `pack_arm` leaves it, which is as it is stored on its own.
+    pub fn frozen_cells(&self, ty: Ty, base: u32, cells: &mut Vec<(usize, usize)>) -> Result<()> {
+        match ty {
+            Ty::Aggregate(_) => {
+                let storage = self.storage(ty)?;
+                for field in &storage.fields { self.frozen_cells(field.ty, base + field.byte_offset, cells)?; }
+            }
+            Ty::Sum(_) => {
+                let payload = if self.zero_arm(ty).is_some() { base } else {
+                    cells.push((base as usize, 8));
+                    base + 8
+                };
+                for &arm in &self.sum(ty)?.arms { self.frozen_cells(arm, payload, cells)?; }
+            }
+            _ => cells.extend(self.storage(ty)?.cells.iter().map(|cell| ((base + cell.offset) as usize, cell.bytes as usize))),
+        }
+        Ok(())
+    }
+
     /// The empty arm of a two-variant sum whose other arm is one non-null pointer.
     pub fn zero_arm(&self, ty: Ty) -> Option<u8> {
         let (empty, payload) = match self.types.sum(ty)?.arms.as_slice() {

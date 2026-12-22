@@ -120,7 +120,7 @@ fn instance_body(source: &mut Function) -> Function {
 fn take_instance(source: &mut Function) -> Function {
     use std::mem::take;
     Function {
-        const_fn: source.const_fn,
+        const_fn: source.const_fn, derived: source.derived,
         definition: source.definition,
         unchecked: source.unchecked,
         type_parameters: Vec::new(),

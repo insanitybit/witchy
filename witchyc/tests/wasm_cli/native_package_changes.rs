@@ -553,3 +553,36 @@ fn a_kept_run_lists_the_slowest_cases_of_the_same_request() {
     assert!(suite.ask(&["--slowest", "0", "--word", "a"]).is_err());
     assert!(suite.ask(&["--word", "--slowest", "2", "a"]).is_err());
 }
+
+/// The program is native, so its frozen variants are laid out for it and not for Wasm, whose tag
+/// is half as wide: nothing here needs the padding that would hide it.
+#[test]
+fn frozen_variants_have_the_layout_of_the_target() {
+    let suite = Suite::new();
+    suite.write("row.wy", "import vec
+
+pub type Row:
+    Empty
+    Full(U32, U32)
+
+pub const ROW: &'static Row = static(allocator):
+    let row = Full(6, 7)
+    return row.freeze()
+");
+    suite.write("test.wy", "import \"row.wy\"
+import testing
+
+test fn reads() -> Result<(), Failure>:
+    match row.ROW:
+        Full(first, second):
+            testing.eq_u64(U32.to_u64(*first), 6)?
+            return testing.eq_u64(U32.to_u64(*second), 7)
+        Empty:
+            return testing.ok(false)
+");
+    let root = fs::canonicalize(&suite.0.0).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_witchyc")).current_dir(&root)
+        .args(["native-package-tests", "test.wy", "out", "--run-private"]).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(String::from_utf8(result.stdout).unwrap(), "ok test.wy::reads\n");
+}

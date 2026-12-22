@@ -11,7 +11,7 @@ impl Vec<U8>:
         return memory.slice_unchecked(&(*vector).data, 0, (*vector).length)
 
     // Lend a prefix whose UTF-8 validity the caller has already established.
-    pub fn as_proved_utf8(vector: &Vec<U8>) -> &str:
+    pub const fn as_proved_utf8(vector: &Vec<U8>) -> &str:
         requires memory.utf8(vector.data, 0, vector.length)
         ensures result.len() == vector.length
         proof:
@@ -19,7 +19,7 @@ impl Vec<U8>:
         let bytes = memory.slice_unchecked(&(*vector).data, 0, (*vector).length)
         return memory.utf8_unchecked(bytes)
 
-    pub fn reserve_utf8_mut(vector: &mut Vec<U8>, allocator: &Allocator, requested: U64) -> Result<(), U64>:
+    pub const fn reserve_utf8_mut(vector: &mut Vec<U8>, allocator: &Allocator, requested: U64) -> Result<(), U64>:
         requires memory.utf8(vector.data, 0, vector.length)
         ensures memory.utf8(vector.data, 0, vector.length)
         ensures vector.length == old(vector.length)
@@ -62,7 +62,7 @@ impl Vec<U8>:
         return input.truncate(length)
 
     // Grow and append typed text, preserving the initialized UTF-8 prefix.
-    pub fn extend_utf8_mut(vector: &mut Vec<U8>, allocator: &Allocator, source: &str) -> Result<(), U64>:
+    pub const fn extend_utf8_mut(vector: &mut Vec<U8>, allocator: &Allocator, source: &str) -> Result<(), U64>:
         requires memory.utf8(vector.data, 0, vector.length)
         ensures memory.utf8(vector.data, 0, vector.length)
         ensures match result:

@@ -1,0 +1,14 @@
+import vec
+
+// A frozen element may refer only to what is frozen too.
+const PARTS: &'static [&'static [U8]] = static(allocator):
+    let mut bytes: Vec<U8> = Vec.new()
+    if let Err(item) = bytes.push_mut(&allocator, 7):
+        static error "no room"
+    let mut parts: Vec<&[U8]> = Vec.new()
+    if let Err(item) = parts.push_mut(&allocator, bytes.as_slice()):
+        static error "no room"
+    return parts.freeze()
+
+fn main():
+    return

@@ -407,6 +407,8 @@ impl Literals {
     fn frozen_address(&mut self, object: &std::sync::Arc<crate::compiler::logical_body::Frozen>) -> u32 {
         if object.bytes.is_empty() { return super::allocator::STACK_HIGH; }
         if let Some(&at) = self.frozen.get(object) { return at; }
+        // What it leads to is placed first, so that every address is known when bytes are written.
+        for (_, _, target) in &object.links { self.frozen_address(target); }
         let base = u64::from(super::allocator::STACK_HIGH);
         let at = (base + self.bytes.len() as u64).next_multiple_of(8);
         let available = self.high.saturating_sub(at);
@@ -426,6 +428,11 @@ impl Literals {
         for (object, &address) in &self.frozen {
             let start = (u64::from(address) - self.high) as usize;
             data[start..start + object.bytes.len()].copy_from_slice(&object.bytes);
+            for (offset, width, target) in &object.links {
+                let address = if target.bytes.is_empty() { super::allocator::STACK_HIGH } else { self.frozen[target] };
+                let at = start + *offset as usize;
+                data[at..at + *width as usize].copy_from_slice(&address.to_le_bytes()[..*width as usize]);
+            }
         }
         data
     }
@@ -672,19 +679,19 @@ fn frozen_literals_are_aligned_shared_and_checked_against_the_linked_region() {
     for heap in [false, true] {
         let mut literals = Literals::new(heap);
         literals.address(&"abc".into());
-        let table = Arc::new(Frozen { name: "WORDS".into(), bytes: vec![1; 24], length: 3 });
+        let table = Arc::new(Frozen { name: "WORDS".into(), bytes: vec![1; 24], length: 3, links: vec![], reach: 0 });
         let start = literals.frozen_address(&table);
         assert_eq!(start % 8, 0);
         assert_eq!(literals.frozen_address(&table), start);
         assert_eq!(literals.bytes, b"abc");
         assert_eq!(literals.limit, u64::from(start) + 24);
-        let narrow = Arc::new(Frozen { name: "BYTE".into(), bytes: vec![255], length: 1 });
+        let narrow = Arc::new(Frozen { name: "BYTE".into(), bytes: vec![255], length: 1, links: vec![], reach: 0 });
         assert_eq!(literals.frozen_address(&narrow), start - 8);
         let packed = literals.frozen_bytes();
         assert_eq!(&packed[..8], &[255, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(&packed[8..], &[1; 24]);
         let available = literals.high as usize - super::allocator::STACK_HIGH as usize - 8;
-        let extra = Arc::new(Frozen { name: "TOO_LARGE".into(), bytes: vec![2; available + 1], length: (available + 1) as u64 });
+        let extra = Arc::new(Frozen { name: "TOO_LARGE".into(), bytes: vec![2; available + 1], length: (available + 1) as u64, links: vec![], reach: 0 });
         literals.frozen_address(&extra);
         assert_eq!(literals.frozen_bytes(), packed);
         assert_eq!(literals.frozen_error.unwrap(),

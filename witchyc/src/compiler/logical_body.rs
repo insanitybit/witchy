@@ -150,12 +150,17 @@ pub(super) enum StaticOp {
     },
 }
 
-/// Initialized, target-encoded, pointer-free elements. Length counts elements.
+/// Initialized, target-encoded elements. Length counts elements. The addresses in `bytes` are
+/// zero, and `links` says where each belongs: offset, width and the object it is of.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, witchy_library_image::Image)]
 pub(super) struct Frozen {
     pub bytes: Vec<u8>,
     pub length: u64,
     pub name: String,
+    pub links: Vec<(u64, u64, std::sync::Arc<Frozen>)>,
+    /// Bytes and links met by following every link, an object reached twice counted twice. The
+    /// evaluator bounds it, so whatever walks or compares objects is bounded too.
+    pub reach: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -384,6 +389,7 @@ pub(super) struct Arm { pub payload: Ty, pub binding: Option<u32>, pub body: Vec
 #[derive(witchy_library_image::Image)]
 pub(super) struct Function {
     pub const_fn: bool,
+    pub derived: bool,
     pub definition: FunctionId,
     pub type_parameters: Vec<TypeParameter>,
     pub calls: Vec<CallEdge>,

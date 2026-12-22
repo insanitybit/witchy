@@ -53,7 +53,7 @@ pub(super) fn nodes(e: &Expr) -> usize {
 }
 
 pub(super) fn check_element(types: &Types, ty: Ty) -> Result<()> {
-    data::publishable(types, ty, false, 0)
+    data::storable(types, ty)
 }
 
 /// Static eligibility follows resolved calls, including operations that this
@@ -112,13 +112,12 @@ impl Visit for Reach {
             | Widen(_)
             | ProofUtf8(_)
             | Signed(..)
+            | Float(..)
             | Not(_)
             | Binary(..)
             | Exchange(..)
             | BoxOp(super::operations::BoxOp::TryGrow, ..) => return,
-            Bits(_, super::operations::Bits::Packed(_), _) | Float(..) => {
-                "floating point and packed operations"
-            }
+            Bits(_, super::operations::Bits::Packed(_), _) => "packed operations",
             Bits(..) => return,
             BoxOp(..) => "pointer, token or box operation",
             _ => "host, console or task operation",
@@ -144,7 +143,7 @@ impl Reach {
 }
 
 fn permitted(f: &Function, (start, end): (u32, u32)) -> Result<()> {
-    if !f.const_fn && constant(&f.name).is_none() {
+    if !f.const_fn && !f.derived && constant(&f.name).is_none() {
         return Err(Diagnostic::new(
             "W0401",
             start as usize..end as usize,
@@ -303,7 +302,7 @@ fn evaluate_with_cache(
     let mut ready = BTreeMap::new();
     let mut retained = 0;
     for (root, f, name, selected) in initializers {
-        data::publishable(&plan.types, f.result, true, 0).map_err(|mut e| {
+        data::publishable(&plan.types, f.result, 0).map_err(|mut e| {
             e.span = f.span.0..f.span.1;
             e
         })?;
@@ -442,6 +441,11 @@ struct Allocation {
     elements: Vec<Data>,
     bytes: usize,
     element: Ty,
+    /// Owned by a value that was frozen: only read from then on, and never released.
+    frozen: bool,
+    /// Cells before this one are known to hold values, so that a slice of them is not looked
+    /// over again each time one is made.
+    full: usize,
 }
 
 struct Machine<'a> {
@@ -461,6 +465,10 @@ struct Machine<'a> {
     live_cells: usize,
     cost: cost::Cost,
     diagnostic_offset: Option<u64>,
+    /// The published form of each frozen allocation, so that an object reached twice is one.
+    sealed: HashMap<usize, Arc<Frozen>>,
+    /// What an earlier constant's object is here, by its address, which `constants` keeps.
+    imported: HashMap<(*const Frozen, Ty), usize>,
     #[cfg(test)]
     fail_after: Option<usize>,
 }
@@ -490,6 +498,8 @@ impl<'a> Machine<'a> {
             live_cells: 0,
             cost: cost::Cost::default(),
             diagnostic_offset: None,
+            sealed: Default::default(),
+            imported: Default::default(),
             #[cfg(test)]
             fail_after: FAIL_AFTER.get(),
         }
@@ -499,7 +509,7 @@ impl<'a> Machine<'a> {
     }
     fn run(&mut self, root: usize, ty: Ty) -> Result<Expr> {
         let result = self.call(root, vec![])?;
-        if self.heap.iter().any(Option::is_some) {
+        if self.heap.iter().flatten().any(|held| !held.frozen) {
             return Err(error(
                 "constant evaluation left a live allocation, discard or freeze its owner",
             ));

@@ -99,7 +99,7 @@ pub type Tree derive(Discard):
     roots: Vec<U32>
 
 impl Tree:
-    pub fn new(allocator: &Allocator) -> Result<Tree, U64>:
+    pub const fn new(allocator: &Allocator) -> Result<Tree, U64>:
         using mut made: Tree = Tree(Vec.new(), Vec.new(), Vec.new(), Vec.new(), Vec.new(), Vec.new()):
             put(&mut made.set_at, allocator, 0)?
             put(&mut made.name_at, allocator, 0)?
@@ -107,23 +107,23 @@ impl Tree:
             put(&mut made.name_at, allocator, 0)?
             return Ok(made)
 
-    pub fn groups(self: &Tree) -> U64:
+    pub const fn groups(self: &Tree) -> U64:
         return (*self).name_at.len() - 1
 
-    pub fn node(self: &Tree, at: U64) -> Node:
+    pub const fn node(self: &Tree, at: U64) -> Node:
         return (*self).nodes[at]
 
-    pub fn set(self: &Tree, at: U64) -> &[U64]:
+    pub const fn set(self: &Tree, at: U64) -> &[U64]:
         let from = U32.to_u64((*self).set_at[at])
         let to = U32.to_u64((*self).set_at[at + 1])
         return (*self).ranges.as_slice().part(from, to)
 
-pub fn put(list: &mut Vec<U32>, allocator: &Allocator, value: U64) -> Result<(), U64>:
+pub const fn put(list: &mut Vec<U32>, allocator: &Allocator, value: U64) -> Result<(), U64>:
     if let Err(_) = list.push_mut(allocator, U32.truncate(value)):
         return Err(MEMORY)
     return Ok(())
 
-pub fn new_node(tree: &mut Tree, allocator: &Allocator, kind: U64, a: U64, b: U64, c: U64) -> Result<U64, U64>:
+pub const fn new_node(tree: &mut Tree, allocator: &Allocator, kind: U64, a: U64, b: U64, c: U64) -> Result<U64, U64>:
     let at = (*tree).nodes.len()
     let node = Node(U32.truncate(kind), U32.truncate(a), U32.truncate(b), U32.truncate(c), U32.truncate(NONE))
     if let Err(_) = (*tree).nodes.push_mut(allocator, node):
@@ -131,7 +131,7 @@ pub fn new_node(tree: &mut Tree, allocator: &Allocator, kind: U64, a: U64, b: U6
     return Ok(at)
 
 // The node of a finished set: a set of one is a character.
-fn set_node(tree: &mut Tree, allocator: &Allocator, set: &Vec<U64>, bytes: Bool) -> Result<U64, U64>:
+const fn set_node(tree: &mut Tree, allocator: &Allocator, set: &Vec<U64>, bytes: Bool) -> Result<U64, U64>:
     let count = set.len()
     if count == 1 && low(set[0]) == high(set[0]):
         if bytes && low(set[0]) > 127:
@@ -168,17 +168,17 @@ pub type Parser<'a>:
     // This pattern's first group: names are its own.
     first_group: U64
 
-fn fail(at: U64, kind: U64) -> U64:
+const fn fail(at: U64, kind: U64) -> U64:
     return (at << 8) | kind
 
-fn space(c: U64) -> Bool:
+const fn space(c: U64) -> Bool:
     if c < 128:
         return c == 32 || (c >= 9 && c <= 13)
     if c == 133 || c == 160 || c == 5760 || (c >= 8192 && c <= 8202):
         return true
     return c == 8232 || c == 8233 || c == 8239 || c == 8287 || c == 12288
 
-fn digit_of(c: U64) -> U64:
+const fn digit_of(c: U64) -> U64:
     if c >= '0' && c <= '9':
         return c - '0'
     if c >= 'a' && c <= 'f':
@@ -187,18 +187,18 @@ fn digit_of(c: U64) -> U64:
         return c - 'A' + 10
     return 16
 
-fn letter(c: U64) -> Bool:
+const fn letter(c: U64) -> Bool:
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 
 impl<'a> Parser<'a>:
-    fn ended(self: &Parser<'a>) -> Bool:
+    const fn ended(self: &Parser<'a>) -> Bool:
         return (*self).at >= (*self).text.len()
 
-    fn has(self: &Parser<'a>, flag: U64) -> Bool:
+    const fn has(self: &Parser<'a>, flag: U64) -> Bool:
         return (*self).flags & flag != 0
 
     // The next scalar, or NONE at the end.
-    fn peek(self: &Parser<'a>) -> U64:
+    const fn peek(self: &Parser<'a>) -> U64:
         let at = (*self).at
         if at >= (*self).text.len():
             return NONE
@@ -207,14 +207,14 @@ impl<'a> Parser<'a>:
             return byte
         return decode_utf8((*self).text, at).value
 
-    fn byte_after(self: &Parser<'a>, ahead: U64) -> U64:
+    const fn byte_after(self: &Parser<'a>, ahead: U64) -> U64:
         let at = (*self).at + ahead
         if at >= (*self).text.len():
             return NONE
         return U8.to_u64((*self).text[at])
 
     // Step over a scalar. False at the end.
-    fn bump(self: &mut Parser<'a>) -> Bool:
+    const fn bump(self: &mut Parser<'a>) -> Bool:
         let at = (*self).at
         if at >= (*self).text.len():
             return false
@@ -225,7 +225,7 @@ impl<'a> Parser<'a>:
         return (*self).at < (*self).text.len()
 
     // Spaces and comments, when they mean nothing.
-    fn skip(self: &mut Parser<'a>):
+    const fn skip(self: &mut Parser<'a>):
         if !self.has(VERBOSE):
             return
         while !self.ended():
@@ -239,12 +239,12 @@ impl<'a> Parser<'a>:
             else:
                 return
 
-    fn bump_skip(self: &mut Parser<'a>) -> Bool:
+    const fn bump_skip(self: &mut Parser<'a>) -> Bool:
         let _ = self.bump()
         self.skip()
         return !self.ended()
 
-    fn take(self: &mut Parser<'a>, word: &str) -> Bool:
+    const fn take(self: &mut Parser<'a>, word: &str) -> Bool:
         let bytes = word.as_bytes()
         for i in 0..bytes.len():
             if self.byte_after(i) != U8.to_u64(bytes[i]):
@@ -252,7 +252,7 @@ impl<'a> Parser<'a>:
         (*self).at = (*self).at + bytes.len()
         return true
 
-    fn decimal(self: &mut Parser<'a>) -> Result<U64, U64>:
+    const fn decimal(self: &mut Parser<'a>) -> Result<U64, U64>:
         while !self.ended() && space(self.peek()):
             let _ = self.bump()
         let start = (*self).at
@@ -274,7 +274,7 @@ impl<'a> Parser<'a>:
         return Ok(value)
 
     // A hexadecimal escape from its letter. HEX_PAIR is set on one written \xNN.
-    fn hex(self: &mut Parser<'a>) -> Result<U64, U64>:
+    const fn hex(self: &mut Parser<'a>) -> Result<U64, U64>:
         let kind = self.peek()
         if !self.bump_skip():
             return Err(fail((*self).at, ESCAPE_ENDED))
@@ -311,7 +311,7 @@ impl<'a> Parser<'a>:
         return Ok(value)
 
     // The set a \p or \P names, from the letter.
-    fn property(self: &mut Parser<'a>, allocator: &Allocator, set: &mut Vec<U64>) -> Result<(), U64>:
+    const fn property(self: &mut Parser<'a>, allocator: &Allocator, set: &mut Vec<U64>) -> Result<(), U64>:
         let start = (*self).at
         let mut negative = self.peek() == 'P'
         if !self.bump_skip():
@@ -348,7 +348,7 @@ impl<'a> Parser<'a>:
         return Ok(())
 
     // The set of \d, \s, \w or a negation of one.
-    fn perl(self: &mut Parser<'a>, allocator: &Allocator, set: &mut Vec<U64>) -> Result<(), U64>:
+    const fn perl(self: &mut Parser<'a>, allocator: &Allocator, set: &mut Vec<U64>) -> Result<(), U64>:
         let start = (*self).at
         let c = self.peek()
         let _ = self.bump()
@@ -366,7 +366,7 @@ impl<'a> Parser<'a>:
         return Ok(())
 
     // Fold and negate what a bracket, or a class in one, holds.
-    fn close_class(self: &Parser<'a>, allocator: &Allocator, set: &mut Vec<U64>, negative: Bool) -> Result<(), U64>:
+    const fn close_class(self: &Parser<'a>, allocator: &Allocator, set: &mut Vec<U64>, negative: Bool) -> Result<(), U64>:
         finish(set)
         self.fold(allocator, set)?
         if negative:
@@ -374,7 +374,7 @@ impl<'a> Parser<'a>:
             negate(set, allocator, most)?
         return Ok(())
 
-    fn fold(self: &Parser<'a>, allocator: &Allocator, set: &mut Vec<U64>) -> Result<(), U64>:
+    const fn fold(self: &Parser<'a>, allocator: &Allocator, set: &mut Vec<U64>) -> Result<(), U64>:
         if !self.has(CASELESS):
             return Ok(())
         if self.has(UNICODE):
@@ -382,7 +382,7 @@ impl<'a> Parser<'a>:
         return add_ascii_cases(set, allocator)
 
     // [:name:] inside a bracket, or nothing read.
-    fn posix(self: &mut Parser<'a>, allocator: &Allocator, set: &mut Vec<U64>) -> Result<Bool, U64>:
+    const fn posix(self: &mut Parser<'a>, allocator: &Allocator, set: &mut Vec<U64>) -> Result<Bool, U64>:
         let start = (*self).at
         if self.byte_after(1) != ':':
             return Ok(false)
@@ -405,7 +405,7 @@ impl<'a> Parser<'a>:
         return Ok(false)
 
     // One end of a range, or a class. A class is added to the set and gives CLASS.
-    fn class_item(self: &mut Parser<'a>, allocator: &Allocator, set: &mut Vec<U64>) -> Result<U64, U64>:
+    const fn class_item(self: &mut Parser<'a>, allocator: &Allocator, set: &mut Vec<U64>) -> Result<U64, U64>:
         let start = (*self).at
         let c = self.peek()
         if c != '\\':
@@ -430,7 +430,7 @@ impl<'a> Parser<'a>:
         return Ok(value)
 
     // An escape that is a character, from after its backslash: a scalar, or an ASSERTION.
-    fn escape(self: &mut Parser<'a>, start: U64) -> Result<U64, U64>:
+    const fn escape(self: &mut Parser<'a>, start: U64) -> Result<U64, U64>:
         let c = self.peek()
         if c >= '0' && c <= '9':
             return Err(fail(start, BACKREFERENCE))
@@ -469,7 +469,7 @@ impl<'a> Parser<'a>:
 
     // After \b: perhaps {start}, {end}, {start-half} or {end-half}. A brace that begins
     // otherwise is a repetition.
-    fn boundary(self: &mut Parser<'a>, start: U64) -> Result<U64, U64>:
+    const fn boundary(self: &mut Parser<'a>, start: U64) -> Result<U64, U64>:
         if self.peek() != '{':
             return Ok(ASSERTION | WORD)
         let brace = (*self).at
@@ -500,7 +500,7 @@ impl<'a> Parser<'a>:
         return Err(fail(brace, BOUNDARY))
 
     // Add a class's character to its set, as a scalar or a byte.
-    fn class_char(self: &Parser<'a>, start: U64, c: U64) -> Result<U64, U64>:
+    const fn class_char(self: &Parser<'a>, start: U64, c: U64) -> Result<U64, U64>:
         let plain = c & 4294967295
         if self.has(UNICODE):
             return Ok(plain)
@@ -511,7 +511,7 @@ impl<'a> Parser<'a>:
         return Ok(plain)
 
     // A bracketed class from its `[`.
-    fn class(self: &mut Parser<'a>, allocator: &Allocator, set: &mut Vec<U64>, depth: U64) -> Result<(), U64>:
+    const fn class(self: &mut Parser<'a>, allocator: &Allocator, set: &mut Vec<U64>, depth: U64) -> Result<(), U64>:
         let open = (*self).at
         if depth > DEEPEST:
             return Err(fail(open, NESTED))
@@ -598,7 +598,7 @@ impl<'a> Parser<'a>:
         return Ok(())
 
     // Flags up to the `:` or `)` after them.
-    fn read_flags(self: &mut Parser<'a>) -> Result<U64, U64>:
+    const fn read_flags(self: &mut Parser<'a>) -> Result<U64, U64>:
         let mut flags = (*self).flags
         let mut seen: U64 = 0
         let mut off = false
@@ -640,7 +640,7 @@ impl<'a> Parser<'a>:
             return Err(fail((*self).at, FLAG))
         return Ok(flags)
 
-    fn name(self: &mut Parser<'a>, tree: &mut Tree, allocator: &Allocator) -> Result<(), U64>:
+    const fn name(self: &mut Parser<'a>, tree: &mut Tree, allocator: &Allocator) -> Result<(), U64>:
         let start = (*self).at
         while !self.ended() && self.peek() != '>':
             if !name_char(self.peek(), (*self).at == start, allocator)?:
@@ -660,7 +660,7 @@ impl<'a> Parser<'a>:
         return (*tree).names.extend_from_slice_mut(allocator, said)
 
     // A group from its `(`. NONE when it only set flags.
-    fn group(self: &mut Parser<'a>, tree: &mut Tree, allocator: &Allocator, depth: U64) -> Result<U64, U64>:
+    const fn group(self: &mut Parser<'a>, tree: &mut Tree, allocator: &Allocator, depth: U64) -> Result<U64, U64>:
         let open = (*self).at
         if depth > DEEPEST:
             return Err(fail(open, NESTED))
@@ -700,7 +700,7 @@ impl<'a> Parser<'a>:
         return new_node(tree, allocator, GROUP, inside, index, 0)
 
     // A count in braces from its `{`, as least and most.
-    fn count(self: &mut Parser<'a>) -> Result<(U64, U64), U64>:
+    const fn count(self: &mut Parser<'a>) -> Result<(U64, U64), U64>:
         let start = (*self).at
         if !self.bump_skip():
             return Err(fail(start, COUNT_UNCLOSED))
@@ -726,7 +726,7 @@ impl<'a> Parser<'a>:
         return Ok((from, most))
 
     // One scalar as a node: with its other cases, and as a byte where it was written as one.
-    fn literal(self: &Parser<'a>, tree: &mut Tree, allocator: &Allocator, start: U64, c: U64) -> Result<U64, U64>:
+    const fn literal(self: &Parser<'a>, tree: &mut Tree, allocator: &Allocator, start: U64, c: U64) -> Result<U64, U64>:
         let plain = c & 4294967295
         if !self.has(UNICODE):
             if c & HEX_PAIR != 0 && plain > 127:
@@ -742,13 +742,13 @@ impl<'a> Parser<'a>:
         self.fold(allocator, &mut set)?
         return set_node(tree, allocator, &set, false)
 
-    fn look(self: &Parser<'a>, tree: &mut Tree, allocator: &Allocator, which: U64) -> Result<U64, U64>:
+    const fn look(self: &Parser<'a>, tree: &mut Tree, allocator: &Allocator, which: U64) -> Result<U64, U64>:
         let mut look = which
         if which >= WORD && !self.has(UNICODE):
             look = which << ASCII_WORD
         return new_node(tree, allocator, LOOK, look, 0, 0)
 
-    fn dot(self: &Parser<'a>, tree: &mut Tree, allocator: &Allocator, start: U64) -> Result<U64, U64>:
+    const fn dot(self: &Parser<'a>, tree: &mut Tree, allocator: &Allocator, start: U64) -> Result<U64, U64>:
         let unicode = self.has(UNICODE)
         if (*self).utf8 && (!unicode || (*self).terminator > 127):
             return Err(fail(start, NOT_UTF8))
@@ -766,7 +766,7 @@ impl<'a> Parser<'a>:
         return set_node(tree, allocator, &set, !unicode)
 
     // One thing to match, of those that are not groups or brackets.
-    fn atom(self: &mut Parser<'a>, tree: &mut Tree, allocator: &Allocator) -> Result<U64, U64>:
+    const fn atom(self: &mut Parser<'a>, tree: &mut Tree, allocator: &Allocator) -> Result<U64, U64>:
         let start = (*self).at
         let c = self.peek()
         if c == '.':
@@ -801,7 +801,7 @@ impl<'a> Parser<'a>:
         return self.literal(tree, allocator, start, value)
 
     // Things one after another, up to a `|`, a `)` or the end.
-    fn sequence(self: &mut Parser<'a>, tree: &mut Tree, allocator: &Allocator, depth: U64) -> Result<U64, U64>:
+    const fn sequence(self: &mut Parser<'a>, tree: &mut Tree, allocator: &Allocator, depth: U64) -> Result<U64, U64>:
         let mut first = NONE
         // The last thing read and the one before it. `last` is NONE after flags.
         let mut last = NONE
@@ -873,7 +873,7 @@ impl<'a> Parser<'a>:
             return Ok(first)
         return new_node(tree, allocator, LIST, first, 0, 0)
 
-    fn choice(self: &mut Parser<'a>, tree: &mut Tree, allocator: &Allocator, depth: U64) -> Result<U64, U64>:
+    const fn choice(self: &mut Parser<'a>, tree: &mut Tree, allocator: &Allocator, depth: U64) -> Result<U64, U64>:
         let first = self.sequence(tree, allocator, depth)?
         if self.peek() != '|':
             return Ok(first)
@@ -886,7 +886,7 @@ impl<'a> Parser<'a>:
         return new_node(tree, allocator, CHOICE, first, 0, 0)
 
 // Whether a node can only match the empty text.
-fn is_nothing(tree: &Tree, at: U64) -> Bool:
+const fn is_nothing(tree: &Tree, at: U64) -> Bool:
     let node = tree.node(at)
     let kind = U32.to_u64(node.kind)
     if kind == EMPTY || kind == LOOK:
@@ -904,7 +904,7 @@ fn is_nothing(tree: &Tree, at: U64) -> Bool:
         return true
     return false
 
-fn combine(left: &Vec<U64>, set: &mut Vec<U64>, operator: U64, allocator: &Allocator) -> Result<(), U64>:
+const fn combine(left: &Vec<U64>, set: &mut Vec<U64>, operator: U64, allocator: &Allocator) -> Result<(), U64>:
     if operator == '&':
         let made = both(left, set, allocator)?
         return become(set, allocator, &made)
@@ -914,7 +914,7 @@ fn combine(left: &Vec<U64>, set: &mut Vec<U64>, operator: U64, allocator: &Alloc
     let made = either(left, set, allocator)?
     return become(set, allocator, &made)
 
-fn link(tree: &mut Tree, at: U64, next: U64):
+const fn link(tree: &mut Tree, at: U64, next: U64):
     let node = (*tree).nodes.cell_mut(at)
     (*node).next = U32.truncate(next)
 
@@ -923,7 +923,7 @@ const HEX_PAIR: U64 = 4294967296
 const ASSERTION: U64 = 8589934592
 const CLASS: U64 = 17179869184
 
-pub fn same(a: &[U8], b: &[U8]) -> Bool:
+pub const fn same(a: &[U8], b: &[U8]) -> Bool:
     if a.len() != b.len():
         return false
     for i in 0..a.len():
@@ -931,7 +931,7 @@ pub fn same(a: &[U8], b: &[U8]) -> Bool:
             return false
     return true
 
-fn name_char(c: U64, first: Bool, allocator: &Allocator) -> Result<Bool, U64>:
+const fn name_char(c: U64, first: Bool, allocator: &Allocator) -> Result<Bool, U64>:
     if c == '_' || (c < 128 && letter(c)):
         return Ok(true)
     if c < 128:
@@ -944,7 +944,7 @@ fn name_char(c: U64, first: Bool, allocator: &Allocator) -> Result<Bool, U64>:
     return Ok(contains(set.as_slice(), c))
 
 // Read one more pattern into a tree.
-pub fn parse(tree: &mut Tree, text: &[U8], allocator: &Allocator, flags: U64, terminator: U64, utf8: Bool) -> Result<(), U64>:
+pub const fn parse(tree: &mut Tree, text: &[U8], allocator: &Allocator, flags: U64, terminator: U64, utf8: Bool) -> Result<(), U64>:
     let mut parser = Parser(text, 0, flags, terminator, utf8, tree.groups())
     let root = parser.choice(tree, allocator, 0)?
     if !parser.ended():

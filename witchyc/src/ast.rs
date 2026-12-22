@@ -327,6 +327,9 @@ pub struct PostconditionArm {
 pub struct Function {
     /// A body checked for both ordinary calls and compile-time evaluation.
     pub const_fn: bool,
+    /// Written by the compiler (by `derive`, or for text literals): it may run at compile time if
+    /// all it calls may, which is looked at only when a constant reaches it.
+    pub derived: bool,
     pub name: String,
     pub generics: Vec<String>,
     /// How many of them, the first, are its impl block's and not its own.
@@ -718,7 +721,7 @@ impl Program {
             }
             match (left, right) {
                 (Declaration::Function(left), Declaration::Function(right)) =>
-                    equal_fields_except!(left, right, Function, [body], const_fn, name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, projections, lifetimes, made),
+                    equal_fields_except!(left, right, Function, [body], const_fn, derived, name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, span, suspends, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, projections, lifetimes, made),
                 _ => false,
             }
         })

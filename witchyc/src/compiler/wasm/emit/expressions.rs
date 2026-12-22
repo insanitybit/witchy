@@ -7,8 +7,11 @@ impl Emitter<'_> {
             Value::Frozen(object) => {
                 out.push(0x41);
                 signed(out, i64::from(self.literals.frozen_address(object)));
-                out.push(0x42);
-                signed(out, object.length as i64);
+                // `&'static T` is an address alone.
+                if matches!(expr.ty, Ty::Borrow { pointee: crate::compiler::wasm::borrow::Pointee::Slice(_), .. }) {
+                    out.push(0x42);
+                    signed(out, object.length as i64);
+                }
             }
             Value::StaticStr(text) => {
                 out.push(0x41);

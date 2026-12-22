@@ -281,12 +281,18 @@ pub(super) fn module_declaring_type(name: &str) -> Option<String> {
     })
 }
 
+/// A declaration without the words that may stand before its `fn`.
+fn unmarked(mut rest: &str) -> &str {
+    for word in ["const ", "pure ", "nopanic "] { rest = rest.strip_prefix(word).unwrap_or(rest); }
+    rest
+}
+
 /// The standard module that declares a public free function of this name (`sort` -> `sort`).
 pub(super) fn module_declaring_function(name: &str) -> Option<String> {
     STANDARD.iter().find_map(|(file, source)| {
-        // `pub fn name(`, with `pure` and `nopanic` between where the function is either.
+        // `pub fn name(`, with `const`, `pure` and `nopanic` between where the function is one.
         let declares = source.lines().any(|line| line.strip_prefix("pub ")
-            .map(|rest| rest.strip_prefix("pure ").unwrap_or(rest)).map(|rest| rest.strip_prefix("nopanic ").unwrap_or(rest))
+            .map(unmarked)
             .and_then(|rest| rest.strip_prefix("fn "))
             .is_some_and(|rest| rest.strip_prefix(name).is_some_and(|after| after.starts_with(['(', '<']))));
         declares.then(|| file.trim_start_matches("wasm-").trim_end_matches(".wy").replace('-', "_"))
@@ -303,7 +309,7 @@ pub(super) fn standard_impl_has(owner: &str, method: &str) -> bool {
         source.lines().any(|line| {
             if let Some(rest) = line.strip_prefix("impl ") { inside = rest.trim_end_matches(':') == owner; return false; }
             if !line.starts_with(' ') && !line.is_empty() && !line.starts_with("//") { inside = false; }
-            inside && line.strip_prefix("    pub fn ").is_some_and(|rest| rest.strip_prefix(method).is_some_and(|after| after.starts_with(['(', '<'])))
+            inside && line.strip_prefix("    pub ").map(unmarked).and_then(|rest| rest.strip_prefix("fn ")).is_some_and(|rest| rest.strip_prefix(method).is_some_and(|after| after.starts_with(['(', '<'])))
         })
     })
 }
@@ -320,8 +326,8 @@ pub(super) fn module_declaring_method(owner: &str, method: &str) -> Option<Strin
                 return false;
             }
             if !line.starts_with(' ') && !line.is_empty() && !line.starts_with("//") { inside = false; }
-            inside && line.trim_start().strip_prefix("pub ").map(|rest| rest.strip_prefix("pure ").unwrap_or(rest)).map(|rest| rest.strip_prefix("nopanic ").unwrap_or(rest))
-                .and_then(|rest| rest.strip_prefix("fn ")).or_else(|| line.strip_prefix("    fn "))
+            inside && line.trim_start().strip_prefix("pub ").map(unmarked)
+                .and_then(|rest| rest.strip_prefix("fn ")).or_else(|| line.strip_prefix("    ").map(unmarked).and_then(|rest| rest.strip_prefix("fn ")))
                 .is_some_and(|rest| rest.strip_prefix(method).is_some_and(|after| after.starts_with(['(', '<'])))
         });
         found.then(|| file.trim_start_matches("wasm-").trim_end_matches(".wy").replace('-', "_"))

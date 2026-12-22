@@ -91,7 +91,7 @@ pub type Program derive(Discard):
 pub fn inst(program: &Program, at: U64) -> Inst:
     return (*program).insts[at]
 
-fn emit(program: &mut Program, allocator: &Allocator, op: U64, out: U64, arg: U64, limit: U64) -> Result<U64, U64>:
+const fn emit(program: &mut Program, allocator: &Allocator, op: U64, out: U64, arg: U64, limit: U64) -> Result<U64, U64>:
     let at = (*program).insts.len()
     if at >= limit:
         return Err(LARGE)
@@ -99,12 +99,12 @@ fn emit(program: &mut Program, allocator: &Allocator, op: U64, out: U64, arg: U6
         return Err(MEMORY)
     return Ok(at)
 
-fn patch(program: &mut Program, at: U64, out: U64, arg: U64):
+const fn patch(program: &mut Program, at: U64, out: U64, arg: U64):
     let place = (*program).insts.cell_mut(at)
     (*place).out = U32.truncate(out)
     (*place).arg = U32.truncate(arg)
 
-pub fn can_be_empty(tree: &Tree, at: U64) -> Bool:
+pub const fn can_be_empty(tree: &Tree, at: U64) -> Bool:
     let node = tree.node(at)
     let kind = U32.to_u64(node.kind)
     if kind == EMPTY || kind == LOOK:
@@ -123,13 +123,13 @@ pub fn can_be_empty(tree: &Tree, at: U64) -> Bool:
     return false
 
 // A split that prefers `first` when greedy.
-fn split(program: &mut Program, allocator: &Allocator, greedy: Bool, first: U64, second: U64, limit: U64) -> Result<U64, U64>:
+const fn split(program: &mut Program, allocator: &Allocator, greedy: Bool, first: U64, second: U64, limit: U64) -> Result<U64, U64>:
     if greedy:
         return emit(program, allocator, SPLIT, first, second, limit)
     return emit(program, allocator, SPLIT, second, first, limit)
 
 // Instructions for a node, going on to `next`. Built from the end, so `next` exists.
-fn build(tree: &Tree, program: &mut Program, allocator: &Allocator, at: U64, next: U64, limit: U64) -> Result<U64, U64>:
+const fn build(tree: &Tree, program: &mut Program, allocator: &Allocator, at: U64, next: U64, limit: U64) -> Result<U64, U64>:
     let node = tree.node(at)
     let kind = U32.to_u64(node.kind)
     let a = U32.to_u64(node.a)
@@ -223,11 +223,11 @@ fn build(tree: &Tree, program: &mut Program, allocator: &Allocator, at: U64, nex
             break
     return Ok(to)
 
-fn route_of(low: U64, high: U64, next: U64) -> U64:
+const fn route_of(low: U64, high: U64, next: U64) -> U64:
     return low | (high << 21) | (next << 42)
 
 // Whether a choice is between plain texts.
-fn are_words(tree: &Tree, children: &Vec<U32>) -> Bool:
+const fn are_words(tree: &Tree, children: &Vec<U32>) -> Bool:
     for child in children:
         let node = tree.node(U32.to_u64(*child))
         if U32.to_u64(node.kind) == LIST:
@@ -255,14 +255,14 @@ type Trie derive(Discard):
     last: Vec<U32>
 
 impl Trie:
-    fn node(self: &mut Trie, allocator: &Allocator) -> Result<U64, U64>:
+    const fn node(self: &mut Trie, allocator: &Allocator) -> Result<U64, U64>:
         put(&mut (*self).first, allocator, NONE)?
         put(&mut (*self).shared, allocator, NONE)?
         put(&mut (*self).last, allocator, NONE)?
         return Ok((*self).first.len() - 1)
 
     // Go from a node by a symbol.
-    fn step(self: &mut Trie, allocator: &Allocator, node: U64, symbol: U64) -> Result<U64, U64>:
+    const fn step(self: &mut Trie, allocator: &Allocator, node: U64, symbol: U64) -> Result<U64, U64>:
         let mut edge = U32.to_u64((*self).shared[node])
         while edge != NONE:
             if U32.to_u64((*self).symbol[edge]) == symbol:
@@ -286,7 +286,7 @@ impl Trie:
         return Ok(child)
 
 // `after`: where to go on after each word.
-fn build_words(tree: &Tree, program: &mut Program, allocator: &Allocator, children: &Vec<U32>, after: &Vec<U32>, limit: U64) -> Result<U64, U64>:
+const fn build_words(tree: &Tree, program: &mut Program, allocator: &Allocator, children: &Vec<U32>, after: &Vec<U32>, limit: U64) -> Result<U64, U64>:
     let mut trie = Trie(Vec.new(), Vec.new(), Vec.new(), Vec.new(), Vec.new(), Vec.new())
     let _ = trie.node(allocator)?
     for w in 0..children.len():
@@ -350,7 +350,7 @@ fn build_words(tree: &Tree, program: &mut Program, allocator: &Allocator, childr
     return Ok(U32.to_u64(place[0]))
 
 // The UTF-8 bytes of a scalar, the first lowest, and how many.
-pub fn encoded(c: U64) -> (U64, U64):
+pub const fn encoded(c: U64) -> (U64, U64):
     if c < 128:
         return (c, 1)
     if c < 2048:
@@ -368,7 +368,7 @@ type Level derive(Discard):
 
 // A byte automaton for scalars: sequences of byte ranges arrive in order, and each shares
 // its first bytes with the one before it. Equal ends are made once.
-fn build_utf8(program: &mut Program, allocator: &Allocator, set: &[U64], next: U64, limit: U64) -> Result<U64, U64>:
+const fn build_utf8(program: &mut Program, allocator: &Allocator, set: &[U64], next: U64, limit: U64) -> Result<U64, U64>:
     let mut levels: Vec<Level> = Vec.new()
     for i in 0..4:
         if let Err(_) = levels.push_mut(allocator, Level(Vec.new(), 0, 0, false)):
@@ -416,7 +416,7 @@ fn build_utf8(program: &mut Program, allocator: &Allocator, set: &[U64], next: U
     return finish_level(program, allocator, &mut levels, 0, first, limit)
 
 // Finish the open ranges from `keep` down, the deepest first.
-fn close_levels(program: &mut Program, allocator: &Allocator, levels: &mut Vec<Level>, keep: U64, next: U64, first: U64, limit: U64) -> Result<(), U64>:
+const fn close_levels(program: &mut Program, allocator: &Allocator, levels: &mut Vec<Level>, keep: U64, next: U64, first: U64, limit: U64) -> Result<(), U64>:
     let mut to = next
     let mut i: U64 = 4
     while i > keep:
@@ -439,7 +439,7 @@ fn close_levels(program: &mut Program, allocator: &Allocator, levels: &mut Vec<L
         (*level).open = false
     return Ok(())
 
-fn finish_level(program: &mut Program, allocator: &Allocator, levels: &mut Vec<Level>, at: U64, first: U64, limit: U64) -> Result<U64, U64>:
+const fn finish_level(program: &mut Program, allocator: &Allocator, levels: &mut Vec<Level>, at: U64, first: U64, limit: U64) -> Result<U64, U64>:
     let level = levels.cell_mut(at)
     let count = (*level).routes.len()
     // The same node, if this set has it: the latest few are where repeats are.
@@ -474,7 +474,7 @@ fn finish_level(program: &mut Program, allocator: &Allocator, levels: &mut Vec<L
 
 // Divide the symbols into classes, and point ONE and MANY at them. False when there are
 // more classes than a byte can number.
-fn classify(tree: &Tree, program: &mut Program, allocator: &Allocator) -> Result<Bool, U64>:
+const fn classify(tree: &Tree, program: &mut Program, allocator: &Allocator) -> Result<Bool, U64>:
     // Every set that has to be told from the rest, one after another: the tree's own, the
     // characters, then those of the assertions.
     let mut sets: Vec<U64> = Vec.new()
@@ -688,11 +688,11 @@ pub fn to_left(kind: U64) -> U64:
 pub fn to_right(kind: U64) -> U64:
     return if kind == WORD_LAST: IS_WORD else: 0
 
-fn in_set(sets: &Vec<U64>, set_at: &Vec<U32>, s: U64, c: U64) -> Bool:
+const fn in_set(sets: &Vec<U64>, set_at: &Vec<U32>, s: U64, c: U64) -> Bool:
     return set.contains(sets.as_slice().part(U32.to_u64(set_at[s]), U32.to_u64(set_at[s + 1])), c)
 
 // Which interval of `from` a scalar is in.
-pub fn interval_of(program: &Program, c: U64) -> U64:
+pub const fn interval_of(program: &Program, c: U64) -> U64:
     let mut from: U64 = 0
     let mut to = (*program).from.len()
     while to - from > 1:
@@ -704,7 +704,7 @@ pub fn interval_of(program: &Program, c: U64) -> U64:
     return from
 
 // The class of a scalar, in scalar mode.
-pub fn class_of(program: &Program, c: U64) -> U64:
+pub const fn class_of(program: &Program, c: U64) -> U64:
     return U32.to_u64((*program).from[interval_of(program, c)]) >> CLASS_SHIFT
 
 pub type Symbol:
@@ -779,10 +779,10 @@ pub fn holds(look: U64, before: U64, after: U64) -> Bool:
         return !left
     return !right
 
-fn empty_program(bytes: Bool, terminator: U64) -> Program:
+const fn empty_program(bytes: Bool, terminator: U64) -> Program:
     return Program(Vec.new(), 0, 0, bytes, 0, 0, 0, terminator, Vec.new(), Vec.new(), 0, 0, Vec.new(), Vec.new(), Vec.new(), false, NONE, NONE, false)
 
-fn compile_as(tree: &Tree, allocator: &Allocator, bytes: Bool, terminator: U64, limit: U64, inner: U64) -> Result<Program, U64>:
+const fn compile_as(tree: &Tree, allocator: &Allocator, bytes: Bool, terminator: U64, limit: U64, inner: U64) -> Result<Program, U64>:
     using mut program: Program = empty_program(bytes, terminator):
         program.patterns = (*tree).roots.len()
         program.groups = tree.groups()
@@ -822,7 +822,7 @@ const TOO_MANY: U64 = 255
 
 // `split_scalars`: let an empty match fall inside a scalar, as a search over bytes may.
 // `inner`: a node of the outermost list, for `lead`, or NONE.
-pub fn compile(tree: &Tree, allocator: &Allocator, split_scalars: Bool, terminator: U64, limit: U64, inner: U64) -> Result<Program, U64>:
+pub const fn compile(tree: &Tree, allocator: &Allocator, split_scalars: Bool, terminator: U64, limit: U64, inner: U64) -> Result<Program, U64>:
     // Symbols that are scalars give the same answers, but for empty matches inside one.
     let mut bytes = terminator > 127
     if split_scalars:

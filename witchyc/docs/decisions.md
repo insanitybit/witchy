@@ -8499,7 +8499,7 @@ The [Cores guide](cores.md) describes the public operations.
   failure. Deterministic resource limits stop compilation.
 - `Vec.freeze()` consumes the vector in the initializer and publishes just
   its initialized prefix. Require immutable Copy elements with no references,
-  including inside sealed representations. Encode fields at target offsets
+  including inside sealed representations (since widened: "Frozen values that own storage"). Encode fields at target offsets
   and clear padding. Emit one aligned object for repeated reads of a frozen
   slice. The Wasm data region is writable at the machine level, so Witchy
   permits only shared access. No runtime allocator grant is needed to read it.
@@ -9158,3 +9158,34 @@ What a build takes in besides Witchy source. The whole design, with build script
 - **Output is replaced as a whole, but a file nobody generated stops it.** `output = "src"` in a mistaken manifest
   would otherwise delete a project's source. Paths the manifest names are refused before the script runs.
 - **`grimoire generate --check` ignores the stamp.** A skipped run cannot show that a script is reproducible.
+
+## Frozen values that own storage (2026-12-22)
+
+What `witchy-generic/STATIC-EVALUATION-DESIGN.md` had deferred: references inside frozen elements, text, and a
+regex a constant can hold.
+
+- **`freeze()` on any owned value gives `&'static T`, vectors and all.** No second form of each library type was
+  needed (a `Regex` of slices beside the `Regex` of vectors), nor a `static fn` for libraries: a client freezes
+  what the ordinary constructor returned. It is sound because a shared reference already forbids what would be
+  wrong with memory no allocator gave: to change it, move out of it or end it. A type changed through `&` (`Cell`), and any
+  that holds a pointer, box, token or capability, is refused by its structure.
+- **A frozen object holds zeros where addresses go, and a list of what belongs there.** Native makes relocations of
+  them, Wasm fills them in when the module is laid out. An owner frozen once is one object. Each object counts all
+  that following its links would meet, up to 16 MiB, so a small program cannot make the compiler walk 2^40 paths.
+- **Only cells that hold a value are published.** A vector keeps its capacity as a number: nothing can use the spare
+  room through a shared reference.
+- **Wasm needs the heap for making and ending storage, not for reading it.** A program that only reads frozen
+  vectors used to import the allocator, which its `main` did not grant.
+- **Methods `derive` writes may run in a constant if all they call may.** They cannot be `const fn`: a record that
+  holds a file derives `Discard` too.
+- **Floating point is evaluated.** It is IEEE 754 binary64 in both places, and a NaN is the canonical one, which
+  is all `F64.bits` ever shows. Packed operations still are not.
+- **Cells known to be full are remembered.** Every `v[i]` makes a slice of the vector, and the evaluator looked over
+  all of it each time: `\w` alone took more than the 50 million steps. The limit did not change.
+- **Two values cannot refer to each other.** Freezing consumes a value, so it can lead only to what was frozen before it.
+  Graphs with cycles keep using indices.
+- **A constant is laid out by the target's own rules, not a copy of them.** Two faults were found here. `grimoire test`
+  evaluated constants for Wasm and then built them natively, so a frozen variant, whose tag is wider there,
+  was read wrong in a native test: the target is now an argument that cannot be left out. And the evaluator put each field of
+  a native variant in a word of its own, where the program packs them: `Three(U32, U32, U64)` read back wrong in every
+  native build. Each backend now says where the parts of each arm are, and which sums are only an address that may be null.

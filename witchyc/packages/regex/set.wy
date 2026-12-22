@@ -7,23 +7,23 @@ import "ucd_fold.wy"
 
 pub const MOST: U64 = 1114111
 
-pub fn low(range: U64) -> U64:
+pub const fn low(range: U64) -> U64:
     return range >> 32
 
-pub fn high(range: U64) -> U64:
+pub const fn high(range: U64) -> U64:
     return range & 4294967295
 
-pub fn add(set: &mut Vec<U64>, allocator: &Allocator, from: U64, to: U64) -> Result<(), U64>:
+pub const fn add(set: &mut Vec<U64>, allocator: &Allocator, from: U64, to: U64) -> Result<(), U64>:
     if let Err(_) = set.push_mut(allocator, (from << 32) | to):
         return Err(1)
     return Ok(())
 
-pub fn add_all(set: &mut Vec<U64>, allocator: &Allocator, other: &Vec<U64>) -> Result<(), U64>:
+pub const fn add_all(set: &mut Vec<U64>, allocator: &Allocator, other: &Vec<U64>) -> Result<(), U64>:
     for range in other:
         add(set, allocator, low(*range), high(*range))?
     return Ok(())
 
-pub fn finish(set: &mut Vec<U64>):
+pub const fn finish(set: &mut Vec<U64>):
     let mut ordered = true
     for i in 1..set.len():
         if high(set[i - 1]) + 1 >= low(set[i]):
@@ -44,7 +44,7 @@ pub fn finish(set: &mut Vec<U64>):
             set[kept] = next
     set.truncate_mut(kept + 1)
 
-pub fn contains(set: &[U64], c: U64) -> Bool:
+pub const fn contains(set: &[U64], c: U64) -> Bool:
     let mut from: U64 = 0
     let mut to = set.len()
     while from < to:
@@ -56,7 +56,7 @@ pub fn contains(set: &[U64], c: U64) -> Bool:
     return from < set.len() && low(set[from]) <= c
 
 // Everything up to `most` that is not in the set.
-pub fn negated(set: &Vec<U64>, allocator: &Allocator, most: U64) -> Result<Vec<U64>, U64>:
+pub const fn negated(set: &Vec<U64>, allocator: &Allocator, most: U64) -> Result<Vec<U64>, U64>:
     let mut made: Vec<U64> = Vec.with_capacity(allocator, set.len() + 1)?
     let mut at: U64 = 0
     for range in set:
@@ -68,15 +68,15 @@ pub fn negated(set: &Vec<U64>, allocator: &Allocator, most: U64) -> Result<Vec<U
     return Ok(made)
 
 // Put one set in the place of another.
-pub fn become(set: &mut Vec<U64>, allocator: &Allocator, other: &Vec<U64>) -> Result<(), U64>:
+pub const fn become(set: &mut Vec<U64>, allocator: &Allocator, other: &Vec<U64>) -> Result<(), U64>:
     set.clear_mut()
     return add_all(set, allocator, other)
 
-pub fn negate(set: &mut Vec<U64>, allocator: &Allocator, most: U64) -> Result<(), U64>:
+pub const fn negate(set: &mut Vec<U64>, allocator: &Allocator, most: U64) -> Result<(), U64>:
     let made = negated(set, allocator, most)?
     return become(set, allocator, &made)
 
-pub fn both(a: &Vec<U64>, b: &Vec<U64>, allocator: &Allocator) -> Result<Vec<U64>, U64>:
+pub const fn both(a: &Vec<U64>, b: &Vec<U64>, allocator: &Allocator) -> Result<Vec<U64>, U64>:
     let mut made: Vec<U64> = Vec.new()
     let mut i: U64 = 0
     let mut j: U64 = 0
@@ -91,28 +91,28 @@ pub fn both(a: &Vec<U64>, b: &Vec<U64>, allocator: &Allocator) -> Result<Vec<U64
             j += 1
     return Ok(made)
 
-pub fn without(a: &Vec<U64>, b: &Vec<U64>, allocator: &Allocator) -> Result<Vec<U64>, U64>:
+pub const fn without(a: &Vec<U64>, b: &Vec<U64>, allocator: &Allocator) -> Result<Vec<U64>, U64>:
     let rest = negated(b, allocator, MOST)?
     return both(a, &rest, allocator)
 
-pub fn either(a: &Vec<U64>, b: &Vec<U64>, allocator: &Allocator) -> Result<Vec<U64>, U64>:
+pub const fn either(a: &Vec<U64>, b: &Vec<U64>, allocator: &Allocator) -> Result<Vec<U64>, U64>:
     let mut made = without(a, b, allocator)?
     let other = without(b, a, allocator)?
     add_all(&mut made, allocator, &other)?
     finish(&mut made)
     return Ok(made)
 
-fn digit(table: &[U8], at: U64) -> U64:
+const fn digit(table: &[U8], at: U64) -> U64:
     let c = U8.to_u64(table[at])
     if c > 92:
         return c - 49
     return c - 48
 
-fn four(table: &[U8], at: U64) -> U64:
+const fn four(table: &[U8], at: U64) -> U64:
     return digit(table, at) | (digit(table, at + 1) << 6) | (digit(table, at + 2) << 12) | (digit(table, at + 3) << 18)
 
 // The first entry of the fold table at or past a scalar.
-fn fold_entry(table: &[U8], c: U64) -> U64:
+const fn fold_entry(table: &[U8], c: U64) -> U64:
     let mut from: U64 = 0
     let mut to = table.len() / 8
     while from < to:
@@ -124,7 +124,7 @@ fn fold_entry(table: &[U8], c: U64) -> U64:
     return from
 
 // The next scalar that has the same simple folding, or the scalar itself.
-pub fn next_case(c: U64) -> U64:
+pub const fn next_case(c: U64) -> U64:
     let table = folds().as_bytes()
     let at = fold_entry(table, c)
     if at * 8 < table.len() && four(table, at * 8) == c:
@@ -132,7 +132,7 @@ pub fn next_case(c: U64) -> U64:
     return c
 
 // Every scalar that folds as one in the set does.
-pub fn add_cases(set: &mut Vec<U64>, allocator: &Allocator) -> Result<(), U64>:
+pub const fn add_cases(set: &mut Vec<U64>, allocator: &Allocator) -> Result<(), U64>:
     let table = folds().as_bytes()
     let count = set.len()
     for i in 0..count:
@@ -152,7 +152,7 @@ pub fn add_cases(set: &mut Vec<U64>, allocator: &Allocator) -> Result<(), U64>:
     finish(set)
     return Ok(())
 
-pub fn add_ascii_cases(set: &mut Vec<U64>, allocator: &Allocator) -> Result<(), U64>:
+pub const fn add_ascii_cases(set: &mut Vec<U64>, allocator: &Allocator) -> Result<(), U64>:
     let count = set.len()
     for i in 0..count:
         let from = low(set[i])
@@ -167,7 +167,7 @@ pub fn add_ascii_cases(set: &mut Vec<U64>, allocator: &Allocator) -> Result<(), 
     return Ok(())
 
 // A set written by tools/ucd.py: gaps and lengths in base 32, the low digit first.
-pub fn add_table(set: &mut Vec<U64>, allocator: &Allocator, table: &[U8], from: U64, to: U64) -> Result<(), U64>:
+pub const fn add_table(set: &mut Vec<U64>, allocator: &Allocator, table: &[U8], from: U64, to: U64) -> Result<(), U64>:
     let mut at = from
     let mut c: U64 = 0
     while at < to:
