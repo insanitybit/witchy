@@ -10394,6 +10394,9 @@ checking, instance selection, proof obligations and target assembly in
 its own crate. The edit profile leaves the pass crate unchanged when a
 type-checker diagnostic changes. The release and edit profiles use the
 same pass implementation and the same selected optimization sequence.
+The separate Wasm host, fuzz and analysis tools, benchmark crate and
+vendored Cranelift packages remain outside this Cargo workspace. Each
+continues to resolve its own manifest and lockfile.
 This boundary changes Rust rebuild dependencies. It does not change
 Witchy's dispatch or loan rules.
 

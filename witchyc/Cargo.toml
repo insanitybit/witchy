@@ -84,3 +84,15 @@ cranelift-assembler-x64 = { path = "vendor/cranelift-assembler-x64" }
 [workspace]
 members = ["native-passes"]
 default-members = [".", "native-passes"]
+exclude = [
+    "benchmarks/rust",
+    "tools/native-core-fuzz",
+    "tools/native-core-kani",
+    "tools/native-core-miri",
+    "tools/native-global-kani",
+    "tools/native-logic-kani",
+    "tools/native-sandbox-kani",
+    "tools/wasmtime-host",
+    "vendor/cranelift-assembler-x64",
+    "vendor/cranelift-codegen",
+]
