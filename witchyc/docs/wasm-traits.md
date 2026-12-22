@@ -357,7 +357,19 @@ A trait's method has lifetimes as a function does
   `lifetimes/impl-static-*.refused.wy`), since generic code calls it by the trait's
   signature.
 
-Fixtures: `traits/borrows-clause.wy`, `borrows-past.wy`, and `borrows-*.refused.wy`.
+An alias can spell out a method borrow. With
+`type Hold<'a> = &'a U64`, a trait can return `Hold<'x>` and
+its implementation can return `&'r U64` when `'r` is the
+corresponding method parameter. Give every lifetime explicitly
+when switching spellings. Keep the permissions and the order of
+lifetimes after expanding the alias. In particular, an alias for
+`Pair<'b, 'a>` exchanges two slots even if each slot holds a
+reference to a U64. See the [working pair](../tests/fixtures/where/lending-alias-pair.wy)
+and the [refused exchange](../tests/fixtures/where/lending-alias-pair.refused.wy).
+For borrows fixed outside the method, keep one spelling throughout.
+
+Other examples include `traits/borrows-clause.wy`, `borrows-past.wy`
+and `borrows-*.refused.wy`.
 
 ## Methods without a receiver: `T.zero()`
 

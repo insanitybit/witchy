@@ -733,7 +733,8 @@ pub struct Program {
     pub data_bounds: Vec<DataBounds>,
     pub(crate) default_scopes: Vec<DefaultScope>,
     /// Alias equations in method signatures, keyed by the lifted method.
-    /// Compare after formation has supplied the relevant associated types.
+    /// Keep corresponding method regions until formation supplies the
+    /// relevant associated types and the checker compares their origins.
     pub(crate) signature_equations: std::collections::BTreeMap<String, Vec<(Type, Type)>>,
 }
 

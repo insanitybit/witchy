@@ -1,0 +1,18 @@
+import console
+type Hold<'a> = &'a U64
+trait View:
+    fn pick<'x, 'y>(self: &Self, a: &'x U64, b: &'y U64) -> &'x U64
+type Mark:
+    n: U64
+impl View for Mark:
+    fn pick<'r, 's>(self: &Mark, a: Hold<'r>, b: Hold<'s>) -> Hold<'s>:
+        return b
+fn use_view<'i, 'j, V: View>(v: &V, x: &'i U64, y: &'j U64) -> &'i U64:
+    return v.pick(x,y)
+fn main(c: Console<Write>):
+    let mut left: U64 = 42
+    let mut right: U64 = 3
+    let obj = Mark(1)
+    let kept = use_view(&obj,&left,&right)
+    right = 4
+    c.print_int(*kept)

@@ -146,6 +146,22 @@ fn written_out(t: &a::Type, shapes: &Shapes) -> bool {
         a::Type::Union(variants) => variants.iter().filter_map(|(_, t)| t.as_ref()).all(|t| written_out(t, shapes)),
     }
 }
+/// A transparent equation at a method binder. Require an exact expansion
+/// at explicit method lifetimes. A fresh elision or an impl's own region
+/// cannot serve as evidence for a loan in the trait signature.
+pub(super) fn same_lending_alias(left: &a::Type, right: &a::Type, shapes: &Shapes, regions: &a::Lifetimes) -> bool {
+    let mut fresh = 0;
+    let a = explicit_parameter(left, shapes, &mut fresh);
+    let b = explicit_parameter(right, shapes, &mut fresh);
+    if fresh != 0 || a != b || !written_out(&a, shapes) { return false; }
+    let mut written = Vec::new();
+    a.lifetimes_written(&mut written);
+    // A bare generic argument can itself carry loans. In that case
+    // equality above checks the same type slot on both sides.
+    let local = &regions.names[regions.inherited..];
+    written.iter().all(|l| local.contains(l))
+}
+
 /// A type with every alias written out and every elided lifetime given a name of its own, as
 /// `Walk` names them.
 pub(super) fn explicit(t: &a::Type, shapes: &Shapes, counter: &mut usize, depth: usize) -> a::Type {

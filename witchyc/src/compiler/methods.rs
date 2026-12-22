@@ -747,18 +747,25 @@ fn signature_part(left: &a::Type, right: &a::Type, aliases: &BTreeSet<String>,
     if left == right { return true; }
     let alias = |t: &a::Type| matches!(t, a::Type::Named(name, _) if aliases.contains(name));
     if alias(left) || alias(right) {
-        pending.push((left.clone(), right.clone()));
+        // Identically spelled constructors already go through the ordinary
+        // lifetime conformance check. Keep the actual regions on an equation
+        // requiring alias expansion as well.
+        if left.erased() != right.erased() { pending.push((left.clone(), right.clone())); }
         return true;
     }
     match (left, right) {
-        (a::Type::Named(n, xs), a::Type::Named(m, ys)) if n == m && xs.len() == ys.len() =>
-            xs.iter().zip(ys).all(|(x, y)| signature_part(x, y, aliases, pending)),
+        (a::Type::Named(n, xs), a::Type::Named(m, ys)) if n == m => {
+            let input = |t: &&a::Type| !matches!(t, a::Type::Lifetime(_));
+            let mut other = ys.iter().filter(input);
+            xs.iter().filter(input).all(|x| other.next().is_some_and(|y| signature_part(x, y, aliases, pending)))
+                && other.next().is_none()
+        }
         (a::Type::Borrow { mutable: a, inner: x, .. }, a::Type::Borrow { mutable: b, inner: y, .. }) if a == b =>
             signature_part(x, y, aliases, pending),
         (a::Type::Array { element: x, length: n }, a::Type::Array { element: y, length: m }) if n == m =>
             signature_part(x, y, aliases, pending),
         (a::Type::Slice(x), a::Type::Slice(y)) => signature_part(x, y, aliases, pending),
-        _ => false,
+        _ => left.erased() == right.erased(),
     }
 }
 
@@ -797,8 +804,21 @@ fn matches_trait(header: &Header, traits: &BTreeMap<String, Trait>, methods: &mu
         // Callers see only the trait's signature, so they could not be asked to establish more.
         if !method.requires.is_empty() { return Err(refuse(at, "an implementation of a trait method cannot add `requires`")); }
         let mut pending = Vec::new();
+        // Rename only the method's binders. Replacements from the impl
+        // header already live in the caller's scope.
+        let regions = signature.lifetimes.names.len() == method.lifetimes.names.len();
+        if regions && signature.lifetimes.names != method.lifetimes.names {
+            for (declared, given) in signature.lifetimes.names.iter().zip(&method.lifetimes.names) {
+                names.to_mut().insert(declared.clone(), a::Type::Lifetime(given.clone()));
+            }
+        }
         let mut same = |wanted: &a::Type, given: &a::Type| {
-            signature_part(&for_type(wanted, &names).erased(), &given.erased(), aliases, &mut pending)
+            let applied = for_type(wanted, &names);
+            if regions {
+                signature_part(&applied, given, aliases, &mut pending)
+            } else {
+                signature_part(&applied.erased(), &given.erased(), aliases, &mut pending)
+            }
         };
         if signature.parameters.len() != method.parameters.len()
             || !signature.parameters.iter().zip(&method.parameters).all(|((_, wanted), (_, given))| same(wanted, given))

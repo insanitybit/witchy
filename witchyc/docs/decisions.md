@@ -10544,8 +10544,19 @@ Reject no progress and limit depth to 32 layers. Recheck the complete
 set in source order for the method table and coherence. A signature
 equation deferred until transparent aliases can be expanded still
 requires equal types. Comparing only the erased representation of
-an alias that carries a loan would lose an origin. Keep that case
-restricted to matching spellings until origin comparison covers it.
+an alias that carries a loan would lose an origin.
+
+When a signature switches between a borrowing alias and its
+expansion, align the method binders by position before substituting.
+Do not rename the lifetimes already in a replacement from the impl.
+Keep both parts of the equation through lifting. Require the same
+semantic type and the same explicit expansion at method lifetimes
+or identical type slots. Reject a fresh elision, a lifetime from the
+impl header or an unresolved expansion at this boundary. The ordinary
+whole-method lifetime check still applies. The
+[alias equations](../type-model/Transparent.lean) account for the
+declaring context, premises and normal form. They assume an environment
+of resolved names and a correspondence between the two sets of binders.
 
 Form the complete type before freezing a constant. This includes
 projected defaults of a record with owned fields and inferred lengths

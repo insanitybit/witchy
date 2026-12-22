@@ -191,11 +191,10 @@ pub(super) fn declarations(
         let predicates = requirements(&mut layouts, definition, &f.generics, &f.bounds, &f.predicates)?;
         if !program.signature_equations.is_empty() && let Some(equations) = program.signature_equations.get(&f.name) {
             for (left, right) in equations {
-                let wanted = layouts.ty_in(left, definition, &f.generics)?;
-                let given = layouts.ty_in(right, definition, &f.generics)?;
-                // These equations were collected after erasing regions.
-                // A borrowing alias needs a separate origin comparison.
-                if wanted != given || layouts.carries(wanted) {
+                let wanted = layouts.ty_in(&left.erased(), definition, &f.generics)?;
+                let given = layouts.ty_in(&right.erased(), definition, &f.generics)?;
+                if wanted != given || (layouts.carries(wanted)
+                    && !super::declared::same_lending_alias(left, right, &shapes, &f.lifetimes)) {
                     return Err(Diagnostic::new("W0401", f.span.clone(), crate::compiler::methods::WRONG_SIGNATURE));
                 }
             }

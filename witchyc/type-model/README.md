@@ -517,6 +517,28 @@ name and a scalar kind, and remove or duplicate a row. The transcript
 checks these observations before layout erasure. The Rust parser and
 the correspondence between source names and model indices remain trusted.
 
+## Transparent aliases in a method signature
+
+[Transparent.lean](Transparent.lean) gives a declarative relation and
+a bounded normalizer for direct terms and chains of aliases applied to
+terms. An alias body forms in its own scope. Its caller must supply
+well-kinded arguments and the substituted premises. Equal parts must
+both resolve to the same term. Two failures never count as an equality.
+The normalizer is sound and yields the unique result of any derivation
+given sufficient fuel. The same correspondence holds for ordered lists
+of signature parts. The common term stays well-kinded and equal under
+a valid substitution. For a reference, equality preserves the borrow
+constructor, lifetime and element term.
+
+[TransparentGrid.lean](TransparentGrid.lean) reconstructs three
+equations for each of 384 methods with two lifetime parameters.
+Rust reports the lifted equations before erasure and its decision.
+Forty-eight cases agree on acceptance and 336 on refusal. Six checks
+change an origin, permission, alias or decision, or remove or duplicate
+a row. The model assumes the resolved declaration environment and
+corresponding slots. Source lifting, checking an actual body and
+tracking the resulting loans at runtime are separate obligations.
+
 ## Projected arguments of a generic method
 
 [Method.lean](Method.lean) checks a provider selected by receiver,

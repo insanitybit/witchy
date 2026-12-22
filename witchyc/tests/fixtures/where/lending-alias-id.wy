@@ -1,0 +1,16 @@
+import console
+type AsIs<V> = V
+trait Through:
+    fn pass<T>(self: &Self, x: AsIs<T>) -> AsIs<T>
+type Mark:
+    n: U64
+impl Through for Mark:
+    fn pass<U>(self: &Mark, x: U) -> U:
+        return x
+fn apply<'a, T: Through>(t: &T, arg: &'a U64) -> &'a U64:
+    return t.pass(arg)
+fn main(c: Console<Write>):
+    let mut n: U64 = 42
+    let mark = Mark(2)
+    let seen = apply(&mark,&n)
+    c.print_int(*seen)

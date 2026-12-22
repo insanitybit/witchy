@@ -269,6 +269,25 @@ for mutation in region receiver slot forward capture kind missing duplicate; do
     grep -q 'invalid defaults transcript' "$dir/defaults-refusal"
 done
 
+t/test rust --incremental --lib compiler::signature_tests::alias_grid -- --ignored --exact --nocapture >"$dir/signature-test" || { tail -30 "$dir/signature-test"; exit 1; }
+grep '^signature-v1 ' "$dir/signature-test" >"$dir/signature-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Transparent.olean" witchyc/type-model/Transparent.lean
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/TransparentGrid.lean "$dir/signature-rust"
+sed "1s/Part<'x>/Part<'y>/" "$dir/signature-rust" >"$dir/signature-origin"
+sed '/^signature-v1 true true true rs 1 1 0 /s/ mut / /' "$dir/signature-rust" >"$dir/signature-permission"
+sed '/^signature-v1 false true true yx 0 0 0 /s/Output/Part/' "$dir/signature-rust" >"$dir/signature-alias"
+sed '/^signature-v1 false false true rs 0 1 0 /s/refuse$/accept/' "$dir/signature-rust" >"$dir/signature-verdict"
+sed '1d' "$dir/signature-rust" >"$dir/signature-missing"
+sed '1p' "$dir/signature-rust" >"$dir/signature-duplicate"
+for mutation in origin permission alias verdict missing duplicate; do
+    if cmp -s "$dir/signature-rust" "$dir/signature-$mutation" ||
+        LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/TransparentGrid.lean "$dir/signature-$mutation" >"$dir/signature-refusal" 2>&1; then
+        echo "signature $mutation mutation missing or accepted" >&2
+        exit 1
+    fi
+    grep -q 'invalid signature transcript' "$dir/signature-refusal"
+done
+
 t/test rust --incremental --lib compiler::traits_tests::capture_evidence::environments -- --ignored --exact --nocapture >"$dir/capture-test" || { tail -12 "$dir/capture-test"; exit 1; }
 grep '^capture-v1 ' "$dir/capture-test" >"$dir/capture-rows"
 LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Capture.lean "$dir/capture-rows"

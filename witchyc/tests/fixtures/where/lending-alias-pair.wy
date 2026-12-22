@@ -1,0 +1,21 @@
+import console
+type Pair<'a, 'b>:
+    x: &'a U64
+    y: &'b U64
+type Flip<'l, 'r> = Pair<'r, 'l>
+trait Choose:
+    fn left<'a, 'b>(self: &Self, v: Flip<'a, 'b>) -> &'b U64
+type Mark:
+    slot: U64
+impl Choose for Mark:
+    fn left<'x, 'y>(self: &Mark, v: Pair<'y, 'x>) -> &'y U64:
+        return v.x
+fn apply<'a, 'b, C: Choose>(t: &C, x: &'a U64, y: &'b U64) -> &'a U64:
+    return t.left(Pair(x, y))
+fn main(c: Console<Write>):
+    let mark = Mark(1)
+    let mut x: U64 = 42
+    let mut y: U64 = 3
+    let seen = apply(&mark,&x,&y)
+    y = 1
+    c.print_int(*seen)
