@@ -13,6 +13,29 @@ use core::{
 static PUBLIC_DIRECTORY_OUTPUT: Global<bool> = Global::new(false);
 static SYNC_ROOT_OUTPUT: Global<bool> = Global::new(false);
 static ROOT_OUTPUT_LINK: Global<bool> = Global::new(false);
+/// Whether main's read root takes paths as the user typed them (manifest
+/// `policy = "user-paths"`): 0 no, 1 yes, 2 no longer, since `Dir.confine`.
+static USER_PATHS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// The launch granted main's read root with `policy = "user-paths"`.
+pub(super) fn grant_user_paths() {
+    USER_PATHS.store(1, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether main's read root still opens any path the user typed.
+pub(super) fn user_paths() -> bool {
+    USER_PATHS.load(core::sync::atomic::Ordering::Relaxed) == 1
+}
+
+/// Whether the launch granted user paths, confined since or not.
+pub(super) fn user_paths_granted() -> bool {
+    USER_PATHS.load(core::sync::atomic::Ordering::Relaxed) != 0
+}
+
+/// `Dir.confine` ran: the read root opens nothing more.
+pub(super) fn end_user_paths() {
+    USER_PATHS.store(2, core::sync::atomic::Ordering::Relaxed);
+}
 
 pub(super) fn enable_public_directory_output() {
     PUBLIC_DIRECTORY_OUTPUT.set(true);
@@ -187,14 +210,25 @@ fn witchy_io_open_data_path(root: c_int, path: &mut [u8], directory: bool) -> c_
 
 /// Open a validated relative path, passed with its NUL, and classify the result.
 /// The path is writable because the data-only traversal consumes separators.
+/// A user's path (`user`) is any path, opened as the operating system resolves it:
+/// from `root`, the startup directory, or from `/`, through `..` and links.
 fn witchy_io_open_rooted(
     root: c_int,
     path: &mut [u8],
     kind: &mut u32,
     error: &mut u8,
     data_only: bool,
+    user: bool,
 ) -> c_int {
-    let fd = if data_only {
+    let fd = if user {
+        match text(path) {
+            Some(path) => super::sys::openat(root, path, CLOEXEC | NONBLOCK),
+            None => {
+                super::errno::set(EINVAL);
+                -1
+            }
+        }
+    } else if data_only {
         witchy_io_open_data_path(root, path, false)
     } else if let Some(path) = text(path) {
         open_checked(root, path, NO_LINK_READ)
@@ -1199,7 +1233,7 @@ fn publish_relative_link(
     path[..=length].copy_from_slice(target.to_bytes_with_nul());
     let mut kind = 0;
     let mut failure = 5;
-    let fd = witchy_io_open_rooted(parent, &mut path[..=length], &mut kind, &mut failure, true);
+    let fd = witchy_io_open_rooted(parent, &mut path[..=length], &mut kind, &mut failure, true, false);
     if fd < 0 {
         return failure;
     }
@@ -1809,7 +1843,18 @@ pub(super) fn open_from(open: Open, base: c_int, path: &[u8], mode: u32, scratch
     scratch[..count].copy_from_slice(path);
     let mut kind = 0;
     let mut code = 5;
-    let opened = if super::grant_path::relative_path(&scratch[1..count], mode) {
+    // Main's read root under `policy = "user-paths"` opens what the user typed, unchecked:
+    // a path the program makes of the user's words. What it opens is checked as any other.
+    let user = source == SLOTS && !write && user_paths();
+    let opened = if user {
+        if scratch[1..count].contains(&0) {
+            code = 2;
+            -1
+        } else {
+            scratch[count] = 0;
+            witchy_io_open_rooted(base, &mut scratch[1..=count], &mut kind, &mut code, false, true)
+        }
+    } else if super::grant_path::relative_path(&scratch[1..count], mode) {
         scratch[count] = 0;
         let alias = if source == SLOTS && !write {
             super::read_aliases::resolve(&scratch[1..count])
@@ -1826,7 +1871,7 @@ pub(super) fn open_from(open: Open, base: c_int, path: &[u8], mode: u32, scratch
             }
             alias => {
                 let (root, skip) = alias.unwrap_or((base, 0));
-                witchy_io_open_rooted(root, &mut scratch[1 + skip..=count], &mut kind, &mut code, mode != 0)
+                witchy_io_open_rooted(root, &mut scratch[1 + skip..=count], &mut kind, &mut code, mode != 0, false)
             }
         }
     } else {

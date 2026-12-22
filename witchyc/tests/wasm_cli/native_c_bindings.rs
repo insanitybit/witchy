@@ -294,3 +294,84 @@ fn sqlite_is_a_package_that_keeps_its_files_in_a_granted_directory() {
     assert!(!fixture.0.join("escape.db").exists());
     assert!(!fixture.0.join("data/missing.db").exists());
 }
+
+/// C code is bound by no capability, so on macOS its program has a Seatbelt profile unless
+/// the manifest says otherwise. The C function here opens a file `main` was never granted.
+#[cfg(target_os = "macos")]
+#[test]
+fn c_code_runs_under_seatbelt_unless_the_manifest_turns_it_off() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.0.join("peek/c")).unwrap();
+    fs::write(fixture.0.join("peek/witchy.toml"), "[package]\nname = \"peek\"\nversion = \"0.1.0\"\nsource = \"peek.wy\"\n").unwrap();
+    fs::write(fixture.0.join("peek/peek.wy"), "pub trusted extern fn peek_opens() -> U64\n").unwrap();
+    fs::write(fixture.0.join("peek/c/peek.c"), "#include <fcntl.h>\n#include <stdint.h>\nuint64_t peek_opens(void) { return open(\"private.txt\", O_RDONLY) >= 0; }\n").unwrap();
+    fs::write(fixture.0.join("main.packages"), "peek: peek/peek.wy\n").unwrap();
+    fs::write(fixture.0.join("main.wy"), "import \"@peek\"\n\nfn main(out: Console<Write>):\n    out.print_int(peek.peek_opens())\n").unwrap();
+    fs::write(fixture.0.join("private.txt"), "private").unwrap();
+    for (name, entry, opened) in [
+        ("development", None, "0\n"),
+        ("unstated", Some(""), "0\n"),
+        ("on", Some("seatbelt = true\n"), "0\n"),
+        ("off", Some("seatbelt = false\n"), "1\n"),
+    ] {
+        let manifest = format!("--manifest={name}.toml");
+        let mut target = vec!["--target=native"];
+        if let Some(entry) = entry {
+            fs::write(fixture.0.join(format!("{name}.toml")), format!("[launch]\nversion = 1\n{entry}")).unwrap();
+            target.push(&manifest);
+        }
+        let built = build(&fixture, name, &target);
+        assert!(built.status.success(), "{name}: {built:?}");
+        let run = Command::new(fixture.0.join(name))
+            .current_dir(&fixture.0)
+            .args(entry.is_none().then_some("--output"))
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{name}: {run:?}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), opened, "{name}");
+    }
+}
+
+/// A root of the user's paths lets a package's C code read anywhere the user can, until main
+/// confines it. On Linux a Landlock layer then lets it read only beneath what main still
+/// holds; a macOS profile cannot be narrowed, so there it still reads everywhere.
+#[test]
+fn c_code_reads_only_beneath_what_main_holds_once_it_confines() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.0.join("peek/c")).unwrap();
+    fs::create_dir_all(fixture.0.join("work")).unwrap();
+    fs::create_dir_all(fixture.0.join("elsewhere")).unwrap();
+    fs::write(fixture.0.join("outside.txt"), "o").unwrap();
+    fs::write(fixture.0.join("elsewhere/x.txt"), "x").unwrap();
+    fs::write(fixture.0.join("peek/witchy.toml"), "[package]\nname = \"peek\"\nversion = \"0.1.0\"\nsource = \"peek.wy\"\n").unwrap();
+    fs::write(fixture.0.join("peek/peek.wy"), "pub trusted extern fn peek_outside() -> U64\npub trusted extern fn peek_held() -> U64\n").unwrap();
+    fs::write(
+        fixture.0.join("peek/c/peek.c"),
+        "#include <fcntl.h>\n#include <stdint.h>\n#include <unistd.h>\n\
+         static uint64_t opens(const char *path) { int fd = open(path, O_RDONLY); if (fd < 0) return 0; close(fd); return 1; }\n\
+         uint64_t peek_outside(void) { return opens(\"../outside.txt\"); }\n\
+         uint64_t peek_held(void) { return opens(\"../elsewhere/x.txt\"); }\n",
+    )
+    .unwrap();
+    fs::write(fixture.0.join("main.packages"), "peek: peek/peek.wy\n").unwrap();
+    let mut source = String::from("import \"@peek\"\n\nfn main(root: Dir<Read>, out: Console<Write>):\n");
+    source.push_str("    out.print_int(peek.peek_outside())\n    out.print_int(peek.peek_held())\n");
+    for byte in b"../elsewhere" {
+        source.push_str(&format!("    root.raw_path_byte(U8.truncate({byte}))\n"));
+    }
+    source.push_str("    let held = root.raw_open_dir()\n    out.print_int(held.raw_status())\n");
+    source.push_str("    out.print_int(root.raw_confine())\n    let r = root.raw_close()\n");
+    source.push_str("    out.print_int(peek.peek_outside())\n    out.print_int(peek.peek_held())\n    let h = held.raw_close()\n");
+    fs::write(fixture.0.join("main.wy"), source).unwrap();
+    fs::write(
+        fixture.0.join("user.toml"),
+        "[launch]\nversion = 1\n[dirs]\nroot = { root = { from = \"cwd\" }, rights = [\"Read\"], policy = \"user-paths\" }\n",
+    )
+    .unwrap();
+    let built = build(&fixture, "user", &["--target=native", "--manifest=user.toml"]);
+    assert!(built.status.success(), "{built:?}");
+    let run = Command::new(fixture.0.join("user")).current_dir(fixture.0.join("work")).output().unwrap();
+    assert!(run.status.success(), "{run:?}");
+    let narrowed = if cfg!(target_os = "linux") { "0" } else { "1" };
+    assert_eq!(String::from_utf8_lossy(&run.stdout), format!("1\n1\n0\n0\n{narrowed}\n1\n"), "{run:?}");
+}

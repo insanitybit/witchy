@@ -5,6 +5,11 @@
 //! are run from `tools/native-sandbox-kani`.
 #![allow(dead_code, unknown_lints, suspicious_runtime_symbol_definitions)]
 
+/// `runtime_abi.rs` reads this from the program.
+fn foreign_code() -> bool {
+    false
+}
+
 #[path = "../../../runtime/native/dir_access.rs"]
 mod dir_access;
 #[path = "../../../runtime/native/endpoint_resolve.rs"]

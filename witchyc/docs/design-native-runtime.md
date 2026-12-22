@@ -16,7 +16,7 @@ The runtime does what a Rust program would do, and nothing more. Four assumption
 
 - **Witchy is memory-safe.** Compiled Witchy code cannot forge a capability or read memory it was not given. The runtime does not defend against a subverted program.
 - **Capabilities confine dependencies.** A malicious package can only use the capability values passed to it. That is enforced by the type checker, not by a process boundary.
-- **Constant-time sandbox setup is allowed.** Installing Landlock rules, a seccomp filter or a Seatbelt profile once at launch costs the same however much I/O follows. It stays as defense in depth. A program granted `Exec` installs none: the programs it starts would inherit it, and macOS refuses a second profile. Like a Rust program, it is confined by its capabilities, and each Witchy program it starts installs its own sandbox.
+- **Constant-time sandbox setup is allowed.** Installing Landlock rules, a seccomp filter or a Seatbelt profile once at launch costs the same however much I/O follows. Landlock and seccomp stay as defense in depth. Seatbelt costs milliseconds for each launch, so by default it is for programs with C code. A program granted `Exec` installs none: the programs it starts would inherit it, and macOS refuses a second profile. Like a Rust program, it is confined by its capabilities, and each Witchy program it starts installs its own sandbox.
 - **No per-operation mediation.** Nothing sits between the program and the kernel on the I/O path: no request channel, no copy, no counter.
 
 Runtime processes are never spawned. A process exists only when the program explicitly runs another program through `Exec`.
@@ -78,7 +78,7 @@ Today each program process sends its I/O through a broker process; in the target
 
 **Launch.** The launcher reads the grant manifest, opens each granted handle, installs the sandbox, then calls `main` with the capabilities. Launcher and program are one process; nothing else runs beside it. Policy checks such as the one-link rule become `fstat` calls at open time.
 
-**Sandbox.** Landlock limits filesystem access to the granted roots and network access to granted ports. Seccomp allows the system calls the runtime uses. On macOS, Seatbelt allows the same paths and endpoints. All of it is installed once, before `main`.
+**Sandbox.** Landlock limits filesystem access to the granted roots and network access to granted ports. Seccomp allows the system calls the runtime uses. All of it is installed once, before `main`. On macOS, a program with a package's C code gets a Seatbelt profile that allows the same paths and endpoints. A program of checked Witchy code alone gets none, and the manifest can choose either way (`[launch] seatbelt`, decision of 2026-12-21). A root of the paths its user names (`policy = "user-paths"`) lets the program read anywhere until it calls `Dir.confine`, which on Linux adds a Landlock layer that reads only beneath the directories it then holds (decision of 2026-12-21, "Main opens the paths its user names").
 
 **Concurrency.** Programs get OS threads. Capabilities may move between threads, and parallel readers share one heap and one set of descriptors. Implemented as `Thread.spawn` and `join` (`import thread`); see "Threads: `Thread.spawn` over a runtime lock" in `docs/decisions.md`.
 
@@ -157,6 +157,6 @@ Steps 1 to 7 are done on macOS and Linux. The inventory above keeps the old file
 
 - **Cooperative tasks and threads:** `tasks.rs` runs tasks on one thread with stack switching. Should Witchy keep this as a library executor on top of threads, like Tokio, or replace it with plain threads?
 - **Wasm host parity:** the Wasmtime host applies its own grants and limits. Should it follow the same rules, or stay a separate, stricter target?
-- **What a compiler or runtime bug exposes:** without a broker, a miscompile can reach anything the sandbox allows. Landlock and Seatbelt still bound it to granted roots and endpoints.
+- **What a compiler or runtime bug exposes:** without a broker, a miscompile can reach anything the sandbox allows. On Linux, Landlock still bounds it to granted roots and endpoints. On macOS, Seatbelt does so only for a program with C code or one whose manifest asks for it. Any other can reach what its user can.
 - **Proofs that mention removed features:** contracts and tests that depend on budgets, snapshots or broker behavior must be found and rewritten.
 - **C bindings:** how a trusted binding states its contract, and how Grimoire packages and reviews C sources, need their own design.

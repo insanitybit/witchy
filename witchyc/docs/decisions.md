@@ -9089,6 +9089,39 @@ there for another form:
 
 `compare-allowlist.txt` lists nothing.
 
+## Seatbelt is for programs with C code (2026-12-21)
+
+- **Context:** whoever runs a Witchy program trusts the program, and does not want to trust its
+  dependencies. A Witchy dependency reaches only the capabilities it is given. In a small C program
+  the Seatbelt call alone took about 4.7 ms (median of 60, on a busy M5 Pro), nearly half of the
+  process's life and most of what separates a small `wgrep` search from Blood's.
+- **Decision:** on macOS a launch installs a profile by default only when the program links a
+  package's C code, which no capability binds. `[launch] seatbelt = true` or `false` in the manifest
+  chooses otherwise. A program granted `Exec` still installs none, and `true` is refused beside it.
+- **Decision:** Linux is unchanged. Landlock stays for every program not granted `Exec`: its rules
+  name open directories, and a later layer can only narrow an earlier one.
+- **Given up:** on macOS a compiler or runtime bug in a program without C code is no longer held to
+  the granted roots and endpoints.
+
+## Main opens the paths its user names (2026-12-21)
+
+- **Context:** a command-line tool takes paths among its other words: `wgrep -w foo ../src
+  /etc/hosts`. Only the program can tell which words are paths. A `[flags]` path argument binds
+  one named flag to one grant, and cannot be combined with a program's own command line. Grep-like
+  programs were held to the startup directory, without `..`, absolute paths or links.
+- **Decision:** `policy = "user-paths"` on `main`'s one `Dir<Read>`, rooted at the startup
+  directory, opens any path as the shell resolves it. What it opens is an ordinary handle, so links
+  and `..` are still refused below it. The program applies "the paths given, else the current
+  directory" itself: whoever runs it trusts it with what they type (see "Seatbelt is for programs
+  with C code").
+- **Decision:** `Dir.confine` ends such a root. On Linux it adds a Landlock layer that reads only
+  beneath the directories the program then holds, so a dependency's C code and a compiler or
+  runtime bug are held to them from then on. It runs before any thread, because a layer binds only
+  the calling thread and those it starts. A macOS profile cannot be narrowed: one installed beside
+  such a root allows reading anywhere.
+- **Given up:** until it confines, the program can read anything its user can; a program that never
+  calls `confine` keeps that for its whole run.
+
 ## Associated outputs retain their trait and arguments (2026-12-20)
 
 A projection in a generic function may select a particular bound with

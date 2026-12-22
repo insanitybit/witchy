@@ -534,6 +534,7 @@ impl Body<'_, '_> {
                     HostOp::Rename => 13,
                     HostOp::RemoveEmptyDir => 17,
                     HostOp::RenameNew => 18,
+                    HostOp::Confine => 27,
                     HostOp::TestFailRename => 23,
                     HostOp::TestRenameCount => 24,
                     HostOp::TestRenameResult => 25,

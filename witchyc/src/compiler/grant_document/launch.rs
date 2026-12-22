@@ -84,6 +84,14 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
         Some(launch) => if let Err(why) = launch_version(launch) { errors.push(why) },
         None => errors.push("a launch manifest starts with `[launch]` and `version = 1`".into()),
     }
+    // Unstated, the runtime decides: macOS installs a profile for a program with C code.
+    if let Some(Value::Bool(install)) = document.get("launch").and_then(|launch| launch.get("seatbelt")) {
+        records.push(vec!["seatbelt".into(), if *install { "on" } else { "off" }.into()]);
+        review.push(format!("on macOS, {} Seatbelt profile, whether or not the program has C code", if *install { "installs a" } else { "installs no" }));
+        if *install && parameters.iter().any(|p| p.ty == "Exec") {
+            errors.push("[launch].seatbelt = true: a program granted Exec installs no profile, since each program it starts would inherit it".into());
+        }
+    }
     // Native path grants never follow a link; `links = false` says so and changes nothing.
     for (key, value) in document.get("paths").into_iter().flatten() {
         if !(key == "links" && *value == Value::Bool(false)) {
@@ -266,8 +274,19 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                 let policy = match table.get("policy") {
                     None => "any",
                     Some(Value::Text(p)) if p == "data-only" => "data-only",
-                    Some(_) => { wrong("`policy` is \"data-only\" (plain data names, no dot components, protected names kept from writes) or absent"); continue }
+                    Some(Value::Text(p)) if p == "user-paths" => "user-paths",
+                    Some(_) => { wrong("`policy` is \"data-only\" (plain data names, no dot components, protected names kept from writes), \"user-paths\" (main opens the paths the user names) or absent"); continue }
                 };
+                if policy == "user-paths" {
+                    // The root opens any path, as the user's shell resolves it: relative ones
+                    // from the startup directory. So its root is that directory, and nothing
+                    // else about it can be chosen.
+                    let plain_cwd = matches!(table.get("root"), Some(Value::Table(t)) if t.len() == 1 && matches!(t.get("from"), Some(Value::Text(f)) if f == "cwd"));
+                    if ty != "Dir<Read>" || !plain_cwd || table.keys().any(|k| !matches!(k.as_str(), "root" | "rights" | "policy")) {
+                        wrong("`policy = \"user-paths\"` is for a `Dir<Read>` with `root = { from = \"cwd\" }`, and nothing else");
+                        continue;
+                    }
+                }
                 if public_lock.is_some() && code != "read" && policy != "data-only" {
                     wrong("a writable public lock requires `policy = \"data-only\"`");
                     continue;
@@ -280,7 +299,11 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                     Some(value) => match resolve(&mut flags, name, value, Want::Within) { Ok(w) => Some(w), Err(why) => { wrong(&format!("within: {why}")); continue } },
                 };
                 let shown_root = match &within { Some(w) if root.0 == "arg" => format!("the directory given as --{} (restricted to {})", root.1, w.2), _ => root.2.clone() };
-                review.push(format!("{name}: {ty} at {shown_root}{}", if policy == "data-only" { ", data-only names" } else { "" }));
+                review.push(format!("{name}: {ty} at {shown_root}{}", match policy {
+                    "data-only" => ", data-only names",
+                    "user-paths" => ", and any path the user names, until main confines it",
+                    _ => "",
+                }));
                 let (wk, wv) = within.map(|w| (w.0, w.1)).unwrap_or(("-".into(), "-".into()));
                 let mut record = vec!["dir".into(), code.into(), policy.into(), root.0, root.1, wk, wv];
                 if let Some(ms) = lock {
@@ -677,6 +700,9 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
     if dirs.len() > 1 && records.iter().any(|r| r[0] == "dir" && r[2] == "data-only") {
         errors.push("a data-only directory is the executable's one directory grant".into());
     }
+    if dirs.len() > 1 && records.iter().any(|r| r[0] == "dir" && r[2] == "user-paths") {
+        errors.push("a user-paths directory is the executable's one directory grant".into());
+    }
     if !records.iter().any(|r| r[0] == "locked-dir") && records.iter().any(|r| r[0] == "locked-link") {
         errors.push("link-in-locked-directory requires a directory with lock-ms".into());
     }
@@ -735,6 +761,35 @@ mod tests {
     fn planned(text: &str, parameters: &[Parameter]) -> Result<String, String> {
         plan(&parse(text).map_err(|e| e.to_string())?, parameters, DIGEST)
             .map(|p| String::from_utf8(p.wire).unwrap()).map_err(|e| e.join("\n"))
+    }
+
+    #[test]
+    fn a_manifest_can_choose_the_macos_profile() {
+        let plan = |entry: &str, ty: &str, grant: &str| planned(&format!("[launch]\nversion = 1\n{entry}{grant}"), &[parameter("x", ty)]);
+        let out = |entry: &str| plan(entry, "Console<Write>", "");
+        assert_eq!(out("").unwrap(), "witchy-launch-plan\t1\t00\noutput\nend\n");
+        assert_eq!(out("seatbelt = true\n").unwrap(), "witchy-launch-plan\t1\t00\nseatbelt\ton\noutput\nend\n");
+        assert_eq!(out("seatbelt = false\n").unwrap(), "witchy-launch-plan\t1\t00\nseatbelt\toff\noutput\nend\n");
+        assert!(out("seatbelt = 1\n").unwrap_err().contains("[launch].seatbelt is a Bool"));
+        assert!(out("landlock = false\n").unwrap_err().contains("[launch].landlock"));
+        let exec = "[exec]\nx = \"/usr/bin\"\n";
+        assert!(plan("seatbelt = true\n", "Exec", exec).unwrap_err().contains("granted Exec installs no profile"));
+    }
+
+    #[test]
+    fn main_can_take_the_paths_its_user_names() {
+        let plan = |grant: &str, ty: &str| planned(&format!("[launch]\nversion = 1\n[dirs]\nroot = {grant}\n"), &[parameter("root", ty)]);
+        let user = "{ root = { from = \"cwd\" }, rights = [\"Read\"], policy = \"user-paths\" }";
+        let wire = plan(user, "Dir<Read>").unwrap();
+        assert!(wire.contains("dir\tread\tuser-paths\tcwd\t.\t-\t-\n"), "{wire}");
+        let refused = "is for a `Dir<Read>` with `root = { from = \"cwd\" }`, and nothing else";
+        assert!(plan(&user.replace("Read", "Write"), "Dir<Write>").unwrap_err().contains(refused));
+        let below = user.replace("from = \"cwd\"", "from = \"cwd\", path = \"src\"");
+        assert!(plan(&below, "Dir<Read>").unwrap_err().contains(refused));
+        let locked = user.replace("\"user-paths\" }", "\"user-paths\", lock-ms = 10 }");
+        assert!(plan(&locked, "Dir<Read>").unwrap_err().contains(refused));
+        let fixed = user.replace("{ from = \"cwd\" }", "\"/data\"");
+        assert!(plan(&fixed, "Dir<Read>").unwrap_err().contains(refused));
     }
 
     #[test]

@@ -872,3 +872,116 @@ fn manifest_identity_binds_a_checked_root() {
     refused(&run(&fixture, "bound", &[]), "data-id");
 }
 
+
+/// Whether macOS confines the running process `pid`.
+fn confined(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn sandbox_check(pid: i32, operation: *const std::ffi::c_char, kind: i32, ...) -> i32;
+    }
+    // SAFETY: with no operation the call takes the process and a zero filter kind.
+    match unsafe { sandbox_check(pid as i32, std::ptr::null(), 0) } {
+        0 => false,
+        1 => true,
+        other => panic!("sandbox_check gave {other}"),
+    }
+}
+
+#[test]
+fn a_program_without_c_code_installs_seatbelt_only_when_its_manifest_asks() {
+    use std::io::{Read, Write};
+    let fixture = Fixture::new();
+    // The program answers one byte, so it is past its launch, then waits for the end of input.
+    let source = "fn main(input: Console<Read>, problem: Stderr):\n    problem.print_int(input.next_byte())\n    problem.print_int(input.next_byte())\n";
+    for (name, entry, expected) in [
+        ("unstated", "", false),
+        ("off", "seatbelt = false\n", false),
+        ("on", "seatbelt = true\n", true),
+    ] {
+        runtime_program(&fixture, name, source, &format!("[launch]\nversion = 1\n{entry}[input]\ninput = {{ stdin = true }}\n[stderr]\nproblem = true\n"));
+        let mut child = Command::new(fixture.0.join(name)).current_dir(&fixture.0)
+            .stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        child.stdin.as_mut().unwrap().write_all(b"a").unwrap();
+        let mut first = [0; 3];
+        child.stderr.as_mut().unwrap().read_exact(&mut first).unwrap();
+        let found = confined(child.id());
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success(), "{name}");
+        assert_eq!(&first, b"97\n", "{name}");
+        assert_eq!(found, expected, "{name}");
+    }
+}
+
+/// A root granted with `policy = "user-paths"` opens what a user types: a path through `..`,
+/// an absolute one (on macOS the temporary directory is itself below the link `/var`) and one
+/// through a link. What it opens reaches only below itself, and `confine` ends the root.
+#[test]
+fn main_opens_the_paths_its_user_names_until_it_confines_its_root() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.0.join("work/plain")).unwrap();
+    fs::create_dir_all(fixture.0.join("elsewhere")).unwrap();
+    fs::write(fixture.0.join("work/inside.txt"), "i").unwrap();
+    fs::write(fixture.0.join("outside.txt"), "o").unwrap();
+    fs::write(fixture.0.join("elsewhere/x.txt"), "x").unwrap();
+    symlink("../elsewhere", fixture.0.join("work/link")).unwrap();
+    let absolute = format!("{}/outside.txt", fixture.0.display());
+    // Each line stages a path and prints the open's status, then the first byte read.
+    let count = std::cell::Cell::new(0);
+    let open = |dir: &str, path: &str| {
+        let n = count.get();
+        count.set(n + 1);
+        let mut text = String::new();
+        for byte in path.bytes() {
+            text.push_str(&format!("    {dir}.raw_path_byte(U8.truncate({byte}))\n"));
+        }
+        text.push_str(&format!("    let f{n} = {dir}.raw_open_file()\n    let s{n} = f{n}.raw_status()\n    out.print_int(s{n})\n    if s{n} == 0:\n        out.print_int(f{n}.raw_read_byte())\n    let c{n} = f{n}.raw_close()\n"));
+        text
+    };
+    let child = |path: &str| {
+        let mut text = String::new();
+        for byte in path.bytes() {
+            text.push_str(&format!("    root.raw_path_byte(U8.truncate({byte}))\n"));
+        }
+        text
+    };
+    let mut source = String::from("fn main(root: Dir<Read>, out: Console<Write>):\n    out.print_int(7)\n");
+    for path in ["inside.txt", "./inside.txt", "../outside.txt", absolute.as_str(), "link/x.txt", "missing.txt", "plain"] {
+        source.push_str(&open("root", path));
+    }
+    source.push_str(&child("plain"));
+    source.push_str("    let plain = root.raw_open_dir()\n    out.print_int(plain.raw_confine())\n    let p = plain.raw_close()\n");
+    source.push_str(&child("link"));
+    source.push_str("    let linked = root.raw_open_dir()\n    out.print_int(linked.raw_status())\n");
+    source.push_str(&open("linked", "x.txt"));
+    source.push_str(&open("linked", "../outside.txt"));
+    let confining = "    out.print_int(root.raw_confine())\n    let r = root.raw_close()\n";
+    source.push_str(confining);
+    source.push_str(&open("linked", "x.txt"));
+    source.push_str("    let l = linked.raw_close()\n");
+    let manifest = "[launch]\nversion = 1\n[dirs]\nroot = { root = { from = \"cwd\" }, rights = [\"Read\"], policy = \"user-paths\" }\n";
+    runtime_program(&fixture, "typed", &source, manifest);
+    let output = Command::new(fixture.0.join("typed")).current_dir(fixture.0.join("work")).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    // Each open's status, and after a success the first byte: 0 opened, 1 missing, 2 refused,
+    // 4 the wrong kind. Confining a directory that is not the root is 4.
+    let expected = [
+        "7", "0", "105", "0", "105", "0", "111", "0", "111", "0", "120", "1", "4",
+        "4", "0", "0", "120", "2", "0", "0", "120",
+    ];
+    let lines = |output: &Output| String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(lines(&output), expected, "{output:?}");
+    // A Seatbelt profile lets such a root read anywhere the user can.
+    runtime_program(&fixture, "sealed", &source, &manifest.replace("version = 1\n", "version = 1\nseatbelt = true\n"));
+    let output = Command::new(fixture.0.join("sealed")).current_dir(fixture.0.join("work")).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(lines(&output), expected, "{output:?}");
+    // Without the policy the same root refuses every path that leaves it or follows a link.
+    let plain = manifest.replace(", policy = \"user-paths\"", "");
+    // It stops at the link, which it cannot open.
+    let status = "    out.print_int(linked.raw_status())\n";
+    let strict_source = format!("{}{status}    let l = linked.raw_close()\n    let r = root.raw_close()\n", &source[..source.find(status).unwrap()]);
+    runtime_program(&fixture, "strict", &strict_source, &plain);
+    let output = Command::new(fixture.0.join("strict")).current_dir(fixture.0.join("work")).output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let strict = lines(&output);
+    assert_eq!(strict, ["7", "0", "105", "2", "2", "2", "2", "1", "4", "4", "2"], "{output:?}");
+}

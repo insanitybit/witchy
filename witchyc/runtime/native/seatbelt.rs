@@ -3,6 +3,7 @@
 use super::sys::{self, Stream};
 use core::ffi::{CStr, c_char, c_int, c_void};
 use core::ptr;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 const READ_ONLY: c_int = 0;
 const WRITE_ONLY: c_int = 1;
@@ -159,11 +160,7 @@ extern "C" fn witchy_confine(
         Stream::stderr().put(c"native sandbox could not reserve the standard streams\n");
         return false;
     }
-    // A program that may start others installs no profile, because each
-    // program it starts would inherit it, and macOS refuses a second profile
-    // to the Witchy programs among them, which install their own. Like a Rust
-    // program, it is confined by the capabilities it holds.
-    if !super::exec_programs::configured() && !install_profile() {
+    if wants_profile() && !install_profile() {
         return false;
     }
     let mut kept = [-1; KEPT];
@@ -180,6 +177,29 @@ extern "C" fn witchy_confine(
 #[unsafe(no_mangle)]
 extern "C" fn witchy_install_sandbox(output: bool, allocator: bool) -> bool {
     witchy_confine(output, allocator, false, -1)
+}
+
+/// What the launch manifest says of the profile: 0 nothing, 1 off, 2 on.
+static CHOICE: AtomicU8 = AtomicU8::new(0);
+
+/// Record the manifest's `seatbelt` entry, before confinement reads it.
+pub(super) fn choose(install: bool) {
+    CHOICE.store(1 + u8::from(install), Ordering::Relaxed);
+}
+
+/// Whether this launch installs a profile. Checked Witchy code reaches only
+/// what its capabilities name, so by default the profile, which costs
+/// milliseconds, is for a program with C code. The manifest can say otherwise.
+///
+/// A program that may start others never installs one, because each program it
+/// starts would inherit it, and macOS refuses a second profile to the Witchy
+/// programs among them that install their own.
+fn wants_profile() -> bool {
+    !super::exec_programs::configured()
+        && match CHOICE.load(Ordering::Relaxed) {
+            0 => super::foreign_code(),
+            choice => choice == 2,
+        }
 }
 
 const PATH_MAX: usize = 1024;
@@ -307,7 +327,8 @@ impl Profile {
         let [listener, read, write, output, staging] = super::net_access::grant_descriptors();
         const READ: &[u8] = b"file-read*";
         const BOTH: &[u8] = b"file-read* file-write*";
-        (read < 0 || self.allow_path(READ, read, true))
+        // A root that takes the user's paths reads anywhere the user can.
+        (if super::dir_access::user_paths_granted() { self.push(b"(allow file-read*)\n") } else { read < 0 || self.allow_path(READ, read, true) })
             && (write < 0 || self.allow_path(BOTH, write, true))
             && (output < 0 || self.allow_path(BOTH, output, true))
             && (staging < 0 || self.allow_path(BOTH, staging, true))

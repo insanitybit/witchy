@@ -205,6 +205,19 @@ impl Dir<Read>:
             return Err(fs_error(code))
         return Ok(inner)
 
+    // Main's root granted with `policy = "user-paths"` opens the paths the user names, as
+    // their shell would: relative ones from the startup directory, `..`, absolute paths and
+    // the links in them. What it opens is an ordinary `Dir` or `File`, which reaches only
+    // below itself. `confine` ends that root before the program gives its dependencies work:
+    // on Linux the program then reads only beneath the directories it holds. Call it before
+    // starting a thread (Io otherwise); another directory is WrongKind. Native only.
+    pub fn confine(dir: Dir<Read>) -> Result<(), FsError>:
+        let code = dir.raw_confine()
+        let closed = dir.raw_close()
+        if code != 0:
+            return Err(fs_error(code))
+        return Ok(())
+
     pub fn dir(dir: &Dir<Read>, path: &str) -> Result<Dir<Read>, FsError>:
         if path.byte_len() == 0:
             return Err(fs_error(2))
