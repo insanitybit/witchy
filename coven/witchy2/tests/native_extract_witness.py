@@ -113,7 +113,24 @@ def seal_installed(coven, root, claim, payload, policy, approval, trust, publish
     return artifact
 
 
-def exercise(extractor, library, export=None, *, payload_size=1 << 20, witness_signer=None, coven=None):
+def sign_installed(coven, root, payload, seed):
+    """The publisher's signature, by the command that a publisher runs."""
+    key = root / "publisher seed"
+    fd = os.open(key, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(seed)
+    (root / "release bundle").write_bytes(payload)
+    signed = subprocess.run([coven, "tuf", "sign-package", "release bundle", "--registry-id", "test",
+                             "--key", key.name, "--out", "release.sig"],
+                            cwd=root, env={"PATH": "/nonexistent"}, capture_output=True, timeout=15)
+    assert (signed.returncode, signed.stdout, signed.stderr) == (0, b"", b""), signed
+    return (root / "release.sig").read_bytes()
+
+
+def exercise(extractor, library, export=None, *, payload_size=1 << 20, witness_signer=None, coven=None, packed=None):
+    """`packed` is a release of lib 1.0.0 to sign and seal through `coven`, in place of a made one."""
+    if packed is not None:
+        payload_size = len(packed)
     suite = "coven-target-1-ml-dsa-87"
     openssl = "/usr/bin/openssl"
     with TemporaryDirectory() as directory:
@@ -131,7 +148,9 @@ def exercise(extractor, library, export=None, *, payload_size=1 << 20, witness_s
         source = b"witchy-package 1\nname lib\nversion 1.0.0\n\npub fn answer() -> U64:\n    return 42\n//"
         assert len(source) <= payload_size <= (1 << 20)
         payload = source + b"x" * (payload_size - len(source))
-        if payload_size < (1 << 20):
+        if packed is not None:
+            payload = packed
+        elif payload_size < (1 << 20):
             # A release of two files: a source, and the text it embeds.
             def embedding(padding):
                 return pack("lib", "1.0.0", {}, "main.wy", {
@@ -156,11 +175,15 @@ def exercise(extractor, library, export=None, *, payload_size=1 << 20, witness_s
         receipt = {"format": "coven-approval-1", "approved_at": now, "envelope": envelope, "assertion": assertion}
         claim = {**base, "suite": suite}
         oracle = SigningOracle(library)
-        publisher, publisher_public = oracle.key()
+        publisher_seed = os.urandom(32)
+        publisher, publisher_public = oracle.key(publisher_seed)
         witness_seed = os.urandom(32)
         witness, witness_public = oracle.key(witness_seed)
         try:
-            signed_source = oracle.signature(publisher, b"coven target publisher ml-dsa-87 v1\0" + wire(claim))
+            if packed is not None:
+                signed_source = sign_installed(coven, root, payload, publisher_seed)
+            else:
+                signed_source = oracle.signature(publisher, b"coven target publisher ml-dsa-87 v1\0" + wire(claim))
             witness_claim = {"approval": pin(wire(receipt)), "attested_at": now + 1,
                              "publisher_signature": pin(signed_source), "release": claim}
             signed_witness = oracle.signature(

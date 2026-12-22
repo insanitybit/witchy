@@ -13,6 +13,23 @@ from time import monotonic, sleep
 from native_extract_witness import exercise
 from native_selector_witness import generate
 
+def lay_out(generated, incoming):
+    """Put a signed generation where `coven tuf publish` takes it, and return its bundle's path."""
+    metadata = incoming / 'metadata'
+    metadata.mkdir(parents=True)
+    active = generated / 'cache-2'
+    for src, repo in (('targets.json','1.targets.json'), ('lib.json','2.lib.json'),
+                      ('snapshot.json','2.snapshot.json'), ('timestamp.json','timestamp.json'),
+                      ('root_history/2.root.json','2.root.json')):
+        (metadata / repo).write_bytes((active / src).read_bytes())
+    target = (generated / 'target').read_bytes()
+    package = incoming / 'targets' / 'lib'
+    package.mkdir(parents=True)
+    path = package / (sha384(target).hexdigest() + '.1.0.0.coven')
+    path.write_bytes(target)
+    return path
+
+
 def check_preparation(worker, extractor, library, packer=None, committer=None, coven=None):
     with TemporaryDirectory() as temporary:
         root = Path(temporary).resolve()
@@ -23,20 +40,12 @@ def check_preparation(worker, extractor, library, packer=None, committer=None, c
         source = root / 'source'
         source.mkdir(mode=0o700)
         incoming = root / 'incoming'
-        metadata = incoming / 'metadata'
-        metadata.mkdir(parents=True)
         active = generated / 'cache-2'
-        for src, repo in (('targets.json','1.targets.json'), ('lib.json','2.lib.json'),
-                          ('snapshot.json','2.snapshot.json'), ('timestamp.json','timestamp.json'),
-                          ('root_history/2.root.json','2.root.json')):
-            (metadata / repo).write_bytes((active / src).read_bytes())
         (source / 'initial-root.json').write_bytes((generated / 'root').read_bytes())
         (source / 'release-trust.json').write_bytes((generated / 'trust').read_bytes())
         target = (generated / 'target').read_bytes()
-        target_name = sha384(target).hexdigest() + '.1.0.0.coven'
-        package = incoming / 'targets' / 'lib'
-        package.mkdir(parents=True)
-        (package / target_name).write_bytes(target)
+        published_target = lay_out(generated, incoming)
+        package, target_name = published_target.parent, published_target.name
         pins = ['sha384:' + sha384((generated / name).read_bytes()).hexdigest() for name in ('root', 'trust')]
         published = root / 'published'
         published.mkdir()
