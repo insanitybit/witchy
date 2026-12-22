@@ -134,6 +134,21 @@ own filter), with the compiler built there and fresh Lean 4.36.0 checks
   (`array-index-order.wy`, `array-large-frame.refused.wy`), which docs/native-backend.md
   covers: "Native Linux currently implements a smaller subset."
 
+### Build inputs and static evaluation
+
+On 2026-12-22, on `269fc5a9`, in the same kind of container with four CPUs and Lean 4.37.0:
+both installers complete, and against the programs they installed the staging, build script,
+pack, embedded release and C review witnesses pass as an ordinary user. All 7 `static-eval`
+fixtures pass, and of the 243-fixture sample used for x86-64 (below) 236 pass, 5 are
+unsupported (launch flags) and 2 have no expected output.
+
+Building there is slow: 4 min 30 s for the compiler, about 18 minutes for Coven and 1 min 40 s
+for Grimoire. The ready proof checker is built only on macOS, so on Linux each build starts
+Lean afresh and proves the library again, and `WITCHY_PROOF_CACHE` is not used, since its
+entries are tied to a ready checker. `web_publish_native.wy` took 27 to 29 s there whether or
+not it had been built before, against 0.2 s on the Mac with the ready checker and 9 to 10 s
+without it. (Other checks were running in the container at the time.)
+
 ### After the supervisor was removed
 
 The supervisor of connection workers is gone (`docs/decisions.md`, "No supervisor"). On the
@@ -225,7 +240,11 @@ glibc still calls on x86-64, so `@sqlite3` could not open a database there.
 The fixtures were run there by `scripts/native-qualify.py`: `static-eval` whole, and every
 eighteenth of the others that are not trap fixtures. The five unsupported ones ask for launch
 flags native programs do not take. The one failure was a refusal whose expected message was
-out of date on every host, since corrected. `grimoire/install-native` also completed there.
+out of date on every host, since corrected. `grimoire/install-native` also completed there,
+and so did `coven/install-native` with its SQLite workers (2 h 25 min under emulation, with a
+stand-in for `mbx` that supplied one cross-built helper).
 
-The rest of the corpus and the HTTP harnesses have not run on x86-64, and nothing here
-measures speed. That needs an x86-64 machine; the commands are those used for ARM64.
+Testing on x86-64 stopped there on 2026-12-22: emulation is too slow, and deployment is
+assumed to be on ARM64. The witnesses above used tools built one by one, not the installed
+ones. The rest of the corpus and the HTTP harnesses have not run on x86-64, and nothing here
+measures speed. Finishing needs an x86-64 machine; the commands are those used for ARM64.
