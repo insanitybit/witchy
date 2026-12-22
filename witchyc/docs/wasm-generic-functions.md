@@ -492,6 +492,12 @@ Call `valid(&minimum)` for a local value of a type implementing
 the loan until the last use of the view. The shared helper is written
 once. Its calls to `accepts` still go through the view.
 
+With `rules: [&dyn Rule; 2]`, you can call `valid(rules[i])` directly.
+An [array of views](../tests/fixtures/dynamic/list.wy) can hold rules
+provided by different modules. A closure can
+[borrow the array](../tests/fixtures/dynamic/list-capture.wy).
+The original rules stay lent until the last use of the borrowed views.
+
 Use `&mut dyn Handler` for a unique view. A method declared
 `suspends` may pause even if today's implementation always completes
 immediately. This matters in a `nosuspend` block and through generic

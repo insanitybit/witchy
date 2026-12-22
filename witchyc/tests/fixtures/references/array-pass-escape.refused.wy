@@ -1,0 +1,10 @@
+import console
+fn pass<'a, T: Any>(v: &'a T) -> &'a T:
+    return v
+fn bad() -> &'static U64:
+    let v: U64 = 42
+    let a: [&U64; 1] = [&v]
+    return pass(a[0])
+fn main(console: Console<Write>):
+    let r = bad()
+    console.print_int(*r)

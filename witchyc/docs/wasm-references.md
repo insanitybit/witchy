@@ -347,10 +347,16 @@ for r in &best:
     total += **r
 ```
 
-An array holds references and records that hold them; a `Vec` holds `&` references only. It keeps lent what
-any of its elements borrows, until its last use (`references/array-*.wy`): an index is in
-general known only as the program runs, so the elements' loans are one set. What it still
-refuses:
+An array holds references and records that hold them. A `Vec` holds
+`&` references only. An index can be computed at run time, so an array
+keeps all the elements' loans together until their last use. If the
+elements are shared references, `read(rs[i])` copies the reference
+directly into the argument. The index is evaluated once. A
+[reference returned by the call](../tests/fixtures/references/array-pass-bound.wy)
+keeps its source lent. Writing to the source
+[too early](../tests/fixtures/references/array-pass-return.refused.wy) fails.
+
+These restrictions remain in force.
 
 - Two elements through variable indexes at once. A soundness rule: `a[i]` may be any element, so
   a loan through it is a loan of the whole array. `a[0]` beside `a[1]` is allowed.

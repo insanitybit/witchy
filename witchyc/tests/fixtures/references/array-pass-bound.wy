@@ -1,0 +1,16 @@
+import console
+fn pass<'a, T: Any>(v: &'a T) -> &'a T:
+    return v
+fn read(v: &U64) -> U64:
+    return *v
+
+fn get<'a, T: Any>(rs: &[&'a T; 2]) -> &'a T:
+    return pass(rs[0])
+fn main(console: Console<Write>):
+    let mut a: U64 = 40
+    let b: U64 = 2
+    let rs: [&U64; 2] = [&a, &b]
+    let r = get(&rs)
+    let value = *r
+    a = value + read(&b)
+    console.print_int(a)

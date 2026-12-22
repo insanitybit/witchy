@@ -214,9 +214,11 @@ impl Checker<'_> {
         if !mutable && matches!(expr.kind, a::Expression::Unary("*", _)) && self.hint(expr) == Some(expected) {
             return self.expr_expected(expr, Some(expected));
         }
-        // A reference read out of a record that holds one is passed on as the value it is.
-        if !mutable && matches!(expr.kind, a::Expression::Field(..)) && self.hint(expr) == Some(expected) {
-            return self.expr_expected(expr, Some(expected));
+        // A shared reference copied from a record or fixed array keeps
+        // the aggregate's loans. Check the read (and its index) once.
+        if !mutable && matches!(expr.kind, a::Expression::Field(..) | a::Expression::Index(..))
+            && self.hint(expr) == Some(expected) {
+            return self.expect(expr, expected);
         }
         // A `&mut` held in a record, given where a reference is expected (`self.buffer.len()`,
         // `&mut *cursor.buffer`): reborrowed, not moved out (stage 5).

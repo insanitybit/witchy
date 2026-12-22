@@ -1,0 +1,19 @@
+import console
+fn pass<'a, T: Any>(v: &'a T) -> &'a T:
+    return v
+fn read(v: &U64) -> U64:
+    return *v
+fn next(counter: &mut U64) -> U64:
+    let k = *counter
+    *counter += 1
+    return k
+
+fn main(console: Console<Write>):
+    let mut a: U64 = 40
+    let b: U64 = 2
+    let rs: [&U64; 2] = [&a, &b]
+    let mut counter: U64 = 0
+    let x = pass(rs[next(&mut counter)])
+    let r = *x + read(rs[counter])
+    a = r
+    console.print_int(a)

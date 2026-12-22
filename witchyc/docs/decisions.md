@@ -9361,6 +9361,13 @@ tables as a measurement control. The direct-call strategy had lower
 median times in eight Wasm and six native cases in a C kernel comparison.
 This establishes neither a language ABI nor an end-to-end speedup.
 
+A shared reference stored in a fixed array may be passed by indexing
+the array, just as a shared reference in a field may be passed by reading
+the field. The expected reference type must match. Evaluate the index
+once and retain the array's loans. This lets a list of borrowed rules
+use the same helper as an individual rule, including through a closure.
+The separate rules for reborrowing a unique slot still apply.
+
 ## Associated scalar constants (2026-12-20)
 
 A trait can declare required and overridable U64 and Bool constants.

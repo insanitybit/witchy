@@ -1,0 +1,11 @@
+import console
+fn pair(v: &U64, other: &mut U64) -> U64:
+    let result = *v
+    *other += 1
+    return result
+
+fn main(console: Console<Write>):
+    let mut a: U64 = 40
+    let b: U64 = 2
+    let rs: [&U64; 2] = [&a, &b]
+    console.print_int(pair(rs[0], &mut a))
