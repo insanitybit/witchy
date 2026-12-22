@@ -199,14 +199,7 @@ fn implementation(program: &a::Program, layouts: &mut Types, i: &a::Implements) 
     let projections = layouts.read_projections(IMPL, &i.parameters, &i.bounds, &i.projections).map_err(placed)?;
     let predicates = super::declarations::requirements(layouts, IMPL, &i.parameters, &i.bounds, &i.predicates).map_err(placed)?;
     let arguments = i.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<Vec<_>>>().map_err(placed)?;
-    // `impl Hash for str`: a type with no size of its own is read behind a reference.
-    let this = match layouts.ty_in(&i.self_type, IMPL, &i.parameters) {
-        Ok(this) => this,
-        Err(refusal) => match layouts.ty_in(&a::Type::borrow(false, i.self_type.clone()), IMPL, &i.parameters) {
-            Ok(Ty::Borrow { pointee, .. }) => pointee.ty(),
-            _ => return Err(placed(refusal)),
-        },
-    };
+    let this = layouts.impl_receiver(&i.self_type, &i.parameters).map_err(placed)?;
     let mut families = Vec::new();
     for (name, params, body, any) in &i.families {
         families.push(crate::compiler::impls::Family::check(layouts,i,name,params,body,any).map_err(placed)?);

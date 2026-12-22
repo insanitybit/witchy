@@ -208,6 +208,19 @@ or a variant. A record or a variant takes no type arguments: its type comes from
 is used. Fixtures: `generic/type-arguments*.wy`.
 
 
+## Bounds inside an impl receiver
+
+A bound on a field type applies when a record or sum appears in an
+impl header. For example, if `Wrapped<T: Read>` is the type of a
+packet field, `Wrapped<U64>` requires `U64` to implement `Read`.
+The impl for `U64` can appear [after](../tests/fixtures/where/header-field.wy)
+or [before](../tests/fixtures/where/header-field-early.wy) the impl
+for the packet. A [bounded alias](../tests/fixtures/where/header-field-alias.wy)
+makes the same demand before expansion. The field remains required
+in both orders. A [sum](../tests/fixtures/where/header-field-sum.wy)
+also keeps its payload. A [missing implementation](../tests/fixtures/where/header-field-absent.refused.wy)
+fails even if the program never constructs a packet.
+
 ## A bound for every step
 
 ```witchy

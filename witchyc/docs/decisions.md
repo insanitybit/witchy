@@ -10911,3 +10911,24 @@ inheritance depth. Its `forward-v1` comparison reads the actual argument
 slots of a checked call. A proof that a generic caller can supply a bound
 leaves the validity of concrete implementations and their behavior as
 separate obligations.
+
+## Select the receiver representation before forming an impl (2026-12-22)
+
+An impl for `str` or a slice needs the pointee of its reference
+representation. Decide this from the resolved template before
+constructing a layout. Other receivers propagate a formation error
+to the existing dependency check. That check retries a blocked
+header in a fresh layout arena after its prerequisites are available.
+
+Retrying every failed receiver behind a reference could return the
+identity interned for a recursive use during the first attempt.
+A [record](../tests/fixtures/where/header-field.wy) then appeared to
+have no fields and an [empty constructor](../tests/fixtures/where/header-field-empty.refused.wy)
+could type check. The corresponding [sum](../tests/fixtures/where/header-field-sum.wy)
+had no recorded arms. Reject an [incorrect payload](../tests/fixtures/where/header-field-sum.refused.wy)
+with its actual expected type.
+
+The independent formation judgment assumes complete declarations.
+The collector must supply those declarations from successful trials
+alone. Proving the collector preserves that premise remains part of
+source elaboration.

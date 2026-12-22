@@ -1339,6 +1339,25 @@ impl Types {
             return self.intern_constant(c);
         }
         let resolved = self.resolve_inner(source, Parameters::Names(names), 0, &mut 0)?;
+        self.in_scope(resolved, owner, names)
+    }
+
+    /// `impl Hash for str` names a dynamically sized receiver. Choose
+    /// the reference form before materialization. A failed layout may
+    /// already have interned the record or sum for recursive uses. Only
+    /// a fresh header trial can read that declaration again.
+    pub fn impl_receiver(&mut self, source: &a::Type, names: &[String]) -> Result<Ty> {
+        let resolved = self.resolve_inner(source, Parameters::Names(names), 0, &mut 0)?;
+        let owner = super::impls::IMPL;
+        if matches!(resolved, TemplateType::Str | TemplateType::Slice(_)) {
+            let reference = TemplateType::Shared(Box::new(resolved));
+            let Ty::Borrow { pointee, .. } = self.in_scope(reference, owner, names)? else { unreachable!() };
+            return Ok(pointee.ty());
+        }
+        self.in_scope(resolved, owner, names)
+    }
+
+    fn in_scope(&mut self, resolved: TemplateType, owner: FunctionId, names: &[String]) -> Result<Ty> {
         let parameter = |i: usize| self.parameter_type(owner, i, names);
         match resolved {
             TemplateType::Base(ty) => Ok(ty),
