@@ -78,46 +78,46 @@ pub type Found:
     // compared with many sequences.
     failed: U64
 
-fn push(list: &mut Vec<U64>, allocator: &Allocator, item: U64) -> Result<(), U64>:
+const fn push(list: &mut Vec<U64>, allocator: &Allocator, item: U64) -> Result<(), U64>:
     if let Err(_) = list.push_mut(allocator, item):
         return Err(MEMORY)
     return Ok(())
 
-fn new_sequences() -> Sequences:
+const fn new_sequences() -> Sequences:
     return Sequences(Vec.new(), Vec.new())
 
-fn end_of(s: &Sequences, i: U64) -> U64:
+const fn end_of(s: &Sequences, i: U64) -> U64:
     return U32.to_u64((*s).ends[i]) & (OPEN - 1)
 
-fn start_of(s: &Sequences, i: U64) -> U64:
+const fn start_of(s: &Sequences, i: U64) -> U64:
     return if i == 0: 0 else: end_of(s, i - 1)
 
-fn is_open(s: &Sequences, i: U64) -> Bool:
+const fn is_open(s: &Sequences, i: U64) -> Bool:
     return U32.to_u64((*s).ends[i]) & OPEN != 0
 
-fn copy_one(to: &mut Sequences, from: &Sequences, i: U64, allocator: &Allocator) -> Result<(), U64>:
+const fn copy_one(to: &mut Sequences, from: &Sequences, i: U64, allocator: &Allocator) -> Result<(), U64>:
     for word in start_of(from, i) * 4..end_of(from, i) * 4:
         push(&mut (*to).sets, allocator, (*from).sets[word])?
     return Ok(())
 
-fn close_one(to: &mut Sequences, allocator: &Allocator, open: Bool) -> Result<(), U64>:
+const fn close_one(to: &mut Sequences, allocator: &Allocator, open: Bool) -> Result<(), U64>:
     let end = (*to).sets.len() / 4
     let from = if (*to).ends.len() == 0: 0 else: end_of(to, (*to).ends.len() - 1)
     return put(&mut (*to).ends, allocator, end | (if open && end - from < LONGEST: OPEN else: 0))
 
-fn copy_all(to: &mut Sequences, from: &Sequences, allocator: &Allocator, open: Bool) -> Result<(), U64>:
+const fn copy_all(to: &mut Sequences, from: &Sequences, allocator: &Allocator, open: Bool) -> Result<(), U64>:
     for i in 0..(*from).ends.len():
         copy_one(to, from, i, allocator)?
         close_one(to, allocator, open && is_open(from, i))?
     return Ok(())
 
-fn put_in(words: &mut [U64; 16], at: U64, from: U64, to: U64):
+const fn put_in(words: &mut [U64; 16], at: U64, from: U64, to: U64):
     for b in from..to + 1:
         words[at * 4 + b / 64] = words[at * 4 + b / 64] | (1 << (b % 64))
 
 // What each sequence so far becomes with a set after it. Scalars of each UTF-8 length
 // become one sequence, of the bytes that any of them has at each place.
-fn extend_set(before: &Sequences, set: &[U64], bytes: Bool, allocator: &Allocator) -> Result<Sequences, U64>:
+const fn extend_set(before: &Sequences, set: &[U64], bytes: Bool, allocator: &Allocator) -> Result<Sequences, U64>:
     let mut made = new_sequences()
     for i in 0..(*before).ends.len():
         if !is_open(before, i):
@@ -162,30 +162,30 @@ fn extend_set(before: &Sequences, set: &[U64], bytes: Bool, allocator: &Allocato
                 break
     return Ok(made)
 
-fn crowded(s: &Sequences) -> Bool:
+const fn crowded(s: &Sequences) -> Bool:
     return (*s).ends.len() > MOST_SEQUENCES
 
 // The same sequences, none to be added to.
-fn cut(s: &Sequences, allocator: &Allocator) -> Result<Sequences, U64>:
+const fn cut(s: &Sequences, allocator: &Allocator) -> Result<Sequences, U64>:
     let mut made = new_sequences()
     copy_all(&mut made, s, allocator, false)?
     return Ok(made)
 
 // Whether some sequence is as long as needed to find it.
-fn deep(s: &Sequences) -> Bool:
+const fn deep(s: &Sequences) -> Bool:
     for i in 0..(*s).ends.len():
         if is_open(s, i) && end_of(s, i) - start_of(s, i) >= DEEPEST:
             return true
     return false
 
-fn all_open(s: &Sequences) -> Bool:
+const fn all_open(s: &Sequences) -> Bool:
     for end in &(*s).ends:
         if U32.to_u64(*end) & OPEN == 0:
             return false
     return true
 
 // Whether the one sequence of a node stands for just what it matches.
-fn is_plain(tree: &Tree, at: U64) -> Bool:
+const fn is_plain(tree: &Tree, at: U64) -> Bool:
     let node = tree.node(at)
     let kind = U32.to_u64(node.kind)
     let a = U32.to_u64(node.a)
@@ -206,7 +206,7 @@ fn is_plain(tree: &Tree, at: U64) -> Bool:
     return false
 
 // A choice inside a list would put the sequences in another order than that they are tried in.
-fn is_exact(tree: &Tree, root: U64) -> Bool:
+const fn is_exact(tree: &Tree, root: U64) -> Bool:
     let mut at = root
     while tree.node(at).kind == U32.truncate(GROUP):
         at = U32.to_u64(tree.node(at).a)
@@ -219,13 +219,13 @@ fn is_exact(tree: &Tree, root: U64) -> Bool:
         child = U32.to_u64(tree.node(child).next)
     return true
 
-fn any_open(s: &Sequences) -> Bool:
+const fn any_open(s: &Sequences) -> Bool:
     for end in &(*s).ends:
         if U32.to_u64(*end) & OPEN != 0:
             return true
     return false
 
-fn extend(tree: &Tree, at: U64, before: &Sequences, allocator: &Allocator) -> Result<Sequences, U64>:
+const fn extend(tree: &Tree, at: U64, before: &Sequences, allocator: &Allocator) -> Result<Sequences, U64>:
     let node = tree.node(at)
     let kind = U32.to_u64(node.kind)
     let a = U32.to_u64(node.a)
@@ -280,7 +280,7 @@ fn extend(tree: &Tree, at: U64, before: &Sequences, allocator: &Allocator) -> Re
     return Ok(made)
 
 // How often each ASCII byte is met, in ten-thousandths, by tools/common.py.
-fn often_met() -> [U64; 128]:
+const fn often_met() -> [U64; 128]:
     return [
         2, 2, 2, 2, 2, 2, 2, 2, 2, 168, 284, 2, 2, 2, 2, 2,
         2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
@@ -294,7 +294,7 @@ fn often_met() -> [U64; 128]:
 // How many of all places a set lets pass. `last`: no byte of the same scalar follows. A byte of a
 // longer sequence is taken to be as common as in a text of its own script. There the first bytes are
 // nearly all alike, and those between the first and the last often are.
-fn weigh(often: &[U64; 128], sets: &Vec<U64>, at: U64, last: Bool) -> F64:
+const fn weigh(often: &[U64; 128], sets: &Vec<U64>, at: U64, last: Bool) -> F64:
     let high = (*sets)[at * 4 + 3]
     // Two bytes below the leads of two and all above those of four lead nothing.
     let leads = high & 9007199254740988
@@ -307,12 +307,12 @@ fn weigh(often: &[U64; 128], sets: &Vec<U64>, at: U64, last: Bool) -> F64:
     return F64.from_u64(U64.min(sum, 10000)) / 10000.0
 
 // Whether the place after one, if there is any before `end`, holds no later byte of a scalar.
-fn ends_scalar(sets: &Vec<U64>, at: U64, end: U64) -> Bool:
+const fn ends_scalar(sets: &Vec<U64>, at: U64, end: U64) -> Bool:
     return at + 1 >= end || sets[at * 4 + 6] == 0
 
 // The bits of a set that vary, when it is every byte with some value elsewhere and at most
 // two of them: a mask and a value. Else a mask of 0.
-fn masked(sets: &Vec<U64>, at: U64) -> (U64, U64):
+const fn masked(sets: &Vec<U64>, at: U64) -> (U64, U64):
     let mut all: U64 = 255
     let mut any: U64 = 0
     let mut count: U64 = 0
@@ -329,14 +329,14 @@ fn masked(sets: &Vec<U64>, at: U64) -> (U64, U64):
         return (255 ^ vary, all)
     return (0, 0)
 
-pub fn is_useful(p: &Prefilter) -> Bool:
+pub const fn is_useful(p: &Prefilter) -> Bool:
     return (*p).places > 0
 
-pub fn none_useful() -> Prefilter:
+pub const fn none_useful() -> Prefilter:
     return Prefilter(new_sequences(), Vec.new(), Vec.new(), 0, 0, 0, 0, 0, 0, 1.0, false, 0, Vec.new(), 0, NONE, false, false, false, Vec.new())
 
 // Add every byte that a node can match to a set, and give the most bytes it can match.
-fn bytes_of(tree: &Tree, at: U64, set: &mut Vec<U64>, allocator: &Allocator) -> Result<U64, U64>:
+const fn bytes_of(tree: &Tree, at: U64, set: &mut Vec<U64>, allocator: &Allocator) -> Result<U64, U64>:
     let node = tree.node(at)
     let kind = U32.to_u64(node.kind)
     let a = U32.to_u64(node.a)
@@ -365,7 +365,7 @@ fn bytes_of(tree: &Tree, at: U64, set: &mut Vec<U64>, allocator: &Allocator) -> 
         (*set)[word % 4] = (*set)[word % 4] | found.sets[word]
     return Ok(most)
 
-pub fn prefilter(tree: &Tree, allocator: &Allocator) -> Result<Prefilter, U64>:
+pub const fn prefilter(tree: &Tree, allocator: &Allocator) -> Result<Prefilter, U64>:
     let mut found = new_sequences()
     let mut empty = new_sequences()
     close_one(&mut empty, allocator, true)?
@@ -443,7 +443,7 @@ const MOST_EXACT: U64 = 8
 
 // The best places to test sequences at, and the tables for that. `after` is what each place found
 // costs once it has been checked. None is useful that costs more than `limit` a block.
-fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Result<Prefilter, U64>:
+const fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Result<Prefilter, U64>:
     let mut found = given
     let mut count = found.ends.len()
     let deepest = if count == 1: DEEPEST_ALONE else: DEEPEST
@@ -615,7 +615,7 @@ fn choose(given: Sequences, limit: F64, after: U64, allocator: &Allocator) -> Re
 
 // Make the tables of the first place tell the bytes of a set from all others: high halves that have
 // the same low halves share a bit. False when it takes more than eight, and then nothing is done.
-fn tell_bytes(set: &Vec<U64>, tables: &mut Vec<U8>) -> Bool:
+const fn tell_bytes(set: &Vec<U64>, tables: &mut Vec<U8>) -> Bool:
     let mut lows: [U64; 8] = [0; 8]
     let mut highs: [U64; 8] = [0; 8]
     let mut groups: U64 = 0
@@ -673,14 +673,14 @@ fn find_byte_of(tables: &[U8], text: &[U8], from: U64) -> U64:
     return at
 
 // Whether a sequence has a place that no ASCII byte can be at.
-fn is_foreign(found: &Sequences, i: U64) -> Bool:
+const fn is_foreign(found: &Sequences, i: U64) -> Bool:
     for at in start_of(found, i)..end_of(found, i):
         if (*found).sets[at * 4] == 0 && (*found).sets[at * 4 + 1] == 0:
             return true
     return false
 
 // How far a sequence is as the one before it. If that is all there is of both, NONE.
-fn as_before(found: &Sequences, i: U64, most: U64) -> U64:
+const fn as_before(found: &Sequences, i: U64, most: U64) -> U64:
     if i == 0:
         return 0
     let from = start_of(found, i)
@@ -696,7 +696,7 @@ fn as_before(found: &Sequences, i: U64, most: U64) -> U64:
 
 // How many sequences are left when they are cut to a size, and those alike next to each other are
 // one. Those with the same beginning were mostly made next to each other.
-fn heads_of(alike: &Vec<U64>, deep: U64) -> U64:
+const fn heads_of(alike: &Vec<U64>, deep: U64) -> U64:
     let mut count: U64 = 0
     for same in alike:
         count += if *same >= deep: 0 else: 1
@@ -704,7 +704,7 @@ fn heads_of(alike: &Vec<U64>, deep: U64) -> U64:
 
 // Sequences alike up to a place made one, which past it holds any byte that one of them has there. That
 // asks for less than they do, but for no more comparisons.
-fn cut_to(found: &Sequences, alike: &Vec<U64>, deep: U64, most: U64, allocator: &Allocator) -> Result<Sequences, U64>:
+const fn cut_to(found: &Sequences, alike: &Vec<U64>, deep: U64, most: U64, allocator: &Allocator) -> Result<Sequences, U64>:
     let mut made = new_sequences()
     let count = (*found).ends.len()
     let mut i: U64 = 0
@@ -729,12 +729,12 @@ fn cut_to(found: &Sequences, alike: &Vec<U64>, deep: U64, most: U64, allocator: 
     return Ok(made)
 
 // A word of the set a sequence has at a place. Past its end that is any byte.
-fn word_of(found: &Sequences, i: U64, place: U64, word: U64) -> U64:
+const fn word_of(found: &Sequences, i: U64, place: U64, word: U64) -> U64:
     let at = start_of(found, i) + place
     return if at < end_of(found, i): (*found).sets[at * 4 + word] else: NONE_NEAR
 
 // Which low and which high halves the set of a sequence at a place has: 16 bits of each.
-fn halves(found: &Sequences, i: U64, place: U64) -> U64:
+const fn halves(found: &Sequences, i: U64, place: U64) -> U64:
     let mut shape: U64 = 0
     for w in 0..4:
         let bits = word_of(found, i, place, w)
@@ -749,7 +749,7 @@ fn halves(found: &Sequences, i: U64, place: U64) -> U64:
 // A bucket lets a byte pass when any of its sequences has the low half of it and any has the high
 // half. So put each sequence where that lets the fewest more through. `shapes` has the halves of
 // each bucket at each place.
-fn closest(found: &Sequences, i: U64, made: &Prefilter, shapes: &mut [U64; 24]) -> U64:
+const fn closest(found: &Sequences, i: U64, made: &Prefilter, shapes: &mut [U64; 24]) -> U64:
     let own: [U64; 3] = [halves(found, i, (*made).first), halves(found, i, (*made).second), halves(found, i, (*made).third)]
     let mut best: U64 = 0
     let mut least = NONE
@@ -769,7 +769,7 @@ fn closest(found: &Sequences, i: U64, made: &Prefilter, shapes: &mut [U64; 24]) 
     return best
 
 // How many of all places the tables let pass, going by how common bytes are.
-fn passes(often: &[U64; 128], tables: &Vec<U8>, places: U64) -> F64:
+const fn passes(often: &[U64; 128], tables: &Vec<U8>, places: U64) -> F64:
     let mut sums: [U64; 24] = [0; 24]
     for t in 0..places:
         for b in 0..256:
@@ -790,7 +790,7 @@ fn passes(often: &[U64; 128], tables: &Vec<U8>, places: U64) -> F64:
 
 // Compare bytes, if it is cheaper than the tables for the places chosen: at one or two places
 // where all sequences have the same byte, or two that differ in a bit.
-fn find_pair(either: &Vec<U64>, unions: &Vec<F64>, shortest: U64, a_hit: F64, made: &mut Prefilter):
+const fn find_pair(either: &Vec<U64>, unions: &Vec<F64>, shortest: U64, a_hit: F64, made: &mut Prefilter):
     let mut first = NONE
     let mut second = NONE
     let mut rate0 = 1.0
@@ -1400,5 +1400,5 @@ fn pairs_apart(text0: &[U8], text1: &[U8], mask0: U8x16, mask1: U8x16, byte0: U8
         at += 64
     return at
 
-fn lesser(a: F64, b: F64) -> F64:
+const fn lesser(a: F64, b: F64) -> F64:
     return if a < b: a else: b

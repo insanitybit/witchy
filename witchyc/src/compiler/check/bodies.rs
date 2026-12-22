@@ -998,7 +998,7 @@ fn check_bodies(
                         .map_err(|e| if e.message.starts_with("function contracts require ensures") { error("a trait method's contract has an `ensures`, as every contract does") } else { error("a trait method's contract speaks of its numbers, its result, and pure methods of `self` only") })?)
                 } else { None };
                 functions.push(Function {
-                    const_fn: f.const_fn,
+                    const_fn: f.const_fn, derived: f.derived,
                     definition: sig.definition,
                     type_parameters: reached::type_parameters(sig), outputs: reached::outputs(sig), scalar_premises: sizes::premises(sig),
                     calls: Vec::new(), contract, name: f.name.clone(), checked_nodes: 0, params: sig.params.clone(), result: sig.result,
@@ -1233,7 +1233,7 @@ fn check_bodies(
             let body = entry;
             effects.last_mut().expect("pushed above").sites = std::mem::take(&mut checker.sites);
             functions.push(Function {
-                const_fn: f.const_fn,
+                const_fn: f.const_fn, derived: f.derived,
                 definition: sig.definition,
                 type_parameters: reached::type_parameters(sig), outputs: reached::outputs(sig), scalar_premises: sizes::premises(sig),
                 calls: checker.calls,

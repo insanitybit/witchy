@@ -133,7 +133,7 @@ const fn memory_take_prefix<T>(buffer: &mut Allocation<T>, count: U64):
 
 // Write the low `count` bytes of `word`, lowest first, into the empty cells from `at`, in one
 // step. The cells before `at` hold values and keep them; those after the run are unchanged.
-fn memory_init_word(buffer: &mut Allocation<U8>, at: U64, word: U64, count: U64):
+const fn memory_init_word(buffer: &mut Allocation<U8>, at: U64, word: U64, count: U64):
     requires count <= 8
     requires at + count <= memory.capacity(buffer)
     requires memory.initialized_range(buffer, 0, at)
@@ -151,7 +151,7 @@ fn memory_init_word(buffer: &mut Allocation<U8>, at: U64, word: U64, count: U64)
 // Copy the first `count` values of `source` into the empty cells of `target` from `at`, in one
 // step (docs/allocation-ranges.md, the range copy): the cells before `at` keep their values,
 // those after the run are unchanged.
-fn memory_copy_prefix<T>(source: &Allocation<T>, target: &mut Allocation<T>, at: U64, count: U64):
+const fn memory_copy_prefix<T>(source: &Allocation<T>, target: &mut Allocation<T>, at: U64, count: U64):
     requires count <= memory.capacity(source)
     requires memory.initialized_range(source, 0, count)
     requires at + count <= memory.capacity(target)
@@ -171,7 +171,7 @@ impl Vec<U8>:
     // Append the low `count` bytes of `word`, lowest first: eight bytes in one step where one
     // at a time would be eight (`String.push_text` copies a literal a word at a time). Err(1):
     // no room. Err(2): more than eight. The vector is then as it was.
-    pub fn push_word_mut(vector: &mut Vec<U8>, word: U64, count: U64) -> Result<(), U64>:
+    pub const fn push_word_mut(vector: &mut Vec<U8>, word: U64, count: U64) -> Result<(), U64>:
         ensures memory.same_allocation(vector.data, old(vector.data))
         ensures vector.capacity == old(vector.capacity)
         proof:
@@ -187,7 +187,7 @@ impl Vec<U8>:
 
     // Append all eight bytes of `word`, lowest first. The fixed width leaves one check and one
     // store, small enough to go into the caller's loop. Err(1): no room; the vector is as it was.
-    pub fn push_full_word_mut(vector: &mut Vec<U8>, word: U64) -> Result<(), U64>:
+    pub const fn push_full_word_mut(vector: &mut Vec<U8>, word: U64) -> Result<(), U64>:
         ensures memory.same_allocation(vector.data, old(vector.data))
         ensures vector.capacity == old(vector.capacity)
         proof:
@@ -202,7 +202,7 @@ impl Vec<U8>:
     // Append the `count` bytes of `source` from `at`, at most eight, in one read and one write
     // (`String.push_string` copies a word at a time). Err(1): more than eight, past the end of
     // `source`, or no room; the vector is as it was.
-    pub fn push_from_mut(vector: &mut Vec<U8>, source: &Vec<U8>, at: U64, count: U64) -> Result<(), U64>:
+    pub const fn push_from_mut(vector: &mut Vec<U8>, source: &Vec<U8>, at: U64, count: U64) -> Result<(), U64>:
         ensures memory.same_allocation(vector.data, old(vector.data))
         ensures vector.capacity == old(vector.capacity)
         proof:
@@ -224,7 +224,7 @@ impl Vec<U8>:
     // Bytes `from..from + count` (eight when `count` is more) as one number, lowest byte first:
     // a byte past `count` or past the end reads as zero. One load for eight bytes, no Result per
     // byte (`Text.equivalent` compares a String a word at a time).
-    pub fn word_at(vector: &Vec<U8>, from: U64, count: U64) -> U64:
+    pub const fn word_at(vector: &Vec<U8>, from: U64, count: U64) -> U64:
         ensures memory.unchanged(vector.data, old(vector.data))
         proof:
             auto
@@ -239,7 +239,7 @@ impl Vec<U8>:
         return memory.read_word_unchecked(&(*vector).data, from, take)
 
 // Fill the first `count` cells, which are empty, with copies of `item`. Nothing else is touched.
-fn memory_fill<T>(buffer: &mut Allocation<T>, count: U64, item: T):
+const fn memory_fill<T>(buffer: &mut Allocation<T>, count: U64, item: T):
     requires count <= memory.capacity(buffer)
     requires memory.empty_range(buffer, 0, count)
     ensures memory.initialized_range(buffer, 0, count)
@@ -497,7 +497,7 @@ impl<T: Any> Vec<T>:
 
 impl<T> Vec<T>:
     // Discard the Copy suffix in a single range operation.
-    pub fn truncate(input: Vec<T>, length: U64) -> Vec<T>:
+    pub const fn truncate(input: Vec<T>, length: U64) -> Vec<T>:
         ensures memory.same_allocation(result.data, old(input.data))
         ensures result.length <= old(input.length)
         ensures result.length == length || (old(input.length) < length && result.length == old(input.length))
@@ -515,7 +515,7 @@ impl<T> Vec<T>:
 
 impl<T> Vec<T>:
     // A vector of `count` copies of `item`. Err(1): no room.
-    pub fn filled(allocator: &Allocator, count: U64, item: T) -> Result<Vec<T>, U64>:
+    pub const fn filled(allocator: &Allocator, count: U64, item: T) -> Result<Vec<T>, U64>:
         ensures match result:
             Ok(output):
                 output.length == count
@@ -582,7 +582,7 @@ impl<T> Vec<T>:
     // Exchange the elements at two indexes. Err(1): one of them is not an element;
     // nothing has changed. For values that are copied; an owner is exchanged with
     // `replace_mut`.
-    pub fn swap(vector: &mut Vec<T>, first: U64, second: U64) -> Result<(), U64>:
+    pub const fn swap(vector: &mut Vec<T>, first: U64, second: U64) -> Result<(), U64>:
         ensures vector.len() == old(vector.len())
         ensures vector.capacity() == old(vector.capacity())
         ensures elements.among(vector.data, vector.len())
@@ -596,7 +596,7 @@ impl<T> Vec<T>:
         return Ok(())
 
     // Drop trailing items in place until at most `length` remain.
-    pub fn truncate_mut(vector: &mut Vec<T>, length: U64):
+    pub const fn truncate_mut(vector: &mut Vec<T>, length: U64):
         ensures memory.same_prefix(vector.data, old(vector.data), vector.length)
         proof:
             auto
@@ -612,7 +612,7 @@ impl<T> Vec<T>:
 impl<T: Any> Vec<T>:
     // Release a vector that holds no elements. One that still holds some cannot
     // be released, so this never returns for it: the run stops in a trap.
-    pub fn release_empty(input: Vec<T>):
+    pub const fn release_empty(input: Vec<T>):
         match input.try_release():
             Ok:
                 return
@@ -620,7 +620,7 @@ impl<T: Any> Vec<T>:
                 unreachable
 
     // Put `held` where the element at `index` is, and hold that element instead.
-    pub fn trade(vector: &mut Vec<T>, index: U64, held: &mut T):
+    pub const fn trade(vector: &mut Vec<T>, index: U64, held: &mut T):
         ensures vector.len() == old(vector.len())
         ensures vector.capacity() == old(vector.capacity())
         proof:
@@ -635,7 +635,7 @@ impl<T: Any> Vec<T>:
     // three trades in place, so no element leaves the vector (unlike `exchange`, which takes the
     // last one out and puts it back, two calls into the allocator). Nothing happens when an index
     // is not an element or the two are the same.
-    pub fn swap_through(vector: &mut Vec<T>, hand: &mut T, first: U64, second: U64):
+    pub const fn swap_through(vector: &mut Vec<T>, hand: &mut T, first: U64, second: U64):
         ensures vector.len() == old(vector.len())
         ensures vector.capacity() == old(vector.capacity())
         proof:
@@ -647,7 +647,7 @@ impl<T: Any> Vec<T>:
         vector.trade(first, hand)
 
     // Push into room that is known to be there. Without room this never returns.
-    pub fn put_back(vector: &mut Vec<T>, item: T):
+    pub const fn put_back(vector: &mut Vec<T>, item: T):
         match vector.push_spare_mut(item):
             Ok(done):
                 return
@@ -657,7 +657,7 @@ impl<T: Any> Vec<T>:
     // Exchange the elements at two indexes, owners included. Err(1): one of them is
     // not an element; nothing has changed. The last element is held while the two
     // change places, so nothing is copied and no element is ever missing.
-    pub fn exchange(vector: &mut Vec<T>, first: U64, second: U64) -> Result<(), U64>:
+    pub const fn exchange(vector: &mut Vec<T>, first: U64, second: U64) -> Result<(), U64>:
         ensures vector.len() == old(vector.len())
         ensures vector.capacity() == old(vector.capacity())
         proof:
@@ -687,7 +687,7 @@ impl<T: Any> Vec<T>:
 
     // Put back the element `exchange` holds, into the room that taking it out left: the push
     // is never refused (`take_last_mut` says there is room, and `trade` keeps the length).
-    fn put_held(vector: &mut Vec<T>, held: T) -> Result<(), U64>:
+    const fn put_held(vector: &mut Vec<T>, held: T) -> Result<(), U64>:
         requires vector.len() < vector.capacity()
         ensures vector.len() == old(vector.len()) + 1
         ensures vector.capacity() == old(vector.capacity())
@@ -793,7 +793,7 @@ impl<T: Any> Vec<T>:
     // The heap contents `StableDeref` lends (docs/library-stable-deref.md): the elements, whose
     // storage stays where it is when the Vec is moved. A field of a record may borrow them as
     // `&'self.items [T]`.
-    pub fn deref(value: &Vec<T>) -> &[T]:
+    pub const fn deref(value: &Vec<T>) -> &[T]:
         return value.as_slice()
 
     // The elements in order, as one slice: what `for item in &v` walks (iteration.rs: a type with
@@ -820,7 +820,7 @@ impl<T: Any> Vec<T>:
 // is copied and the allocator is not called, except by `insert_at`'s `push_mut`.
 impl<T: Any> Vec<T>:
     // Take out the element at `index`; those after it move down one. Err(1): not an element.
-    pub fn remove_at(vector: &mut Vec<T>, index: U64) -> Result<T, U64>:
+    pub const fn remove_at(vector: &mut Vec<T>, index: U64) -> Result<T, U64>:
         if index >= vector.len():
             return Err(1)
         let mut held = match vector.take_last_mut():
@@ -837,7 +837,7 @@ impl<T: Any> Vec<T>:
 
     // Put `item` in at `index` (up to the length); those from there move up one. Err: `index`
     // is past the end, or there is no room, and the item comes back.
-    pub fn insert_at(vector: &mut Vec<T>, allocator: &Allocator, index: U64, item: T) -> Result<(), T>:
+    pub const fn insert_at(vector: &mut Vec<T>, allocator: &Allocator, index: U64, item: T) -> Result<(), T>:
         if index > vector.len():
             return Err(item)
         let end = vector.len()
@@ -861,7 +861,7 @@ impl<T: Any> Vec<T>:
         return Ok(())
 
     // The elements in the opposite order.
-    pub fn reverse(vector: &mut Vec<T>):
+    pub const fn reverse(vector: &mut Vec<T>):
         if vector.len() < 2:
             return
         let mut held = match vector.take_last_mut():
@@ -880,7 +880,7 @@ impl<T: Any> Vec<T>:
 impl<T> Vec<T>:
     // Append a copy of each of `other`'s elements, in order. Room is made once (at least double,
     // so repeated extending stays linear). Err(1): no room; the vector is as it was.
-    pub fn extend_copy_mut(vector: &mut Vec<T>, allocator: &Allocator, other: &Vec<T>) -> Result<(), U64>:
+    pub const fn extend_copy_mut(vector: &mut Vec<T>, allocator: &Allocator, other: &Vec<T>) -> Result<(), U64>:
         let count = other.len()
         let length = vector.len()
         if count > vector.capacity() - length:
@@ -893,7 +893,7 @@ impl<T> Vec<T>:
 
     // Append every element of `source` into room already there, in one copy. Err(1): no room;
     // the vector is as it was.
-    pub fn push_all_copy_mut(vector: &mut Vec<T>, source: &Vec<T>) -> Result<(), U64>:
+    pub const fn push_all_copy_mut(vector: &mut Vec<T>, source: &Vec<T>) -> Result<(), U64>:
         ensures memory.same_allocation(vector.data, old(vector.data))
         ensures vector.capacity == old(vector.capacity)
         proof:
@@ -907,7 +907,7 @@ impl<T> Vec<T>:
         return Err(1)
 
     // Remove every Copy element in one range step, keeping the room.
-    pub fn clear_mut(vector: &mut Vec<T>):
+    pub const fn clear_mut(vector: &mut Vec<T>):
         ensures vector.length == 0
         ensures vector.capacity == old(vector.capacity)
         ensures memory.same_allocation(vector.data, old(vector.data))
@@ -916,7 +916,7 @@ impl<T> Vec<T>:
         memory_take_prefix(&mut (*vector).data, (*vector).length)
         (*vector).length = 0
 
-fn fill_ascii_prefix(buffer: &mut Allocation<U8>, count: U64, byte: U8):
+const fn fill_ascii_prefix(buffer: &mut Allocation<U8>, count: U64, byte: U8):
     requires byte < 128
     requires count <= memory.capacity(buffer)
     requires memory.empty_all(buffer)
@@ -927,7 +927,7 @@ fn fill_ascii_prefix(buffer: &mut Allocation<U8>, count: U64, byte: U8):
         auto
     memory.fill_unchecked(buffer, count, byte)
 
-fn trim_suffix<T>(buffer: &mut Allocation<T>, count: U64, kept: U64):
+const fn trim_suffix<T>(buffer: &mut Allocation<T>, count: U64, kept: U64):
     requires kept <= count
     requires count <= memory.capacity(buffer)
     requires memory.initialized_range(buffer, 0, count)
@@ -940,7 +940,7 @@ fn trim_suffix<T>(buffer: &mut Allocation<T>, count: U64, kept: U64):
 
 impl Vec<U8>:
     // Build a UTF-8 prefix with one range fill, rejecting non-ASCII input.
-    pub fn filled_ascii(allocator: &Allocator, count: U64, byte: U8) -> Result<Vec<U8>, U64>:
+    pub const fn filled_ascii(allocator: &Allocator, count: U64, byte: U8) -> Result<Vec<U8>, U64>:
         ensures match result:
             Ok(output):
                 memory.utf8(output.data, 0, output.length)
@@ -962,7 +962,7 @@ impl Vec<U8>:
                 return Err(code)
 
     // Fill a reserved empty buffer in place. Preserve existing bytes on failure.
-    pub fn fill_ascii_spare(vector: &mut Vec<U8>, byte: U8, count: U64) -> Result<(), U64>:
+    pub const fn fill_ascii_spare(vector: &mut Vec<U8>, byte: U8, count: U64) -> Result<(), U64>:
         requires memory.utf8(vector.data, 0, vector.length)
         ensures memory.utf8(vector.data, 0, vector.length)
         ensures memory.same_allocation(vector.data, old(vector.data))
@@ -983,7 +983,7 @@ impl Vec<U8>:
         return Ok(())
 
     // Check whether an initialized byte can begin a UTF-8 scalar.
-    pub fn utf8_boundary(value: &Vec<U8>, index: U64) -> Bool:
+    pub const fn utf8_boundary(value: &Vec<U8>, index: U64) -> Bool:
         ensures !result || index < value.length
         ensures !result || memory.utf8_boundary(value.data, index)
         proof:
@@ -996,7 +996,7 @@ impl Vec<U8>:
         return 191 < byte
 
     // Keep a shorter prefix in place, provided it ends at a scalar boundary.
-    pub fn truncate_utf8_mut(vector: &mut Vec<U8>, length: U64):
+    pub const fn truncate_utf8_mut(vector: &mut Vec<U8>, length: U64):
         requires memory.utf8(vector.data, 0, vector.length)
         ensures memory.utf8(vector.data, 0, vector.length)
         ensures memory.same_prefix(vector.data, old(vector.data), vector.length)
@@ -1009,7 +1009,7 @@ impl Vec<U8>:
         (*vector).length = Usize.checked(length)
 
     // Write one ASCII byte into already reserved space.
-    pub fn append_ascii_spare(vector: &mut Vec<U8>, byte: U8) -> Result<(), U64>:
+    pub const fn append_ascii_spare(vector: &mut Vec<U8>, byte: U8) -> Result<(), U64>:
         requires memory.utf8(vector.data, 0, vector.length)
         ensures memory.utf8(vector.data, 0, vector.length)
         proof:
@@ -1024,7 +1024,7 @@ impl Vec<U8>:
         return Ok(())
 
     // Append text into reserved space while preserving the UTF-8 prefix.
-    pub fn append_spare_utf8(vector: &mut Vec<U8>, source: &str) -> Result<(), U64>:
+    pub const fn append_spare_utf8(vector: &mut Vec<U8>, source: &str) -> Result<(), U64>:
         requires memory.utf8(vector.data, 0, vector.length)
         ensures memory.utf8(vector.data, 0, vector.length)
         ensures match result:
@@ -1043,7 +1043,7 @@ impl Vec<U8>:
         return Ok(())
 
     // Append into vacant cells without allocating. On failure the vector is unchanged.
-    pub fn append_spare_slice(vector: &mut Vec<U8>, source: &[U8]) -> Result<(), U64>:
+    pub const fn append_spare_slice(vector: &mut Vec<U8>, source: &[U8]) -> Result<(), U64>:
         ensures memory.same_allocation(vector.data, old(vector.data))
         ensures vector.capacity == old(vector.capacity)
         proof:
@@ -1057,7 +1057,7 @@ impl Vec<U8>:
         return Ok(())
 
     // Append the bytes of source in order. Grow only if the destination needs more room.
-    pub fn extend_from_slice_mut(vector: &mut Vec<U8>, allocator: &Allocator, source: &[U8]) -> Result<(), U64>:
+    pub const fn extend_from_slice_mut(vector: &mut Vec<U8>, allocator: &Allocator, source: &[U8]) -> Result<(), U64>:
         match vector.append_spare_slice(source):
             Ok:
                 return Ok(())

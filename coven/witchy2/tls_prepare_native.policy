@@ -1,13 +1,13 @@
 # Offline TLS chain provisioning with bounded native files and one opaque signer.
-<standard>/wasm-vec.wy: Allocator ; digest sha384:5e1aaf49a5846e5ca84ce424046c9df540d10165ff22b4df00ac7dc068d7a5189635df19c4a14125bce6b7da66f05b71
-<standard>/wasm-vec-text.wy: Allocator ; digest sha384:3e4836e3a3c8765d3883015d633f5e9ba96122535f08ffcfe5b41ca3b81bb9b3f026218e94ccd117e9256d4290c480ea
+<standard>/wasm-vec.wy: Allocator ; digest sha384:25f412e8f38106426e56236fdf0733270845464145821b69b12b065c5774b6ce75d6758011e45115b85e06ee43e11c50
+<standard>/wasm-vec-text.wy: Allocator ; digest sha384:2a87ff2ddaf8510821be908a0f3786264e81b7baa6619179808acd7fe73c6e7d648c269908f79e8d2c88507bfcfd2c3a
 <standard>/wasm-hash.wy: nothing ; no unchecked ; digest sha384:61d65e0fd756901e7d49475a1acc4263a89067493ccc63e8f6914d31f09ffeaf6962275ee534ae50727d7770d1670522
 <standard>/wasm-result.wy: nothing ; no unchecked ; digest sha384:9b953836776fba64235611dbe8f6f2e61ffe976c3a5917a8fa89384277efe052677cce882afc9f75d9d4f29b03a67ea8
-<standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:55957f9fd258c35e3bc5d9f084a02cb9c5563a7682495294752316d844c0dde9f3ebc5f0161d4d56cd0eb81948e2d66e
+<standard>/wasm-string.wy: Allocator ; no unchecked ; digest sha384:478107a841f4c033f4eb19f4ad11f07fa88a5e1c2165a31829d21ea4012646b51f727e49bd8726cb647e8d972b3b2951
 <standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:2a015630addd180a8edc48c62d6ed0daac49a303f171851a718a2a011db04a23b544e0fbc9ee694ab2c54541e9f6fe88
 <standard>/wasm-text.wy: nothing ; no unchecked ; digest sha384:f4a46d24496747f99ebf37d51958a8632d1a06ddd8dc7a521af9e86c4ae24deeb6f349dac28fe6f49bc29fbeab5a97db
 <standard>/wasm-hashmap.wy: nothing ; no unchecked ; digest sha384:c24bf270d10eade5988711b404c2af81d114cf5392e63f3a9f7ecdb0a852e812f17bb7be25af947c1442a501ed9d0d17
-<standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:a31f8f67916be6da82d52d098d2a91c54091bb54238dfd591e742eb422b40d7e7583e446ac734ec9396577f7bfc215b8
+<standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:13e4b35c0711778a8601490fa7ed272e50888b1cd4c919f0541bab3a8ea11596e2c3b0a1efdba73e1cac6043fe51e149
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:a7baf13f52cad7a486755f9fbb541759e7f0f833aaee6e91a140c06883cdd9b9a5dab377224483d5afc119b6e8c39548
 <standard>/wasm-span.wy: nothing ; no unchecked ; digest sha384:3f8f98a0759f7d9d35837472cd6abf122202d737b238986ca015c75d1813c7c18b2b283a2c3181aa9e5b5ec42fe252d0
 <standard>/wasm-tls-trust-pem.wy: Allocator, File<Read> ; no unchecked ; digest sha384:f08ae37844ba67ce63c6e7735c7165d9b8e8f2bf0e3de85637b6394a6998a3870f0b024db729179f43e0aff4b50483f3
@@ -19,7 +19,7 @@ tls13/identity_match.wy: TlsSigner ; no unchecked ; digest sha384:60c16c15c81f02
 tuf/origin.wy: nothing ; no unchecked ; digest sha384:7785a5fcf8283728fd902399175be81de42e5d92886f27864e71021f0ad4cc7af74e66001f24e49dd18c5ab9d451137c
 <standard>/wasm-fs.wy: Allocator, File<Read> ; no unchecked ; digest sha384:f878355e6dcf0cdb580ece4079da01fbce309cb580c206eec76b320e59e60032ea923d6c92e183f5be0062d582aed24d
 <standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:a7f9b607e8960923834f1a9734b7427e83c3916e8ed12dbeb90a8a78f47aed6fe3152c869758e369c794c86466914901
-<standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:411b379eb236f34e082251a69a0cc3a05b4ee7f88ee8d5b702bcda2f48101b64ee06bc8f415d2df378c65eaf3f442d4d
+<standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:9c18cf2790c1098e492c600125a693c56c92b552ed922ebd504935f1dc16acfde8f1b65386e24fc6b3125fba91ed5ea6
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:9c551ef995986b2ee2165670da8b3113b3ba3d5beacb0ce733c3e7b4b715a6a11d624ce48d8c36b8439e7bc3aacdfa54
 <standard>/wasm-args.wy: Allocator, Args ; no unchecked ; digest sha384:61155c4a00e1961059e3c7655d51e664e0d0caa1244764cc4f33cff9bc0791d5f3dea36f827f0d7ddacd85dae376cab7
 tls_prepare_native.wy: Allocator, Args, Clock, Console<Read>, Console<Write>, File<Read>, Stderr, TlsSigner ; no unchecked ; digest sha384:988907ab2ad7061dbd8990974e41f0a8f931b4c9595e3bb1faa11461df774f76f3bd089a9ea464eb66bca0fc927dd48a

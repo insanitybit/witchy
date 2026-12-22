@@ -343,6 +343,9 @@ pub struct Function {
     pub predicates: Vec<(Type, Vec<String>)>,
     /// A body checked for both ordinary calls and compile-time evaluation.
     pub const_fn: bool,
+    /// Written by the compiler (by `derive`, or for text literals): it may run at compile time if
+    /// all it calls may, which is looked at only when a constant reaches it.
+    pub derived: bool,
     pub name: String,
     pub generics: Vec<String>,
     /// How many of them, the first, are its impl block's and not its own.
@@ -428,7 +431,7 @@ impl Function {
 
 /// A function the compiler writes, with no parameters and no result.
 pub(crate) fn generated(name: String, module: u32, span: &std::ops::Range<usize>, body: Vec<Statement>) -> Function {
-    Function { predicates: Vec::new(), const_fn: false, name, generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module, public: true, sealed: false, pure: false, nopanic: None, span: span.clone(), suspends: false, excludes: 0, callback_effects: Vec::new(), nosuspend: Vec::new(), quiet: Vec::new(),
+    Function { predicates: Vec::new(), const_fn: false, derived: false, name, generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module, public: true, sealed: false, pure: false, nopanic: None, span: span.clone(), suspends: false, excludes: 0, callback_effects: Vec::new(), nosuspend: Vec::new(), quiet: Vec::new(),
         parameters: Vec::new(), defaults: Vec::new(), result: Type::Unit, body, requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes: Lifetimes::default(), made: None }
 }
 
@@ -852,7 +855,7 @@ impl Program {
             }
             match (left, right) {
                 (Declaration::Function(left), Declaration::Function(right)) =>
-                    equal_fields_except!(left, right, Function, [body], const_fn, name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, span, suspends, excludes, callback_effects, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, predicates, projections, lifetimes, made),
+                    equal_fields_except!(left, right, Function, [body], const_fn, derived, name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, span, suspends, excludes, callback_effects, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, predicates, projections, lifetimes, made),
                 _ => false,
             }
         })

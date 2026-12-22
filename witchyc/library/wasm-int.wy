@@ -193,13 +193,13 @@ impl Show for I64:
 // own `larger` eight times).
 impl U64:
     // The lesser of the two.
-    pub fn min(self: U64, other: U64) -> U64:
+    pub const fn min(self: U64, other: U64) -> U64:
         if other < self:
             return other
         return self
 
     // The greater of the two.
-    pub fn max(self: U64, other: U64) -> U64:
+    pub const fn max(self: U64, other: U64) -> U64:
         if other > self:
             return other
         return self
@@ -223,13 +223,13 @@ impl U64:
 
 impl I64:
     // The lesser of the two.
-    pub fn min(self: I64, other: I64) -> I64:
+    pub const fn min(self: I64, other: I64) -> I64:
         if other < self:
             return other
         return self
 
     // The greater of the two.
-    pub fn max(self: I64, other: I64) -> I64:
+    pub const fn max(self: I64, other: I64) -> I64:
         if other > self:
             return other
         return self

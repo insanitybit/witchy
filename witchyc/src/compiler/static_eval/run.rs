@@ -204,14 +204,19 @@ impl Machine<'_> {
             Bool(b) => Data::Number(*b as u64),
             StaticStr(s) => Data::Slice(View::Text(s.clone()), 0, s.len()),
             Frozen(object) => {
-                let Ty::Borrow {
-                    pointee: Pointee::Slice(id),
-                    ..
-                } = e.ty
-                else {
-                    return Err(error("expected a static slice"));
+                let Ty::Borrow { pointee, .. } = e.ty else {
+                    return Err(error("expected a static reference"));
                 };
-                let format = self.format(self.types.slice_element(id))?;
+                let Pointee::Slice(id) = pointee else {
+                    let held = self.import(object, pointee.ty(), 0)?;
+                    return Ok(Data::Ref(super::Address { root: Root::Cell(held, 0), fields: vec![] }));
+                };
+                let element = self.types.slice_element(id);
+                let format = self.format(element)?;
+                if format.linked {
+                    let held = self.import(object, element, 0)?;
+                    return Ok(Data::Slice(View::Buffer(held), 0, object.length as usize));
+                }
                 Data::Slice(
                     View::Frozen(object.clone(), format),
                     0,
@@ -225,8 +230,7 @@ impl Machine<'_> {
             }
             Move { place, .. } | Extract { place, .. } => {
                 let addr = self.place(place)?;
-                self.read(&addr)?;
-                std::mem::replace(self.write(&addr)?, Data::Vacant)
+                self.vacate(&addr)?
             }
             Address(p) => Data::Ref(self.place(p)?),
             Stored(p, inner) => {
@@ -367,6 +371,15 @@ impl Machine<'_> {
                     0
                 };
                 numbers::signed(*op, a, b)?
+            }
+            Float(op, args) => {
+                let a = self.expr(&args[0])?.number()?;
+                let b = if args.len() > 1 {
+                    self.expr(&args[1])?.number()?
+                } else {
+                    0
+                };
+                numbers::float(*op, a, b)?
             }
             Bits(_, op, args) => {
                 let a = self.expr(&args[0])?.number()?;

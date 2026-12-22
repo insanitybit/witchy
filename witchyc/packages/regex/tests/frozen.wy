@@ -1,0 +1,117 @@
+// A pattern compiled while the program is built gives what the same one compiled by the
+// program gives.
+import option
+import testing
+import vec
+import "../regex.wy"
+
+const DATE_TEXT: &'static str = "(?<year>\\d{4})-(?<month>\\d{2})"
+const DATE: &'static Regex = static(allocator):
+    match Regex.new(&allocator, DATE_TEXT):
+        Ok(regex):
+            return regex.freeze()
+        Err(problem):
+            static error problem.mistake()
+
+const WORDS_TEXT: &'static str = "\\b\\w+\\b"
+const WORDS: &'static Regex = static(allocator):
+    match Regex.new(&allocator, WORDS_TEXT):
+        Ok(regex):
+            return regex.freeze()
+        Err(problem):
+            static error problem.mistake()
+
+const NAMES_TEXT: &'static str = "(?i)caf\\u{e9}|na\\u{ef}ve|stra(ss|\\u{df})e"
+const NAMES: &'static Regex = static(allocator):
+    match Regex.new(&allocator, NAMES_TEXT):
+        Ok(regex):
+            return regex.freeze()
+        Err(problem):
+            static error problem.mistake()
+
+const GREEK_TEXT: &'static str = "\\p{Greek}+"
+const GREEK: &'static Regex = static(allocator):
+    match Regex.new(&allocator, GREEK_TEXT):
+        Ok(regex):
+            return regex.freeze()
+        Err(problem):
+            static error problem.mistake()
+
+const CHOICE_TEXT: &'static str = "(?:foo|bar|bazaar|quux)+\$"
+const CHOICE: &'static Regex = static(allocator):
+    match Regex.new(&allocator, CHOICE_TEXT):
+        Ok(regex):
+            return regex.freeze()
+        Err(problem):
+            static error problem.mistake()
+
+const NOTHING_TEXT: &'static str = ""
+const NOTHING: &'static Regex = static(allocator):
+    match Regex.new(&allocator, NOTHING_TEXT):
+        Ok(regex):
+            return regex.freeze()
+        Err(problem):
+            static error problem.mistake()
+
+const LAZY_TEXT: &'static str = "(a+?)(b*)c|[^\\n-~]{2,3}"
+const LAZY: &'static Regex = static(allocator):
+    match Regex.new(&allocator, LAZY_TEXT):
+        Ok(regex):
+            return regex.freeze()
+        Err(problem):
+            static error problem.mistake()
+
+const EITHER: &'static RegexSet = static(allocator):
+    let patterns = ["\\w+", "\\d+", "foo"]
+    match RegexSet.new(&allocator, patterns.slice(), Options.new()):
+        Ok(set):
+            return set.freeze()
+        Err(problem):
+            static error problem.mistake()
+
+fn alike(allocator: &Allocator, built: &Regex, pattern: &str, site: U64 = source_site()) -> Result<(), Failure>:
+    let Ok(made) = Regex.new(allocator, pattern) else Err(_):
+        return testing.ok(false, site)
+    testing.eq_u64(built.group_count(), made.group_count(), site)?
+    let texts = ["", "on 2026-12-22, and 1999-01", "café NAÏVE straße strasse", "αβγ abc δ", "foobarquux", "aaabbc aac ac\n😀😁"]
+    let mut first = testing.set_up(built.cache(allocator), site)?
+    let mut second = testing.set_up(made.cache(allocator), site)?
+    for text in &texts:
+        let bytes = (*text).as_str().as_bytes()
+        let mut here = built.captures_iter(&mut first, bytes)
+        let mut there = made.captures_iter(&mut second, bytes)
+        while let Some(want) = there.next():
+            let Some(got) = here.next() else None:
+                return testing.ok(false, site)
+            testing.eq_u64(got.start, want.start, site)?
+            testing.eq_u64(got.end, want.end, site)?
+            for group in 0..made.group_count():
+                let place = here.group(group)
+                if let Some(wide) = there.group(group):
+                    let Some(here_too) = place else None:
+                        return testing.ok(false, site)
+                    testing.eq_u64(here_too.start, wide.start, site)?
+                    testing.eq_u64(here_too.end, wide.end, site)?
+                else:
+                    testing.ok(place.is_none(), site)?
+        testing.ok(here.next().is_none(), site)?
+    return Ok(())
+
+test fn built_patterns_match_as_made_ones(allocator: &Allocator) -> Result<(), Failure>:
+    alike(allocator, DATE, DATE_TEXT)?
+    alike(allocator, WORDS, WORDS_TEXT)?
+    alike(allocator, NAMES, NAMES_TEXT)?
+    alike(allocator, GREEK, GREEK_TEXT)?
+    alike(allocator, CHOICE, CHOICE_TEXT)?
+    alike(allocator, NOTHING, NOTHING_TEXT)?
+    alike(allocator, LAZY, LAZY_TEXT)?
+    let Some(name) = DATE.group_name(2) else None:
+        return testing.ok(false)
+    return testing.eq_bytes(name.as_bytes(), "month".as_bytes())
+
+test fn a_built_set_tells_which_match(allocator: &Allocator) -> Result<(), Failure>:
+    let Ok(mut cache) = EITHER.cache(allocator) else Err(_):
+        return testing.ok(false)
+    let mut hits: [Bool; 3] = [false; 3]
+    testing.ok(EITHER.matches(&mut cache, "a foo".as_bytes(), hits.slice_mut()))?
+    return testing.ok(hits[0] && !hits[1] && hits[2])

@@ -13,7 +13,7 @@ pub const FOUND: U64 = 2
 pub const FOUND_NOT: U64 = 3
 
 // Where `;KINDname:` ends in an index of names, or 0.
-fn locate(index: &[U8], kind: U64, name: &[U8]) -> U64:
+const fn locate(index: &[U8], kind: U64, name: &[U8]) -> U64:
     let mut at: U64 = 0
     while at + name.len() + 3 <= index.len():
         if index[at] != ';':
@@ -28,7 +28,7 @@ fn locate(index: &[U8], kind: U64, name: &[U8]) -> U64:
         at += 1
     return 0
 
-fn add_named(set: &mut Vec<U64>, allocator: &Allocator, index: &[U8], table: &[U8], kind: U64, name: &[U8]) -> Result<Bool, U64>:
+const fn add_named(set: &mut Vec<U64>, allocator: &Allocator, index: &[U8], table: &[U8], kind: U64, name: &[U8]) -> Result<Bool, U64>:
     let mut at = locate(index, kind, name)
     if at == 0:
         return Ok(false)
@@ -41,19 +41,19 @@ fn add_named(set: &mut Vec<U64>, allocator: &Allocator, index: &[U8], table: &[U
     add_table(set, allocator, table, pair[0], pair[0] + pair[1])?
     return Ok(true)
 
-fn add_category(set: &mut Vec<U64>, allocator: &Allocator, name: &[U8]) -> Result<Bool, U64>:
+const fn add_category(set: &mut Vec<U64>, allocator: &Allocator, name: &[U8]) -> Result<Bool, U64>:
     return add_named(set, allocator, ucd_categories.names().as_bytes(), ucd_categories.sets().as_bytes(), 'g', name)
 
-fn add_script(set: &mut Vec<U64>, allocator: &Allocator, kind: U64, name: &[U8]) -> Result<Bool, U64>:
+const fn add_script(set: &mut Vec<U64>, allocator: &Allocator, kind: U64, name: &[U8]) -> Result<Bool, U64>:
     return add_named(set, allocator, ucd_scripts.names().as_bytes(), ucd_scripts.sets().as_bytes(), kind, name)
 
-pub fn perl_class(set: &mut Vec<U64>, allocator: &Allocator, letter: U64) -> Result<(), U64>:
+pub const fn perl_class(set: &mut Vec<U64>, allocator: &Allocator, letter: U64) -> Result<(), U64>:
     let name = if letter == 'd': "d" else: if letter == 's': "s" else: "w"
     let _ = add_named(set, allocator, ucd_categories.names().as_bytes(), ucd_categories.sets().as_bytes(), 'p', name.as_bytes())?
     return Ok(())
 
 // The loose form of a name: no case, spaces, underscores, hyphens or leading "is".
-fn loosen(name: &[U8], allocator: &Allocator) -> Result<Vec<U8>, U64>:
+const fn loosen(name: &[U8], allocator: &Allocator) -> Result<Vec<U8>, U64>:
     let mut made: Vec<U8> = Vec.new()
     let mut from: U64 = 0
     if name.len() >= 2 && (name[0] | 32) == 'i' && (name[1] | 32) == 's':
@@ -70,7 +70,7 @@ fn loosen(name: &[U8], allocator: &Allocator) -> Result<Vec<U8>, U64>:
         made.extend_from_slice_mut(allocator, "isc".as_bytes())?
     return Ok(made)
 
-fn is(a: &[U8], text: &str) -> Bool:
+const fn is(a: &[U8], text: &str) -> Bool:
     let b = text.as_bytes()
     if a.len() != b.len():
         return false
@@ -80,7 +80,7 @@ fn is(a: &[U8], text: &str) -> Bool:
     return true
 
 // Add what `\p{...}` names between its braces.
-pub fn find_property(set: &mut Vec<U64>, allocator: &Allocator, text: &[U8]) -> Result<U64, U64>:
+pub const fn find_property(set: &mut Vec<U64>, allocator: &Allocator, text: &[U8]) -> Result<U64, U64>:
     // The first of !=, : and = that is there divides a name from its value.
     let mut divide = text.len()
     let mut value_at = text.len()
@@ -137,7 +137,7 @@ pub fn find_property(set: &mut Vec<U64>, allocator: &Allocator, text: &[U8]) -> 
         return Ok(FOUND)
     return Ok(UNKNOWN_NAME)
 
-pub fn ascii_class(set: &mut Vec<U64>, allocator: &Allocator, name: &[U8]) -> Result<Bool, U64>:
+pub const fn ascii_class(set: &mut Vec<U64>, allocator: &Allocator, name: &[U8]) -> Result<Bool, U64>:
     // Ranges as pairs of hexadecimal bytes.
     let ranges = if is(name, "alnum"):
         "3039415a617a"
@@ -174,7 +174,7 @@ pub fn ascii_class(set: &mut Vec<U64>, allocator: &Allocator, name: &[U8]) -> Re
         add(set, allocator, pair(digits, i * 4), pair(digits, i * 4 + 2))?
     return Ok(digits.len() > 0)
 
-fn pair(digits: &[U8], at: U64) -> U64:
+const fn pair(digits: &[U8], at: U64) -> U64:
     let a = U8.to_u64(digits[at])
     let b = U8.to_u64(digits[at + 1])
     return (a & 15) * 16 + (b & 15) + (if b > 57: 9 else: 0)

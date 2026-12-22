@@ -23,8 +23,9 @@ pub(super) struct CheckedSource {
     prepared: std::sync::OnceLock<Result<super::proof_body::Prepared, Diagnostic>>,
 }
 impl CheckedSource {
-    pub(super) fn from_syntax(syntax: ast::Program) -> Result<Arc<Self>, Diagnostic> {
-        let logical = check::program(&syntax)?;
+    /// `target` decides how constants are laid out, so it must be what the program is built for.
+    pub(super) fn from_syntax(syntax: ast::Program, target: Target) -> Result<Arc<Self>, Diagnostic> {
+        let logical = check::program_for_target(&syntax, target, None)?;
         Ok(Arc::new(Self { syntax: Arc::new(syntax), logical, prepared: Default::default() }))
     }
     pub(super) fn into_parts(self: Arc<Self>) -> (Arc<ast::Program>, logical_body::Program) {

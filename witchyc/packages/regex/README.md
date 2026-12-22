@@ -17,6 +17,25 @@ let swapped = date.replace_all(&mut cache, &allocator, "2026-12", "$month/$year"
 
 A `Regex` never changes once made, so any number of searches can share it. Each search needs a `Cache`, which takes all its memory when it is made. Searching then allocates nothing and cannot fail. Any single search takes time linear in the text: a pattern has no backtracking to blow up. (As in Rust, finding every match of some patterns, such as `.*[^A-Z]|[A-Z]`, can still take quadratic time.)
 
+## Patterns in constants
+
+A pattern known when the program is built can be compiled then. The program holds the finished
+`Regex`, starts without compiling it, and has no pattern error left to handle. A wrong pattern
+stops the build, which names the byte.
+
+```witchy
+const DATE: &'static Regex = static(allocator):
+    match Regex.new(&allocator, "(?<year>\\d{4})-(?<month>\\d{2})"):
+        Ok(regex):
+            return regex.freeze()
+        Err(problem):
+            static error problem.mistake()
+```
+
+Use it as any other: `DATE.cache(&allocator)`, then `DATE.find(&mut cache, text)`. A `RegexSet`
+works the same way. The [limits of constants](../../docs/wasm-constants.md#what-can-run) apply to a
+very large pattern.
+
 ## What there is
 
 | | |

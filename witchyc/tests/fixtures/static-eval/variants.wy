@@ -1,0 +1,79 @@
+// A frozen sum is stored as the program stores one: the fields of an arm packed after the tag,
+// and `Option<&'static T>` as an address that may be null.
+import console
+import option
+import vec
+
+type Kind:
+    One(U32)
+    Two(U64, Bool)
+    Three(U32, U32, U64)
+    Four(U8, Option<U16>, U8)
+    Rows(U32, Vec<Kind>)
+
+type Link:
+    n: U32
+    next: Option<&'static Link>
+    last: Bool
+
+const KINDS: &'static [Kind] = static(a):
+    let mut inner: Vec<Kind> = Vec.new()
+    if let Err(item) = inner.push_mut(&a, Three(9, 10, 11)):
+        static error "no room"
+    let mut kinds: Vec<Kind> = Vec.new()
+    if let Err(item) = kinds.push_mut(&a, One(1)):
+        static error "no room"
+    if let Err(item) = kinds.push_mut(&a, Two(2, true)):
+        static error "no room"
+    if let Err(item) = kinds.push_mut(&a, Three(3, 4, 5)):
+        static error "no room"
+    if let Err(item) = kinds.push_mut(&a, Four(6, Some(7), 8)):
+        static error "no room"
+    if let Err(item) = kinds.push_mut(&a, Rows(12, inner)):
+        static error "no room"
+    return kinds.freeze()
+
+const CHAIN: &'static Link = static(a):
+    let end = Link(1, None, true)
+    let middle = Link(2, Some(end.freeze()), false)
+    let first = Link(3, Some(middle.freeze()), false)
+    return first.freeze()
+
+// Read back at build time as well.
+const SECOND: U64 = static(a):
+    match CHAIN.next:
+        Some(link):
+            return U32.to_u64(link.n)
+        None:
+            return 0
+
+fn show(console: &Console<Write>, kinds: &[Kind]):
+    for i in 0..kinds.len():
+        match &kinds[i]:
+            One(n):
+                console.print_int(U32.to_u64(*n))
+            Two(n, yes):
+                console.print_int(*n)
+                console.print_int(if *yes: 1 else: 0)
+            Three(x, y, z):
+                console.print_int(U32.to_u64(*x))
+                console.print_int(U32.to_u64(*y))
+                console.print_int(*z)
+            Four(x, maybe, z):
+                console.print_int(U8.to_u64(*x))
+                if let Some(y) = *maybe:
+                    console.print_int(U16.to_u64(y))
+                console.print_int(U8.to_u64(*z))
+            Rows(n, rows):
+                console.print_int(U32.to_u64(*n))
+                show(console, rows.as_slice())
+
+fn main(console: Console<Write>):
+    show(&console, KINDS)
+    let mut at: &'static Link = CHAIN
+    console.print_int(U32.to_u64(at.n))
+    while let Some(next) = at.next:
+        at = next
+        console.print_int(U32.to_u64(at.n))
+    console.print_int(if at.last: 1 else: 0)
+    console.print_int(SECOND)

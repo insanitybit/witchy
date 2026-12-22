@@ -544,7 +544,7 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
     // A refusal found while laying out one function's instance has no position of its own:
     // it names the function, at its first parameter (from adversarial review round 12).
     let spans=plan.instances.iter().map(|i|i.function.span).collect::<Vec<_>>();
-    let functions=plan.instances.into_iter().map(|i| {
+    let functions: Vec<c::Function>=plan.instances.into_iter().map(|i| {
         let name=i.function.name.split('#').next().unwrap_or("").to_string();
         let at=i.function.locals.iter().find_map(|l| l.span).or(Some(i.function.span).filter(|span| *span!=(0,0))).map(|(s,e)| s..e);
         lower.function(i.function).map_err(|e| if e.span==(0..0) && !name.is_empty() {
@@ -552,7 +552,15 @@ pub(super) fn lower_plan(plan:crate::compiler::instances::Plan, main_parameters:
             Diagnostic::new(e.code,at.unwrap_or(0..0),message)
         } else { e })
     }).collect::<Result<_>>()?;
-    lower.layouts.heap(allocator, heap || lower.layouts.allocation_operations || lower.layouts.position_ids);
+    // Reading storage needs no heap: with no allocator and nothing that makes or ends storage, what
+    // is read was frozen into the module (docs/wasm-constants.md).
+    let heap=allocator || lower.layouts.position_ids || (heap || lower.layouts.allocation_operations)
+        && functions.iter().any(|f| super::pause::any_expr(&f.body, &|e| match &e.kind {
+            c::Value::TryAlloc{..} | c::Value::EmptyAlloc{..} | c::Value::BoxOp(..) => true,
+            c::Value::Storage{op,..} => !matches!(op, StorageOp::GetUnchecked | StorageOp::RefUnchecked | StorageOp::SliceUnchecked | StorageOp::ReadWordUnchecked),
+            _ => false,
+        }));
+    lower.layouts.heap(allocator, heap);
     let mut program=c::Program{functions,main:plan.main,output,input,host,layouts:lower.layouts,semantic_receipt:receipt,
         selected_definitions:selected,instance_receipt:format!("[{instance_receipt}]"),names,backtrace_names,tasks:Default::default(),definitions,secret_slots,proved_index:Vec::new(),proved_sites:Default::default(),proved_slices:Vec::new(),proved_unreachable:Vec::new(),proved_arithmetic:Vec::new()};
     // These families have no root of their own. Import them when a function uses them.
@@ -608,17 +616,28 @@ fn granted_by_main(types:&Types, params:&[s::Ty], holders:&[(String,std::ops::Ra
 
 /// The evaluator uses the backend's offsets, including the overlapping arms
 /// of a stored sum. Each returned cell is one logical carrier.
+/// The arm of a sum that is a null address, when the other is only an address.
+pub(in crate::compiler) fn frozen_zero_arm(types: &Types, ty: s::Ty) -> Result<Option<u8>> {
+    let (layouts, ty) = lowered_alone(types, ty)?;
+    Ok(layouts.sum(ty).and_then(|sum| sum.zero_arm))
+}
+
 pub(in crate::compiler) fn frozen_layout(types: &Types, element: s::Ty) -> Result<(usize, Vec<(usize, usize)>)> {
+    let (layouts, ty) = lowered_alone(types, element)?;
+    let (size, _) = layouts.storage(ty)?;
+    let cells = layouts.cells(ty)?.into_iter().map(|cell| {
+        Ok((cell.byte_offset as usize, layouts.storage(cell.ty)?.0 as usize))
+    }).collect::<Result<Vec<_>>>()?;
+    Ok((size as usize, cells))
+}
+
+fn lowered_alone(types: &Types, element: s::Ty) -> Result<(Layouts, c::Ty)> {
     let mut lower = Lower { types, layouts: Layouts::default(), mapping: HashMap::new(),
         pointee_layouts: HashMap::new(), waiting: vec![], depth: 0, tasks: None,
         indexed: Default::default(), building: vec![], forward: HashMap::new() };
     lower.layouts.initialize(types);
     let ty = lower.ty(element)?;
-    let (size, _) = lower.layouts.storage(ty)?;
-    let cells = lower.layouts.cells(ty)?.into_iter().map(|cell| {
-        Ok((cell.byte_offset as usize, lower.layouts.storage(cell.ty)?.0 as usize))
-    }).collect::<Result<Vec<_>>>()?;
-    Ok((size as usize, cells))
+    Ok((lower.layouts, ty))
 }
 
 #[cfg(test)]

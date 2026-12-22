@@ -41,6 +41,12 @@ pub fn parse(source: &str) -> Result<Program, Diagnostic> { parse_modules(source
 
 /// A type written as text, as a bound with a trait argument is kept (`Equivalent<K>`).
 pub fn parse_type(text: &str) -> Result<Type, Diagnostic> { written_type(text)?.ty() }
+fn mark_derived(mut declaration: Declaration) -> Declaration {
+    if let Declaration::Impl { methods, .. } = &mut declaration {
+        for (method, _) in methods { method.derived = true; }
+    }
+    declaration
+}
 fn written_type(text: &str) -> Result<Parser, Diagnostic> {
     // The text is the compiler's own (a bound it wrote): its names may carry the characters no
     // source can spell, `Name@file` (private_types.rs) and `#...` (generated). They are read
@@ -386,9 +392,10 @@ fn parse_target_inner(source: &str, modules: &[usize], members: &std::collection
             // The language's own `Text` methods are for every module.
             let mut declaration = written.declaration()?;
             match &mut declaration {
-                Declaration::Function(f) => { f.public = true; language.insert(f.name.clone()); }
+                Declaration::Function(f) => { f.public = true; f.derived = true; language.insert(f.name.clone()); }
                 Declaration::Impl { methods, target, .. } => for (m, _) in methods {
                     m.public = true;
+                    m.derived = true;
                     if let Type::Named(owner, _) = &*target { language.insert(format!("{owner}.{}", m.name)); }
                 },
                 Declaration::Record { name, .. } => { language.insert(name.clone()); }
@@ -2395,7 +2402,7 @@ impl Parser {
                     loop {
                         while matches!(written.token().kind, Kind::Newline) { written.take(); }
                         if matches!(written.token().kind, Kind::End) { break; }
-                        let declaration = written.declaration()?;
+                        let declaration = mark_derived(written.declaration()?);
                         self.extra.push(declaration);
                     }
                     self.extra.append(&mut written.extra);
@@ -2449,7 +2456,7 @@ impl Parser {
                 loop {
                     while matches!(written.token().kind, Kind::Newline) { written.take(); }
                     if matches!(written.token().kind, Kind::End) { break; }
-                    let declaration = written.declaration()?;
+                    let declaration = mark_derived(written.declaration()?);
                     self.extra.push(declaration);
                 }
                 self.extra.append(&mut written.extra);
@@ -2967,7 +2974,7 @@ impl Parser {
         )? < trait_slots { trait_slots } else { 0 };
         if self.eat(&Kind::Newline) {
             self.quiet = outer_quiet;
-            return Ok(Function { predicates, const_fn: false, name, generics, inherited, any, bounds, required: true, module, public: true, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, excludes, callback_effects, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
+            return Ok(Function { predicates, const_fn: false, derived: false, name, generics, inherited, any, bounds, required: true, module, public: true, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, excludes, callback_effects, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
         }
         let enclosing = self.generic_predicates.len();
         self.generic_predicates.extend_from_slice(&predicates);
@@ -3007,7 +3014,7 @@ impl Parser {
         self.view = Vec::new();
         let quiet = std::mem::replace(&mut self.quiet, outer_quiet);
         let result = closure::returned(result, &body, &start, &self.closure_shapes, &self.closure_generics)?;
-        Ok(Function { predicates, const_fn: false, name, generics, inherited, any, bounds, required: false, module, public: false, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, excludes, callback_effects, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, keeps, projections: Vec::new(), lifetimes, made: None })
+        Ok(Function { predicates, const_fn: false, derived: false, name, generics, inherited, any, bounds, required: false, module, public: false, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, excludes, callback_effects, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, keeps, projections: Vec::new(), lifetimes, made: None })
     }
     fn open_block(&mut self) -> Result<(), Diagnostic> {
         self.expect(Kind::Symbol(":"))?;

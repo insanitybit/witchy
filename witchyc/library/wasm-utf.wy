@@ -6,7 +6,7 @@ pub type Utf8Scalar:
     value: U64
     size: U64
 
-pub fn decode_utf8(data: &[U8], at: U64) -> Utf8Scalar:
+pub const fn decode_utf8(data: &[U8], at: U64) -> Utf8Scalar:
     if at >= data.len():
         return Utf8Scalar(INVALID_SCALAR, 1)
     let lead = U8.to_u64(data[at])
@@ -35,7 +35,7 @@ pub fn decode_utf8(data: &[U8], at: U64) -> Utf8Scalar:
 
 // Return the number of bytes in the longest well-formed prefix.
 // On failure the next byte starts the first malformed or truncated encoding.
-pub fn valid_utf8_prefix(data: &[U8]) -> U64:
+pub const fn valid_utf8_prefix(data: &[U8]) -> U64:
     let mut at: U64 = 0
     while at < data.len():
         while at < data.len() && data[at] < 128:
@@ -48,11 +48,11 @@ pub fn valid_utf8_prefix(data: &[U8]) -> U64:
         at += scalar.size
     return at
 
-pub fn valid_utf8(data: &[U8]) -> Bool:
+pub const fn valid_utf8(data: &[U8]) -> Bool:
     return valid_utf8_prefix(data) == data.len()
 
 // Step backwards over one complete scalar or one invalid byte.
-pub fn previous_utf8(data: &[U8], at: U64) -> U64:
+pub const fn previous_utf8(data: &[U8], at: U64) -> U64:
     if at == 0:
         return 0
     if at > data.len():

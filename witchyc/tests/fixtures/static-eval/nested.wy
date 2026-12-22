@@ -1,0 +1,72 @@
+// Frozen values that own storage or refer to it: a tree of vectors, records with text, rows.
+import console
+import vec
+
+type Node:
+    weight: F64
+    name: Vec<U8>
+    kids: Vec<Node>
+
+const fn name_of(allocator: &Allocator, letter: U8) -> Vec<U8>:
+    let mut name: Vec<U8> = Vec.new()
+    for i in 0..3:
+        if let Err(item) = name.push_mut(allocator, letter):
+            return name
+    return name
+
+const TREE: &'static Node = static(allocator):
+    let mut root = Node(1.5, name_of(&allocator, 65), Vec.new())
+    for i in 0..3:
+        let mut kid = Node(F64.from_u64(i) * 0.5, name_of(&allocator, 65), Vec.new())
+        let leaf = Node(0.25, name_of(&allocator, 65), Vec.new())
+        if let Err(item) = kid.kids.push_mut(&allocator, leaf):
+            static error "no room"
+        if let Err(item) = root.kids.push_mut(&allocator, kid):
+            static error "no room"
+    return root.freeze()
+
+type Word:
+    text: &'static str
+    size: U64
+
+const WORDS: &'static [Word] = static(allocator):
+    let mut all: Vec<Word> = Vec.new()
+    if let Err(item) = all.push_mut(&allocator, Word("alpha", 5)):
+        static error "no room"
+    if let Err(item) = all.push_mut(&allocator, Word("be", 2)):
+        static error "no room"
+    return all.freeze()
+
+const ROWS: &'static [Vec<U16>] = static(allocator):
+    let mut rows: Vec<Vec<U16>> = Vec.new()
+    for i in 0..4:
+        let mut row: Vec<U16> = Vec.new()
+        for j in 0..i:
+            if let Err(item) = row.push_mut(&allocator, U16.truncate(i * 100 + j)):
+                static error "no room"
+        if let Err(item) = rows.push_mut(&allocator, row):
+            static error "no room"
+    return rows.freeze()
+
+const SECOND: U64 = static(allocator):
+    return U16.to_u64(ROWS[3][2]) + WORDS[0].size
+
+fn total(node: &Node) -> F64:
+    let mut sum = node.weight
+    for i in 0..node.kids.len():
+        sum = sum + node.kids.cell(i).weight
+        let kid = node.kids.cell(i)
+        sum = sum + kid.kids.cell(0).weight
+    return sum
+
+fn main(console: Console<Write>):
+    console.print_int(I64.bits(F64.to_i64(total(TREE) * 100.0)))
+    console.print_int(TREE.kids.len())
+    let mut sum: U64 = 0
+    for i in 0..ROWS.len():
+        for j in 0..ROWS[i].len():
+            sum += U16.to_u64(ROWS[i][j])
+    console.print_int(sum)
+    console.print(WORDS[0].text)
+    console.print(WORDS[1].text)
+    console.print_int(SECOND)
