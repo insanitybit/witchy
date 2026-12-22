@@ -388,6 +388,17 @@ impl Impls {
         if depth > 32 { return Err(error(format!("the associated type `{name}` of `{shown}` is nested too deep to read here"))); }
         if let Some(here) = own && let Some(output) = here.projections.iter().find(|p|
             p.receiver == ty && p.trait_name == trait_name && p.name == name && p.arguments == arguments) {
+            // A nominal receiver can already select a visible implementation even
+            // when its scalar arguments are symbolic. Use that implementation's
+            // associated type instead of treating the where premise as a new
+            // caller-chosen output. A written binding must agree with it.
+            if !matches!(ty, Ty::Param { .. }) && types.impl_owner(ty).is_some()
+                && let Ok(actual) = self.project(types, ty, trait_name, arguments, name, None, depth + 1) {
+                if !matches!(output.ty, Ty::Param { .. }) && output.ty != actual {
+                    return Err(error(bound_mismatch(types, ty, name, actual, output.ty)));
+                }
+                return Ok(actual);
+            }
             return Ok(output.ty);
         }
         if let Ty::Param { owner, .. } = ty {

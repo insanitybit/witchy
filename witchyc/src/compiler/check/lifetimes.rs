@@ -986,7 +986,8 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
     // another: what each may carry is read (`kinds`).
     let ties = bound_ties(f, shapes);
     // The written tests come first: the walk of the result's type is the dearest.
-    if !f.required && !opaque && ties.is_empty() && f.lifetimes.types.is_empty() && f.lifetimes.outlives.is_empty()
+    if !f.required && !opaque && ties.is_empty() && f.lifetimes.types.is_empty()
+        && !f.projections.iter().any(|p| matches!(p.receiver, a::ProjectionRoot::Applied(_))) && f.lifetimes.outlives.is_empty()
         && !f.parameters.iter().any(|(_, t)| t.names_lifetime() || (!f.bounds.iter().all(Vec::is_empty) && names_generic(t, &f.generics))
             || shapes.has_invariant(t, Var::Co, &f.generics, &|_| false, 0))
         && !layouts.lends(result) && !layouts.mentions_lending_parameter(result) {
@@ -1055,6 +1056,7 @@ fn read_as(f: &a::Function, params: &[Ty], result: Ty, shapes: &Shapes, layouts:
     // from (`bound_ties`; reviews of stages 2 and 3: `i2`, `a1`, `j3`, `f2`). `'static` adds
     // nothing to a set.
     edges.extend(ties);
+    applied_ties(f, shapes, &named, &mut sets, &mut edges);
     // Each once: nested references say the same of the same names again.
     let mut kept: Vec<(String, String)> = Vec::with_capacity(edges.len());
     for edge in edges { if edge.0 != edge.1 && !kept.contains(&edge) { kept.push(edge); } }
@@ -1679,6 +1681,78 @@ fn bound_lifetimes(f: &a::Function, shapes: &Shapes) -> Result<()> {
     Ok(())
 }
 
+fn both(named: BTreeSet<String>, edges: &mut Vec<(String, String)>) {
+    for a in &named { for b in &named { if a != b { edges.push((a.clone(), b.clone())); } } }
+}
+
+fn applied_ties(f: &a::Function, shapes: &Shapes, named: &[Named], sets: &mut BTreeMap<String, BTreeSet<Lifetime>>, edges: &mut Vec<(String, String)>) {
+    // Associated outputs of constructed subjects do not have a
+    // parameter slot for Self. Substitute the complete subject and
+    // trait inputs into the same method flows as a direct bound.
+    // In particular, an implementation for &'a T can give an output
+    // borrowing for 'a. A locally bound lifetime is not a lifetime of
+    // the caller. Tie its elided use to the matching input reference.
+    for (i, p) in f.projections.iter().enumerate() {
+        let a::ProjectionRoot::Applied(receiver) = &p.receiver else { continue };
+        let same = |q: &a::Projection| q.receiver == p.receiver && q.trait_name == p.trait_name && q.arguments == p.arguments;
+        if f.projections[..i].iter().any(same) { continue; }
+        let mut subject = BTreeSet::new();
+        if let a::Type::Borrow { lifetime, .. } = receiver.as_ref() {
+            let key = format!("#applied-receiver-{i}");
+            let mut origins = BTreeSet::new();
+            let erased = receiver.erased();
+            for (p, ((_, ty), input)) in f.parameters.iter().zip(named).enumerate() {
+                if matches!(ty, a::Type::Borrow { .. }) && ty.erased() == erased
+                    && input.lifetimes.iter().any(|(l, top)| *top && lifetime.as_deref().is_none_or(|at| matches!(at, "'_" | "'#bound") || at == l)) {
+                    origins.insert(Lifetime::Own(p));
+                    origins.insert(Lifetime::Inner(p));
+                }
+            }
+            // A generated closure with one matching captured reference
+            // carries that reference in `self`. Its call reads the capture
+            // through the closure record. If several fields could match,
+            // their distinct origins cannot be recovered from the erased
+            // record layout here.
+            if f.name.starts_with("Closure#") && lifetime.as_deref().is_none_or(|l| matches!(l, "'_" | "'#bound")) {
+                for (p, (_, ty)) in f.parameters.iter().enumerate() {
+                    let a::Type::Borrow { inner, .. } = ty else { continue };
+                    let a::Type::Named(record, _) = inner.as_ref() else { continue };
+                    let Some(Shape { body: Body::Fields(fields), .. }) = shapes.types.get(record) else { continue };
+                    if fields.iter().filter(|(_, field)| field.erased() == erased).count() == 1 {
+                        origins.insert(Lifetime::Inner(p));
+                    }
+                }
+            }
+            sets.insert(key.clone(), origins);
+            subject.insert(key);
+        } else {
+            tied_in(f, &receiver.render(), &mut subject);
+        }
+        let Some(ties) = shapes.ties.get(&p.trait_name) else {
+            for t in &p.arguments { tied_in(f, &t.render(), &mut subject); }
+            for q in f.projections.iter().filter(|q| same(q)) { tied_in(f, &q.ty.render(), &mut subject); }
+            both(subject, edges);
+            continue;
+        };
+        let at = |local: &str| -> BTreeSet<String> {
+            if local == "Self" { return subject.clone(); }
+            let mut names = BTreeSet::new();
+            if let Some(k) = ties.parameters.iter().position(|s| s == local) {
+                if let Some(arg) = p.arguments.get(k) { tied_in(f, &arg.render(), &mut names); }
+            } else if let Some(output) = local.strip_prefix("Self.") {
+                if let Some(q) = f.projections.iter().find(|q| same(q) && q.name == output) {
+                    tied_in(f, &q.ty.render(), &mut names);
+                } else { return subject.clone(); }
+            }
+            names
+        };
+        for (from, to) in &ties.made {
+            let (from, to) = (at(from), at(to));
+            for a in &from { for b in &to { if a != b { edges.push((a.clone(), b.clone())); } } }
+        }
+    }
+}
+
 /// Edges between a bounded type parameter and what its bounds name (`read_once`): `(from, to)`
 /// where the bound's trait may make a value naming `to` from one naming `from` (`Ties`). A bound
 /// of a trait not read gives edges both ways.
@@ -1696,9 +1770,6 @@ fn bound_ties(f: &a::Function, shapes: &Shapes) -> Vec<(String, String)> {
         for arg in &p.arguments { tied_in(f, &arg.render(), &mut sources); }
         for source in sources { edges.push((source, format!("#{slot}"))); }
     }
-    let both = |named: BTreeSet<String>, edges: &mut Vec<(String, String)>| {
-        for a in &named { for b in &named { if a != b { edges.push((a.clone(), b.clone())); } } }
-    };
     for (index, (g, bounds)) in f.generics.iter().zip(&f.bounds).enumerate() {
         for bound in bounds {
             let name = crate::compiler::methods::bound_name(bound);

@@ -28,9 +28,26 @@ impl Types {
         self.formation.as_ref()?.implementations.as_deref()
     }
 
-    pub(in crate::compiler) fn remember_bounds(&mut self, owner: FunctionId, names: &[String], bounds: &[Vec<String>], projections: &[Associated]) {
+    /// An applied receiver or trait input may itself form a bounded
+    /// type. Resolve it in this declaration's scope, with the parameter
+    /// kinds and only the preceding equations available.
+    pub(in crate::compiler) fn read_projections(&mut self, owner: FunctionId, names: &[String], bounds: &[Vec<String>],
+        items: &[a::Projection]) -> Result<Vec<Associated>> {
+        self.remember_bounds(owner, names, bounds);
+        let mut projections = Vec::with_capacity(items.len());
+        for item in items {
+            let p = Associated::read(self, item, owner, names)?;
+            if let Some(scope) = self.formation.as_mut().and_then(|env| env.scopes.get_mut(&owner.0)) {
+                Arc::make_mut(scope).projections.push(p.clone());
+            }
+            projections.push(p);
+        }
+        Ok(projections)
+    }
+
+    fn remember_bounds(&mut self, owner: FunctionId, names: &[String], bounds: &[Vec<String>]) {
         if let Some(env) = &mut self.formation && (!bounds.is_empty() || owner == IMPL) {
-            env.scopes.insert(owner.0, Arc::new(Scope { conditions: Vec::new(), names: names.to_vec(), bounds: bounds.to_vec(), projections: projections.to_vec() }));
+            env.scopes.insert(owner.0, Arc::new(Scope { conditions: Vec::new(), names: names.to_vec(), bounds: bounds.to_vec(), projections: Vec::new() }));
         }
     }
 
@@ -155,11 +172,7 @@ impl Types {
                 for (i, any) in data.any.iter().enumerate() {
                     if *any { types.declare_any(owner, i as u32); }
                 }
-                let mut projections = Vec::new();
-                for item in &data.projections {
-                    projections.push(Associated::read(types, item, owner, names)?);
-                }
-                types.remember_bounds(owner, names, &data.bounds, &projections);
+                types.read_projections(owner, names, &data.bounds, &data.projections)?;
                 if !data.predicates.is_empty() {
                     let terms = crate::compiler::check::requirements(types, owner, names, &[], &data.predicates)?;
                     for p in terms {
@@ -171,7 +184,7 @@ impl Types {
                     }
                 }
             } else if !generics.is_empty() {
-                types.remember_bounds(owner, names, &vec![Vec::new(); names.len()], &[]);
+                types.remember_bounds(owner, names, &vec![Vec::new(); names.len()]);
             }
             for term in lengths { types.ty_in(term, owner, names)?; }
             for (head, args) in applications {

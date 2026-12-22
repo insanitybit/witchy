@@ -1,0 +1,22 @@
+import console
+trait Pick:
+    type Value
+    fn value(self: &Self) -> Self.Value
+type Parcel:
+    n: U64
+impl<'a> Pick for &'a Parcel:
+    type Value = &'a U64
+    fn value(self: &&'a Parcel) -> &'a U64:
+        let original: &'a Parcel = *self
+        return &original.n
+fn read<T: Pick>(v: &T) -> T.Value:
+    return v.value()
+fn take<'x, 'y, T>(v: &'x T, w: &'y T) -> (&'x T as Pick).Value where &'x T: Pick:
+    return read(&v)
+fn main(out: Console<Write>):
+    let mut parcel = Parcel(42)
+    let mut other = Parcel(8)
+    let item = take(&parcel, &other)
+    other.n = 9
+    out.print_int(*item)
+    parcel.n = 1

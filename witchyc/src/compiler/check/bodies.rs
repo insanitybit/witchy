@@ -194,11 +194,7 @@ pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut T
     for i in &program.implements {
         let blanket = i.target.starts_with('#');
         let placed = |mut refusal: Diagnostic| { if refusal.span == (0..0) { refusal.span = i.at..i.at + 4; } refusal };
-        let mut projections = Vec::with_capacity(i.projections.len());
-        for projection in &i.projections {
-            projections.push(Associated::read(layouts, projection, IMPL, &i.parameters).map_err(placed)?);
-        }
-        layouts.remember_bounds(IMPL, &i.parameters, &i.bounds, &projections);
+        let projections = layouts.read_projections(IMPL, &i.parameters, &i.bounds, &i.projections).map_err(placed)?;
         let predicates = super::declarations::requirements(layouts, IMPL, &i.parameters, &i.bounds, &i.predicates).map_err(placed)?;
         let arguments = i.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<Vec<_>>>().map_err(placed)?;
         // `impl Hash for str`: a type with no size of its own is read behind a reference.

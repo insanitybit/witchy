@@ -350,6 +350,16 @@ fn projects(bounds: &[Vec<String>], traits: &BTreeMap<String, Trait>) -> bool {
     bounds.iter().flatten().any(|bound| bound.contains(" = ") || bound.starts_with('.') || traits.get(bound_name(bound)).is_some_and(|t| !t.outputs.is_empty()))
 }
 
+// A where predicate contributes the same evidence as a direct bound,
+// but stays on its complete receiver under every substitution. Its
+// spelling is only used for demand collection and diagnostics.
+fn projection_subject<'a>(root: &a::ProjectionRoot, names: &'a [String]) -> std::borrow::Cow<'a,str> {
+    match root {
+        a::ProjectionRoot::Slot(i) => std::borrow::Cow::Borrowed(&names[*i as usize]),
+        a::ProjectionRoot::Applied(ty) => std::borrow::Cow::Owned(projections::subject(ty)),
+    }
+}
+
 /// The associated types of these type parameters' bounds, written out: each bound loses what it
 /// binds (`Seq<Item = U64>` is `Seq`), and each associated type left unbound becomes one more
 /// type parameter, after the others, named `Parameter.Name`.
@@ -378,12 +388,20 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
     // (`where I.Item: Seq`).
     let mut attached_paths = BTreeSet::new();
     let mut from = 0;
-    while from < generics.len() {
+    let mut first = true;
+    while first || from < generics.len() {
         let end = generics.len();
         // Each associated type in reach: the parameter, its bound's trait and arguments, the name,
         // and the type the bound binds it to.
-        let mut found: Vec<(usize, String, Vec<a::Type>, &a::AssociatedType, Option<a::Type>)> = Vec::new();
-        for (parameter, bounds) in bounds.iter_mut().enumerate().skip(from) {
+        let mut found: Vec<(a::ProjectionRoot, String, Vec<a::Type>, &a::AssociatedType, Option<a::Type>)> = Vec::new();
+        let direct = bounds.iter_mut().enumerate().skip(from)
+            .map(|(i, bs)| (a::ProjectionRoot::Slot(i as u32), bs));
+        let count = if first { predicates.len() } else { 0 };
+        first = false;
+        let applied = predicates[..count].iter_mut().filter(|(_, bs)| {
+            bs.iter().any(|b| b.contains(" = ") || traits.get(bound_name(b)).is_some_and(|t| !t.outputs.is_empty()))
+        }).map(|(ty, bs)| (a::ProjectionRoot::Applied(Box::new(ty.clone())), bs));
+        for (parameter, bounds) in direct.chain(applied) {
             for bound in bounds.iter_mut() {
                 let Some(declared) = traits.get(bound_name(bound)) else { continue };
                 if declared.outputs.is_empty() && !bound.contains(" = ") { continue; }
@@ -395,14 +413,14 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
                     // none of the steps (review of stage 3, `g6`). Rust: E0107.
                     if bound_to.is_some() && !output.lifetimes.is_empty() {
                         let shown = trait_name.split('@').next().unwrap_or(&trait_name);
-                        return Err(refused(at, format!("missing generics for associated type `{shown}.{}`: it is a generic associated type (`type {}<{}>`), whose type depends on the step that gives it, so a bound cannot bind it to one type: name it where it is used, `{}.{}<'a>`, with the lifetime of the `&'a mut` it is given by", output.name, output.name, output.lifetimes.join(", "), generics[parameter], output.name)));
+                        return Err(refused(at, format!("missing generics for associated type `{shown}.{}`: it is a generic associated type (`type {}<{}>`), whose type depends on the step that gives it, so a bound cannot bind it to one type: name it where it is used, `{}.{}<'a>`, with the lifetime of the `&'a mut` it is given by", output.name, output.name, output.lifetimes.join(", "), projection_subject(&parameter, generics), output.name)));
                     }
                     if bindings.iter().any(|(name, _)| *name == output.name) { return Err(refused(at, format!("a bound binds each associated type once: `{}` is bound twice in `{bound}`", output.name))); }
                     if bound_to.is_none() && let Some(paths) = demand {
-                        let key = format!("{}.{}", generics[parameter], output.name);
+                        let key = format!("{}.{}", projection_subject(&parameter, generics), output.name);
                         if !paths.contains(&key) && !attached_paths.contains(&key) { continue; }
                     }
-                    found.push((parameter, trait_name.clone(), arguments.clone(), output, bound_to));
+                    found.push((parameter.clone(), trait_name.clone(), arguments.clone(), output, bound_to));
                 }
                 if let Some((name, _)) = bindings.first() {
                     let shown = trait_name.split('@').next().unwrap_or(&trait_name);
@@ -413,12 +431,12 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
         }
         // Several paths through supertraits can reach one output. One equation
         // supplies the evidence for them all. Never choose by declaration order.
-        let mut unique: Vec<(usize, String, Vec<a::Type>, &a::AssociatedType, Option<a::Type>)> = Vec::new();
+        let mut unique: Vec<(a::ProjectionRoot, String, Vec<a::Type>, &a::AssociatedType, Option<a::Type>)> = Vec::new();
         for (parameter, head, inputs, output, binding) in found {
             if let Some((.., prior)) = unique.iter_mut().find(|(p, t, args, o, _)| *p == parameter && *t == head && *args == inputs && o.name == output.name) {
                 if let Some(value) = binding {
                     if prior.as_ref().is_some_and(|other| other != &value) {
-                        return Err(refused(at, format!("conflicting bindings for `({} as {}).{}`", generics[parameter], a::Type::Named(head, inputs).render(), output.name)));
+                        return Err(refused(at, format!("conflicting bindings for `({} as {}).{}`", projection_subject(&parameter, generics), a::Type::Named(head, inputs).render(), output.name)));
                     }
                     *prior = Some(value);
                 }
@@ -432,7 +450,7 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
         while i < equations.len() {
             let (path, value) = &equations[i];
             let mut matches = unique.iter_mut().filter(|(p, _, _, item, _)| {
-                path.rsplit_once('.').is_some_and(|(root, name)| root == generics[*p] && name == item.name)
+                path.rsplit_once('.').is_some_and(|(root, name)| root == projection_subject(p, generics) && name == item.name)
             });
             let Some((_, _, _, item, binding)) = matches.next() else { i += 1; continue; };
             if matches.next().is_some() { return Err(refused(at, format!("ambiguous associated type `{path}` in equality"))); }
@@ -444,20 +462,28 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
         }
         let found = unique;
         for (index, (parameter, trait_name, arguments, output, bound_to)) in found.iter().enumerate() {
-            let spelled = format!("{}.{}", generics[*parameter], output.name);
+            let spelled = format!("{}.{}", projection_subject(parameter, generics), output.name);
             let shared = found.iter().enumerate().any(|(other, (p, _, _, o, _))| other != index && p == parameter && o.name == output.name);
             let ty = match bound_to {
                 Some(ty) => ty.clone(),
                 None => {
                     // Two bounds each give one: neither takes the plain name.
-                    let name = if shared { format!("{spelled}#{index}") } else { spelled.clone() };
+                    let name = match parameter {
+                        a::ProjectionRoot::Applied(_) => format!("{}#subject#{index}", output.name),
+                        _ if shared => format!("{spelled}#{index}"),
+                        _ => spelled.clone(),
+                    };
                     if generics.len() >= 4096 { return Err(refuse(at, "associated type expansion exceeds 4096 parameters")); }
                     generics.push(name.clone());
                     any.push(output.any);
                     // What `where` clauses ask of it (`I.Item: Show`) are this parameter's bounds.
                     let mut asked = kinds(output);
                     if asked.iter().any(|bound| bound.contains('<')) {
-                        let mut names = BTreeMap::from([("Self".to_owned(), a::Type::Named(generics[*parameter].clone(), Vec::new()))]);
+                        let receiver = match parameter {
+                            a::ProjectionRoot::Slot(i) => a::Type::Named(generics[*i as usize].clone(), Vec::new()),
+                            a::ProjectionRoot::Applied(ty) => ty.as_ref().clone(),
+                        };
+                        let mut names = BTreeMap::from([("Self".to_owned(), receiver)]);
                         names.extend(traits[trait_name].generics.iter().cloned().zip(arguments.iter().cloned()));
                         instantiate_bounds(&mut asked, &names)?;
                     }
@@ -484,7 +510,7 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
                 }
             };
             written.add(spelled, a::Type::Named(trait_name.clone(), arguments.clone()), ty.clone(), bound_to.is_some());
-            projections.push(a::Projection { receiver: a::ProjectionRoot::Slot(*parameter as u32), trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty });
+            projections.push(a::Projection { receiver: parameter.clone(), trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty });
         }
         from = end;
     }
@@ -496,6 +522,9 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
     }
     // A bound type may itself be written as a projection (`J: Seq<Item = I.Item>`).
     for projection in &mut projections {
+        if let a::ProjectionRoot::Applied(receiver) = &mut projection.receiver {
+            written.read(receiver, at)?;
+        }
         written.read(&mut projection.ty, at)?;
         for argument in &mut projection.arguments { written.read(argument, at)?; }
     }
@@ -518,10 +547,10 @@ fn expand_predicates(
             constants::attach(receiver, bounds, &mut additional, at, traits)?;
         }
         for bound in bounds {
-            let (name, args, bindings) = crate::parser::parse_bound(bound)?;
+            let (name, args, _) = crate::parser::parse_bound(bound)?;
             let Some(decl) = traits.get(&name) else { return Err(refused(at, format!("unknown trait `{name}` in where clause"))); };
-            if args.len() != decl.generics.len() || !bindings.is_empty() {
-                return Err(refused(at, format!("expected {} trait inputs and no output bindings for `{name}`", decl.generics.len())));
+            if args.len() != decl.generics.len() {
+                return Err(refused(at, format!("expected {} trait inputs for `{name}`", decl.generics.len())));
             }
         }
     }

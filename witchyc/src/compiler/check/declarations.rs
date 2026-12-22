@@ -177,11 +177,17 @@ pub(super) fn declarations(
             if super::static_bound(bounds){layouts.declare_static(definition,i as u32);}
             if bounds.iter().any(|b|b=="?Move"){layouts.declare_unmoved(definition,i as u32);}
         }
-        let mut projections = Vec::with_capacity(f.projections.len());
-        for projection in &f.projections {
-            projections.push(Associated::read(&mut layouts, projection, definition, &f.generics)?);
+        let projections = layouts.read_projections(definition, &f.generics, &f.bounds, &f.projections)?;
+        // A value projected from a reference can point into the
+        // referent even when its family has no binders of its own.
+        // Keep its loans through calls and returns. This does not
+        // universally quantify its bounds as a lending family would.
+        for p in &projections {
+            if let Ty::Param { owner, index } = p.ty && owner == definition
+                && layouts.lends(p.receiver) && !p.name.starts_with('#') {
+                layouts.declare_borrowed(definition, index);
+            }
         }
-        layouts.remember_bounds(definition, &f.generics, &f.bounds, &projections);
         let predicates = requirements(&mut layouts, definition, &f.generics, &f.bounds, &f.predicates)?;
         let opaque_bounds = if let a::Type::Named(marker, bounds) = &f.result && marker == "#OpaqueResult" {
             let traits = opaque_traits.get_or_insert_with(|| {

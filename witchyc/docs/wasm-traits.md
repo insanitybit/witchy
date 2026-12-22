@@ -1057,3 +1057,13 @@ uses a trait on a borrowed value for every lifetime. The generic
 helper can use the trait's number and constant without choosing a
 concrete type for an unrelated output. The bound is still required
 at the call.
+
+A `where` premise can also give an associated type for a constructed
+receiver. For example, `where for<'a> &'a T: Pick` makes
+`(&T as Pick).Value` available in a generic helper. The output keeps
+the origin of the receiver's borrow. A helper returning a value tied
+to its first reference cannot return one borrowed from a second
+reference with a different lifetime. The examples in
+[`lifetimes/`](../tests/fixtures/lifetimes/nested-reference-projection.wy)
+exercise this rule, a captured reference, and a visible implementation
+whose const argument is symbolic.

@@ -97,11 +97,10 @@ impl Written {
                 for arg in args { self.normalize(arg, at, state)?; }
             }
             a::Type::Named(name, args) if name.starts_with("#as:") => {
-                let [a::Type::Named(receiver, inputs), head] = args.as_mut_slice() else {
-                    return Err(refuse(at, "a qualified associated type needs a type parameter"));
+                let [receiver, head] = args.as_mut_slice() else {
+                    return Err(refuse(at, "a qualified associated type needs a receiver and a trait"));
                 };
-                if !inputs.is_empty() { return Err(refuse(at, "a qualified associated type needs a type parameter")); }
-                let path = format!("{receiver}.{}", &name[4..]);
+                let path = format!("{}.{}", subject(receiver), &name[4..]);
                 self.normalize(head, at, state)?;
                 let mut found = None;
                 for choice in self.choices.get(&path).into_iter().flatten() {
@@ -233,6 +232,19 @@ pub(super) fn annotations(
     Ok(())
 }
 
+// A demand key identifies the subject before a method is lowered.
+// A reference to a slot and the slot itself are different subjects.
+// The bound lifetime is local to the premise. Keep it on the actual
+// predicate and projection, where it controls trait selection.
+pub(super) fn subject(t: &a::Type) -> String {
+    match t {
+        a::Type::Named(n, args) if args.is_empty() => n.clone(),
+        a::Type::Borrow { mutable, inner, lifetime: Some(l) } if l == "'#bound" =>
+            format!("(&{}{})", if *mutable { "mut " } else { "" }, inner.render()),
+        _ => format!("({})", t.render()),
+    }
+}
+
 fn prefixes(paths: &mut BTreeSet<String>, mut path: &str) {
     while let Some((parent, _)) = path.rsplit_once('.') {
         if !paths.insert(path.to_owned()) { break; }
@@ -311,7 +323,8 @@ fn demand_with(paths: &mut BTreeSet<String>, t: &a::Type, data: &[a::DataBounds]
             | a::Type::Array { element: inner, .. } => demand_with(paths, inner, data, nested)?,
         a::Type::Named(name, args) if name.starts_with("#as:") => {
             let [receiver, head] = args.as_slice() else { return None };
-            prefixes(paths, &format!("{}.{}", named(receiver)?, &name[4..]));
+            prefixes(paths, &format!("{}.{}", subject(receiver), &name[4..]));
+            demand_with(paths, receiver, data, nested)?;
             demand_with(paths, head, data, nested)?;
         }
         a::Type::Named(name, args) if !name.contains('#') => {
@@ -554,15 +567,20 @@ impl<'a> Clients<'a> {
     }
 }
 
+fn applied(premises: &[(a::Type, Vec<String>)], traits: &BTreeMap<String, super::Trait>) -> bool {
+    premises.iter().any(|(_, bs)| bs.iter().any(|b|
+        traits.get(super::bound_name(b)).is_some_and(|t| !t.outputs.is_empty())))
+}
+
 pub(super) fn functions(decls: &[a::Declaration], data: &[a::DataBounds], traits: &BTreeMap<String, super::Trait>) -> Vec<Demand> {
     let mut clients = Clients { data, traits, decls, known: vec![false; decls.len()], paths: vec![Demand::default(); decls.len()] };
     for (i, d) in decls.iter().enumerate() {
-        let bounds = match d {
-            a::Declaration::Function(f) => &f.bounds,
-            a::Declaration::Impl { bounds, .. } => bounds,
+        let (bounds, premises) = match d {
+            a::Declaration::Function(f) => (&f.bounds, &f.predicates),
+            a::Declaration::Impl { bounds, predicates, .. } => (bounds, predicates),
             _ => continue,
         };
-        if super::projects(bounds, traits) { clients.visit(i, 0); }
+        if super::projects(bounds, traits) || applied(premises, traits) { clients.visit(i, 0); }
     }
     clients.paths
 }
@@ -579,7 +597,7 @@ fn pair<'a>(formal: &'a a::Type, actual: &a::Type, binders: &[String], out: &mut
     match (formal, actual) {
         (T::Borrow { inner: left, .. }, T::Borrow { inner: right, .. }) => pair(left, right, binders, out),
         (T::Named(n, args), _) if args.is_empty() && binders.contains(n) => {
-            if let Some(value) = named(actual) { out.push((n, value.to_owned())); }
+            out.push((n, subject(actual)));
         }
         (T::Named(f, left), T::Named(g, right)) if f == g => {
             let types = |t: &&T| !matches!(t, T::Lifetime(_));
@@ -1015,10 +1033,14 @@ impl<'a> Uses<'a, '_> {
         let mut given = Vec::new();
         for (index, (arg, (_, ty))) in args.iter().zip(&f.parameters).enumerate() {
             let path = if self.families { actual[index].clone() } else { self.value(arg)? };
-            if let Some(formal) = named(ty) && f.generics.iter().any(|n| n == formal) {
-                if let Some(path) = path { given.push((formal, path)); }
-            } else if !f.generics.is_empty() && let Some(actual) = self.operand(arg, &path) {
+            let bare = named(ty).filter(|n| f.generics.iter().any(|g| g == n));
+            let before = given.len();
+            if !f.generics.is_empty() && (bare.is_none() || !self.f.predicates.is_empty())
+                && let Some(actual) = self.operand(arg, &path) {
                 pair(ty, &actual, &f.generics, &mut given);
+            }
+            if given.len() == before && let (Some(formal), Some(path)) = (bare, path) {
+                given.push((formal, path));
             }
         }
         let apply = |path: &str| -> Option<String> {
@@ -1026,7 +1048,7 @@ impl<'a> Uses<'a, '_> {
             let (_, base) = given.iter().find(|(n, _)| *n == root)?;
             Some(if tail.is_empty() { base.clone() } else { format!("{base}.{tail}") })
         };
-        if super::projects(&f.bounds, self.clients.traits) {
+        if super::projects(&f.bounds, self.clients.traits) || applied(&f.predicates, self.clients.traits) {
             // A self-edge with the identity substitution adds no demand.
             // Keep explicit remappings and uncertain inputs conservative.
             if std::ptr::eq(f, self.f) && !written.contains('<') && !self.families
