@@ -68,14 +68,29 @@ witness() {
     check "$name" python "$root/coven/witchy2/tests/native_${name}_witness.py" "$@"
 }
 
-# Regex has its own sources and result directory. Run it alongside the other
-# packages and collect its result in order, before starting the witnesses.
+# These two have their own sources and result directories. Run them alongside the other
+# packages and collect their results in order.
 regex=witchyc/packages/regex
+regex_pid= script_pid=
+stop_alongside() {
+    for pid in $regex_pid $script_pid; do kill "$pid" 2>/dev/null || :; done
+    exit 1
+}
 if selected "package $regex"; then
     "$grimoire/bin/grimoire" test "$regex" > "$work/regex-output" 2>&1 &
     regex_pid=$!
-    trap 'kill "$regex_pid" 2>/dev/null || :; exit 1' HUP INT TERM
+    trap stop_alongside HUP INT TERM
 fi
+if selected build_script; then
+    python "$root/grimoire/tests/native_build_script_witness.py" "$grimoire/bin/grimoire" > "$work/script-output" 2>&1 &
+    script_pid=$!
+    trap stop_alongside HUP INT TERM
+fi
+script_result() {
+    if wait "$script_pid"; then return 0; fi
+    cat "$work/script-output"
+    return 1
+}
 regex_result() {
     if wait "$regex_pid"; then return 0; fi
     cat "$work/regex-output"
@@ -85,7 +100,7 @@ for package in coven/witchy2 coven/witchy2/tuf coven/witchy2/tls13 coven/witchy2
     check "package $package" "$grimoire/bin/grimoire" test "$package"
 done
 check "package $regex" regex_result
-trap 'exit 1' HUP INT TERM
+regex_pid=
 # This one installs without the reusable checker, so each run also proves with standalone Lean.
 check install env -u WITCHY_WASM_READY_BINDING sh grimoire/tests/native_install_witness.sh "$compiler"
 grimoire_witness() {
@@ -96,7 +111,8 @@ grimoire_witness() {
 grim=$grimoire/bin
 grimoire_witness scaffold "$grim/grimoire-scaffold"
 grimoire_witness stage "$grim/grimoire-stage-package" "$grim/grimoire-build-prepared"
-grimoire_witness build_script "$grim/grimoire"
+check build_script script_result
+trap 'exit 1' HUP INT TERM
 case tuf_lock in
     *"$pattern"*)
         "$compiler" build grimoire/native/read_tuf_lock.wy -o "$work/read-tuf-lock" --target=native \
