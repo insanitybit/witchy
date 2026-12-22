@@ -18,6 +18,10 @@ mod traits;
 mod opaque;
 mod loan_flow;
 mod lifetimes;
+#[cfg(test)]
+mod origin_evidence;
+#[cfg(test)]
+mod lend_evidence;
 mod declared;
 pub(super) mod core_emit;
 use lifetimes::{Held, Lifetime, Nest, Reading};

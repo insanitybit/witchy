@@ -232,6 +232,25 @@ origin for the same representation. These statements assume a
 correctly scoped input. The lifetime reader, aliasing, subtyping,
 outlives checking and field lowering need separate justification.
 
+`Family.Borrowed` treats the family lifetime as index zero. It
+checks the copied element, optional length, permission and binder
+of the default and of the selected equation. `select_iff` states the
+conditions for selection. `unique_requires_move` excludes a unique
+result with a copy guarantee. `application_total` establishes a
+unique result for every well-kinded argument list, preserving the
+origin and permission. `matching_storage` selects storage by region.
+`static_payload` and `local_sources` show that static inner positions
+add no local loan at a call satisfying the static requirements.
+
+`window-v1` compares 384 cases with the checked Rust family
+application and the generic signature's loan sets. Cases vary
+the default, explicit override, method, argument order, scalar,
+length and returned operand. The reader distinguishes storage,
+inner positions and static requirements. Five mutations test
+each of those three sets, permission and length. The comparison
+uses supplied type and loan evidence. The proof does not validate
+its extraction or the behavior of the compiled method.
+
 `Bytes.lean` models one word as eight base-256 digits. It checks
 the bound for a packed list, the value of any indexed digit, the
 repeated-byte multiplier and the relation between word and byte
@@ -525,7 +544,23 @@ trait head, pointee and region even when another argument has the same
 pointee type. A different trait head is excluded. A closure
 capture is selected only when the matching field is unique. The examples
 include a pair of different regions, a universal binder and an ambiguous
-capture. The ordinary offline comparison compiles these proofs.
+capture. `available_iff` characterizes the receiver premise that
+authorizes a projection. `every_requires_every` rules out using a
+single named premise for a universal requirement. `returned_iff`
+characterizes both acceptance and the complete list of origins.
+`retains_operand` proves that a successful call retains the slot of
+the reference used as its operand.
+
+`OriginGrid.lean` checks 448 programs in the offline comparison.
+The Rust reader records a refusal class or a resolved head, key,
+item, ordered origin slots and actual operand. Each slot must account
+for both the outer and inner loan. It checks the reader's type
+substitution against the caller's projection, including both calls
+when a body reads two references before returning one. The cases
+vary premise order, a quantified versus a named receiver, competing
+items, conflicting inputs and the identity of the borrowed value.
+Changing a head, operand or verdict, adding an origin and deleting an
+origin each have to fail the comparison.
 
 This model receives a request and arguments. Establishing that the source
 checker elaborates every applied projection and every captured reference

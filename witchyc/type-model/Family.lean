@@ -236,11 +236,227 @@ theorem no_exchange {args : Args} {expr : Term} {x y : Loan} {ty : Ty}
 example : lend [.element (.scalar 64), .width 2] (.array (.param 0) 1) ⟨1,0⟩ =
     some (⟨1,0⟩, .array (.scalar 64) 2) := by decide
 
+namespace Borrowed
+
+inductive Mode where
+  | shared | unique
+  deriving DecidableEq
+
+/-- Index zero denotes the lifetime introduced by this equation.
+    The type and scalar indices range over the family's own arguments. -/
+structure Equation where
+  region : Nat
+  mode : Mode
+  element : Nat
+  length : Option Nat
+  deriving DecidableEq
+
+def Equation.term (e : Equation) : Term :=
+  match e.length with
+  | none => .param e.element
+  | some n => .array (.param e.element) n
+
+def Admits (copy : Bool) (k : List SortKey) (e : Equation) : Prop :=
+  e.region = 0 ∧ (copy = true → e.mode = .shared) ∧
+  k[e.element]? = some .element ∧ ∀ n, e.length = some n → k[n]? = some .width
+
+def valid (copy : Bool) (k : List SortKey) (e : Equation) : Bool :=
+  e.region == 0 && (!copy || e.mode == .shared) && k[e.element]? == some .element &&
+    match e.length with
+    | none => true
+    | some n => k[n]? == some .width
+
+theorem valid_iff {copy : Bool} {k : List SortKey} {e : Equation} :
+    valid copy k e = true ↔ Admits copy k e := by
+  obtain ⟨r, m, i, n⟩ := e
+  cases copy <;> cases n <;> simp [Admits, valid, and_assoc]
+
+theorem checked {copy : Bool} {k : List SortKey} {e : Equation}
+    (h : Admits copy k e) : checks k e.term := by
+  unfold Equation.term
+  split
+  · exact h.2.2.1
+  next n len => exact ⟨h.2.2.1, h.2.2.2 n len⟩
+
+inductive Choice where
+  | abstract
+  | selected (explicit : Option Equation)
+  deriving DecidableEq
+
+/-- The declaration is checked even if every known impl overrides it.
+    A generic caller with no selected impl cannot choose its default. -/
+def select (copy : Bool) (k : List SortKey) (fallback : Equation) : Choice → Option Equation
+  | .abstract => none
+  | .selected impl =>
+    let eq := impl.getD fallback
+    if valid copy k fallback && valid copy k eq then some eq else none
+
+theorem select_iff {copy : Bool} {k : List SortKey} {fallback e : Equation} {c : Choice} :
+    select copy k fallback c = some e ↔
+    Admits copy k fallback ∧ Admits copy k e ∧
+      ((c = .selected none ∧ e = fallback) ∨ c = .selected (some e)) := by
+  simp only [← valid_iff]
+  cases c with
+  | abstract => simp [select]
+  | selected impl =>
+    cases impl <;> simp [select] <;> grind
+
+theorem unique_requires_move {k : List SortKey} {copy : Bool} {fallback e : Equation}
+    {c : Choice} (h : select copy k fallback c = some e) (u : e.mode = .unique) :
+    copy = false := by
+  have legal := (select_iff.mp h).2.1.2.1
+  cases copy <;> simp_all
+
+structure Result where
+  origin : Loan
+  mode : Mode
+  body : Ty
+  deriving DecidableEq
+
+def apply (e : Equation) (args : Args) (loan : Loan) : Option Result :=
+  (lend args e.term loan).map fun (l, t) => ⟨l, e.mode, t⟩
+
+theorem apply_iff {args : Args} {e : Equation} {loan : Loan} {r : Result} :
+    apply e args loan = some r ↔
+      r.origin = loan ∧ r.mode = e.mode ∧ Gives args e.term r.body := by
+  obtain ⟨l, m, t⟩ := r
+  cases h : lend args e.term loan with
+  | none =>
+    simp [apply, h]
+    exact fun heq _ g => by cases heq; rw [origin_iff.mpr ⟨rfl, g⟩] at h; contradiction
+  | some p =>
+    obtain ⟨o, ty⟩ := p
+    have ⟨heq, got⟩ := origin_iff.mp h
+    subst o
+    simp [apply, h]
+    constructor
+    · rintro ⟨rfl, rfl, rfl⟩
+      exact ⟨rfl, rfl, got⟩
+    · rintro ⟨rfl, rfl, other⟩
+      exact ⟨rfl, rfl, unique got other⟩
+
+/-- For every argument list of the declared kinds, the selected
+    equation supplies one result with the permission and input loan
+    of that occurrence. The representation may be shared between uses. -/
+theorem application_total {args : Args} {copy : Bool} {k : List SortKey}
+    {fallback e : Equation} {c : Choice} (loan : Loan)
+    (selected : select copy k fallback c = some e) (inputs : args.map kind = k) :
+    ∃ r, apply e args loan = some r ∧ r.origin = loan ∧ r.mode = e.mode ∧
+      ∀ other, apply e args loan = some other → r = other := by
+  have ok := (select_iff.mp selected).2.1
+  obtain ⟨ty, g⟩ := total inputs (checked ok)
+  have h : apply e args loan = some ⟨loan, e.mode, ty⟩ := apply_iff.mpr ⟨rfl, rfl, g⟩
+  exact ⟨_, h, rfl, rfl, fun _ q => Option.some.inj (h.symm.trans q)⟩
+
+/-- A signature can mention an inner position without borrowing that
+    input's storage. When the shared element type must be static, each
+    such position supplies an empty list of local loans at the call. -/
+structure Sources where
+  own : List Nat
+  inner : List Nat
+  static : List Nat
+
+def Sources.instantiate (s : Sources) (outer stored : Nat → List Loan) : List Loan :=
+  s.own.flatMap outer ++ s.inner.flatMap stored
+
+theorem static_payload {s : Sources} {outer stored : Nat → List Loan}
+    (bound : ∀ i ∈ s.inner, i ∈ s.static) (checked : ∀ i ∈ s.static, stored i = []) :
+    s.instantiate outer stored = s.own.flatMap outer := by
+  have empty : s.inner.flatMap stored = [] := by
+    apply List.eq_nil_iff_forall_not_mem.mpr
+    intro l h
+    obtain ⟨i, member, inside⟩ := List.mem_flatMap.mp h
+    rw [checked i (bound i member)] at inside
+    contradiction
+  simp [Sources.instantiate, empty]
+
+structure Input where
+  slot : Nat
+  region : Nat
+  element : Nat
+
+/-- A borrowed array has one lifetime for its storage and an inner
+    position for the element. Both arguments in the grid have the
+    same element parameter bounded by 'static. -/
+def sources (xs : List Input) (region element : Nat) : Sources :=
+  let storage := xs.filter (fun x => x.region == region)
+  let contents := xs.filter (fun x => x.element == element)
+  ⟨storage.map Input.slot, contents.map Input.slot, contents.map Input.slot⟩
+
+theorem matching_storage {xs : List Input} {region element i : Nat} :
+    i ∈ (sources xs region element).own ↔
+      ∃ x ∈ xs, x.region = region ∧ x.slot = i := by
+  simp [sources, and_assoc]
+
+theorem local_sources {xs : List Input} {region element : Nat} {outer stored : Nat → List Loan}
+    (checked : ∀ i ∈ (sources xs region element).static, stored i = []) :
+    (sources xs region element).instantiate outer stored =
+      ((xs.filter (fun x => x.region == region)).map Input.slot).flatMap outer :=
+  static_payload (fun _ h => h) checked
+
+private def listText (xs : List Nat) := String.intercalate "," (xs.map toString)
+
+def window (seed : Nat) : String := Id.run do
+  let label := s!"window-v1 {seed}"
+  let test := seed / 48
+  let route := seed / 16 % 3
+  let defaultMode := if seed / 8 % 2 = 0 then Mode.shared else Mode.unique
+  let elem := if seed / 4 % 2 = 0 then 64 else 1
+  let width := 2 + seed / 2 % 2
+  let index := seed % 2
+  let (i, j) := if test = 6 then (1, 0) else (0, 1)
+  let args := if test = 6 then [Arg.width width, .element (.scalar elem)]
+              else [.element (.scalar elem), .width width]
+  let fallback : Equation := ⟨if test = 2 then 1 else 0, defaultMode, i, some j⟩
+  let declared := match route with
+    | 0 => defaultMode
+    | 1 => Mode.shared
+    | _ => Mode.unique
+  let change : Equation := ⟨if test = 3 then 1 else 0, declared, i, some j⟩
+  let explicit := if route = 0 ∧ test ≠ 3 then none else some change
+  let some e := select (test == 1) (args.map kind) fallback (.selected explicit)
+    | return label ++ " reject equation"
+  let signature := if test ≠ 4 then declared else
+    match declared with | .shared => Mode.unique | .unique => Mode.shared
+  if signature ≠ e.mode then return label ++ " reject method"
+  let x : Input := ⟨1, 0, 0⟩
+  let y : Input := ⟨2, if test = 7 then 0 else 1, 0⟩
+  let requested := if index = 0 then x else y
+  let source := if test = 5 then (if index = 0 then y else x) else requested
+  let inputs := sources [x,y] requested.region requested.element
+  let some ⟨input, mode, .array (.scalar t) n⟩ := apply e args ⟨0,source.slot⟩
+    | return label ++ " invalid equation"
+  if input.input ∉ inputs.own then return label ++ " reject origin"
+  let access := match mode with | .shared => "shared" | .unique => "unique"
+  let scalar := if t = 64 then "U64" else "Bool"
+  return s!"{label} accept {access} {scalar} {n} own={listText inputs.own} inner={listText inputs.inner} static={listText inputs.static}"
+
+#guard window 0 = "window-v1 0 accept shared U64 2 own=1 inner=1,2 static=1,2"
+#guard window 39 = "window-v1 39 accept unique Bool 3 own=2 inner=1,2 static=1,2"
+#guard window 80 = "window-v1 80 reject equation"
+#guard window 120 = "window-v1 120 reject equation"
+#guard window 192 = "window-v1 192 reject method"
+#guard window 240 = "window-v1 240 reject origin"
+
+end Borrowed
+
 end Family
 
 open Family
 
-def main : IO Unit := do
+def main (args : List String) : IO Unit := do
+  if let [file] := args then
+    let rows ← IO.FS.lines file
+    unless rows.size = 384 do throw (IO.userError "wrong window-v1 count")
+    let mut accepted := 0
+    for i in [:rows.size] do
+      let expected := Borrowed.window i
+      unless rows[i]! == expected do
+        throw (IO.userError s!"window-v1 mismatch at {i}, expected {expected}, found {rows[i]!}")
+      if expected.contains " accept " then accepted := accepted + 1
+    IO.println s!"window-v1 {rows.size} comparisons agree ({accepted} accepted, {rows.size - accepted} refused)"
+    return
+  unless args.isEmpty do throw (IO.userError "expected a window transcript or no arguments")
   let array := Term.array (.param 0) 1
   let lookup (head : Head) := match head.receiver with
     | 0 => resolve array (.chosen (some array))
