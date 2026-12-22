@@ -15,7 +15,7 @@ repository = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(repository / "coven/witchy2/tests"))
 from native_download_witness import test_certificates
 from native_selector_witness import pin
-from witchy_release import parse_payload
+from witchy_release import parse_payload, policy_pins
 
 
 def check(resolver, builder, fixture, work, installed=None, creator=None, lock_command=None):
@@ -118,9 +118,10 @@ def check(resolver, builder, fixture, work, installed=None, creator=None, lock_c
                 'import "@lib"\nimport console\n\nfn main(out: Console<Write>):\n    out.print_int(lib.answer())\n'
             )
             policy = "<standard>/: *\nmain.wy: Console<Write>\n"
-            for name, body in release.files:
+            pins = policy_pins(dict(release.files))
+            for name, digest in pins.items():
                 key = "@lib" if name == release.entry else f"@lib/{name}"
-                policy += f"{key}: nothing ; no unchecked ; digest {pin(body)}\n"
+                policy += f"{key}: nothing ; no unchecked ; digest {digest}\n"
             (folder / "main.policy").write_text(policy)
             sdk = {"WITCHY_WASM_LEAN_ROOT": os.environ["WITCHY_WASM_LEAN_ROOT"]}
             if builder is not None:
@@ -142,8 +143,8 @@ def check(resolver, builder, fixture, work, installed=None, creator=None, lock_c
                 policy_path = folder / "main.policy"
                 policy_path.unlink()
                 refuses(b"is required to build frozen packages")
-                released = {f"@lib/{name}" if name != release.entry else "@lib": pin(body)
-                            for name, body in release.files}
+                released = {f"@lib/{name}" if name != release.entry else "@lib": digest
+                            for name, digest in pins.items()}
                 root_listing = "".join(f"{name.removeprefix('@lib/')}\0{digest}\n"
                                        for name, digest in sorted(released.items()))
                 directory_rule = f"@lib/: nothing ; no unchecked ; digest {pin(root_listing.encode())}\n"
@@ -301,7 +302,12 @@ def check_installed(binary, project, manifest_text, lock_text, policy, state, sd
     source.mkdir()
     (source / "packages").mkdir()
     helper = source / "packages/helper.wy"
-    proved = ("pub fn extra() -> U64:\n    ensures result == 0\n"
+    # The private copy of the project holds what its sources embed, wherever that is.
+    (project / "notes/deep").mkdir(parents=True)
+    (project / "notes/deep/note.txt").write_text("embedded by the helper\n")
+    proved = ('embed NOTE = "../../notes/deep/note.txt"\n\n'
+              "pub fn note() -> &'static str:\n    return NOTE\n\n"
+              "pub fn extra() -> U64:\n    ensures result == 0\n"
               "    proof:\n        auto\n    return 0\n")
     helper.write_text(proved)
     main = source / "main.wy"

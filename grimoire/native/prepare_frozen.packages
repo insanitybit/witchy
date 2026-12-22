@@ -1,1 +1,2 @@
 toml 0.1.0: ../../witchyc/packages/toml/toml.wy ; requires
+package-imports: ../../coven/witchy2/tuf/package_imports.wy ; requires

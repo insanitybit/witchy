@@ -635,6 +635,15 @@ pub fn review(input: &std::path::Path, mode: Review, frozen: bool) -> Result<(St
     }
     Ok((caps::by_file(&uses), violations))
 }
+/// `program-key FILE`: a name for the native program this compiler would build here from FILE,
+/// and the target. It covers this compiler and all that the build reads.
+pub fn program_key(input: &std::path::Path) -> Result<(String, &'static str), String> {
+    let snapshot = files::BuildInput::read(input)?;
+    let sources = files::input_key(&snapshot.parts, snapshot.policy.as_deref(), None)?;
+    let compiler = build_identity::build_identity().map_err(|e| e.to_string())?;
+    let named = format!("witchy.program.v1\n{compiler}\n{}\n{sources}\n", native::TARGET);
+    Ok((proof_digest::pin(named.as_bytes()).map_err(|e| e.to_string())?, native::TARGET))
+}
 /// The directory a file is in (`.` for a bare name).
 fn beside(path: &std::path::Path) -> std::path::PathBuf {
     match path.parent() { Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(), _ => std::path::PathBuf::from(".") }

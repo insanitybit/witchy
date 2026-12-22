@@ -1,0 +1,10 @@
+import "generated/user.wy"
+import console
+
+fn main(out: Console<Write>):
+    let user = User(7, 36)
+    out.write("User ")
+    out.write_u64(user.id)
+    out.write(" is ")
+    out.write_u64(user.age)
+    out.line("")

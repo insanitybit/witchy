@@ -69,6 +69,20 @@ pub fn state_directory(shell: &Shell, project: &Project) -> Result<String, U64>:
         return Ok(state)
     return shell.text("${project.invocation.as_str()}/${state.as_str()}")
 
+// The project's `target` directory, made if it is not there.
+pub fn target_directory(shell: &Shell, project: &Project) -> Result<String, U64>:
+    let target = shell.text("${project.root.as_str()}/target")?
+    if !shell.is("-d", target.as_str())?:
+        if let Err(made) = shell.make_directory(target.as_str()):
+            if made > 128:
+                return Err(made)
+    let held = shell.is("-d", target.as_str())?
+    let link = shell.is("-L", target.as_str())?
+    if !held || link:
+        shell.complain("target must be a project directory")
+        return Err(1)
+    return Ok(target)
+
 // The text before the first line feed.
 pub fn first_line(shell: &Shell, text: &String) -> Result<String, U64>:
     let end: U64 = if let Ok(at) = text.find_byte(U8.truncate(10), 0): at else: text.byte_len()

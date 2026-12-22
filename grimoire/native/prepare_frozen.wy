@@ -1,3 +1,4 @@
+import "@package-imports"
 import "@toml"
 import args
 import console
@@ -5,6 +6,8 @@ import fs
 import option
 import span
 import string
+import vec
+import "build_tree.wy"
 import "diagnostics.wy"
 import "project.wy"
 
@@ -44,7 +47,78 @@ fn save_text(stage: &Dir<Write>, path: &str, contents: &String) -> Result<(), U6
         return Err(1)
     return Ok(())
 
-fn copy_folder(source: &Dir<Read>, stage: &Dir<Write>, name: &str, depth: U64, allocator: &Allocator) -> Result<(), U64>:
+// Note the files that a copied source embeds. They are copied after the sources. `folder` is the
+// path of the source's directory in the project, empty or ending with `/`.
+fn note_embeds(embeds: &mut Vec<String>, folder: &str, name: &str, contents: &String, allocator: &Allocator) -> Result<(), U64>:
+    let mut lines = contents.span().lines()
+    while let Ok(reference) = next_reference(&mut lines):
+        if !reference.embedded:
+            continue
+        using mut importer: String = String.from_str(allocator, folder)?:
+            importer.push_text(allocator, name)?
+            using mut buffer: Vec<U8> = Vec.filled(allocator, importer.byte_len() + reference.path.len() + 1, 0)?:
+                // The compiler says what is wrong with a path that leaves the project.
+                if let Ok(length) = resolve_import(importer.span(), reference.path, buffer.as_mut_slice()):
+                    let path = String.from_utf8_bytes(allocator, buffer.as_slice().part(0, length))?
+                    if let Err(rejected) = embeds.push_mut(allocator, path):
+                        rejected.close()
+                        return Err(1)
+    return Ok(())
+
+fn copy_source(source: &Dir<Read>, stage: &Dir<Write>, folder: &str, name: &str, embeds: &mut Vec<String>, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(text): String = project.read_control(source, allocator, name) else Err(_):
+        return Err(1)
+    using contents: String = text:
+        note_embeds(embeds, folder, name, &contents, allocator)?
+        return save_text(stage, name, &contents)
+
+// Copy a file as it is. The compiler says what is wrong with one that is missing or not text.
+fn copy_embedded(source: &Dir<Read>, stage: &Dir<Write>, path: &str, allocator: &Allocator) -> Result<(), U64>:
+    let Ok(file): File<Read> = source.open_snapshot(path) else Err(_):
+        return Ok(())
+    let size = file.snapshot_remaining()
+    if size > 33554432 || !build_tree.ensure_parents(stage, path):
+        file.close()
+        return Err(1)
+    let Ok(made): Vec<U8> = Vec.filled(allocator, size, 0) else Err(_):
+        file.close()
+        return Err(1)
+    using mut bytes: Vec<U8> = made:
+        let read = file.read_to_end_into(bytes.as_mut_slice())
+        file.close()
+        let Ok(length) = read else Err(_):
+            return Err(1)
+        if length != size:
+            return Err(1)
+        match stage.create_new(path):
+            Ok(copy):
+                if let Err(_) = copy.write_bytes(bytes.as_slice()):
+                    copy.abandon()
+                    return Err(1)
+                match copy.finish():
+                    Ok(_):
+                        return Ok(())
+                    // A source that is also embedded, or a file two sources embed.
+                    Err(AlreadyExists):
+                        return Ok(())
+                    Err(_):
+                        return Err(1)
+            Err(AlreadyExists):
+                return Ok(())
+            Err(_):
+                return Err(1)
+
+fn copy_project(source: &Dir<Read>, stage: &Dir<Write>, omit_tests: Bool, allocator: &Allocator) -> Result<(), U64>:
+    using mut embeds: Vec<String> = Vec.with_capacity(allocator, 4)?:
+        return copy_all(source, stage, omit_tests, &mut embeds, allocator)
+
+fn copy_all(source: &Dir<Read>, stage: &Dir<Write>, omit_tests: Bool, embeds: &mut Vec<String>, allocator: &Allocator) -> Result<(), U64>:
+    copy_sources(source, stage, "", 0, omit_tests, embeds, allocator)?
+    for path in embeds.as_slice():
+        copy_embedded(source, stage, path.as_str(), allocator)?
+    return Ok(())
+
+fn copy_folder(source: &Dir<Read>, stage: &Dir<Write>, folder: &str, name: &str, depth: U64, embeds: &mut Vec<String>, allocator: &Allocator) -> Result<(), U64>:
     if let Err(_) = stage.make_dir(name):
         return Err(1)
     let Ok(input): Dir<Read> = source.dir(name) else Err(_):
@@ -52,24 +126,30 @@ fn copy_folder(source: &Dir<Read>, stage: &Dir<Write>, name: &str, depth: U64, a
     let Ok(output): Dir<Write> = stage.dir(name) else Err(_):
         input.close()
         return Err(1)
-    let result = copy_sources(&input, &output, depth, false, allocator)
+    let result = copy_below(&input, &output, folder, name, depth, embeds, allocator)
     input.close()
     output.close()
     return result
 
-fn copy_member(source: &Dir<Read>, stage: &Dir<Write>, member: Span, depth: U64, omit_tests: Bool, allocator: &Allocator) -> Result<(), U64>:
+fn copy_below(source: &Dir<Read>, stage: &Dir<Write>, folder: &str, name: &str, depth: U64, embeds: &mut Vec<String>, allocator: &Allocator) -> Result<(), U64>:
+    using mut below: String = String.from_str(allocator, folder)?:
+        below.push_text(allocator, name)?
+        below.push_text(allocator, "/")?
+        return copy_sources(source, stage, below.as_str(), depth, false, embeds, allocator)
+
+fn copy_member(source: &Dir<Read>, stage: &Dir<Write>, folder: &str, member: Span, depth: U64, omit_tests: Bool, embeds: &mut Vec<String>, allocator: &Allocator) -> Result<(), U64>:
     if member.ends_with_text("/"):
-        let folder = member.part(0, member.len() - 1)
-        if skip_directory(folder) || (omit_tests && folder.equals_text("tests")):
+        let child = member.part(0, member.len() - 1)
+        if skip_directory(child) || (omit_tests && child.equals_text("tests")):
             return Ok(())
-        let name = folder.as_str()?
-        return copy_folder(source, stage, name, depth + 1, allocator)
+        let name = child.as_str()?
+        return copy_folder(source, stage, folder, name, depth + 1, embeds, allocator)
     if member.ends_with_text(".wy") && !(omit_tests && member.equals_text("test.wy")):
         let name = member.as_str()?
-        return copy_text(source, stage, name, allocator)
+        return copy_source(source, stage, folder, name, embeds, allocator)
     return Ok(())
 
-fn copy_sources(source: &Dir<Read>, stage: &Dir<Write>, depth: U64, omit_tests: Bool, allocator: &Allocator) -> Result<(), U64>:
+fn copy_sources(source: &Dir<Read>, stage: &Dir<Write>, folder: &str, depth: U64, omit_tests: Bool, embeds: &mut Vec<String>, allocator: &Allocator) -> Result<(), U64>:
     if depth > 64:
         return Err(1)
     let Ok(names): String = source.list(allocator) else Err(_):
@@ -79,7 +159,7 @@ fn copy_sources(source: &Dir<Read>, stage: &Dir<Write>, depth: U64, omit_tests: 
         let mut at: U64 = 0
         while at < wire.len():
             let end = wire.find_text("\n", at)?
-            copy_member(source, stage, wire.part(at, end), depth, omit_tests, allocator)?
+            copy_member(source, stage, folder, wire.part(at, end), depth, omit_tests, embeds, allocator)?
             at = end + 1
         return Ok(())
 
@@ -125,7 +205,7 @@ fn prepare<G: Brand>(doc: &Doc<G>, source: &Dir<Read>, stage: &Dir<Write>, draft
         using grants: String = document:
             if !entry.span().ends_with_text(".wy") || !safe_path(entry.span()) || !safe_path(grants.span()):
                 return Err(2)
-            copy_sources(source, stage, 0, source.exists("test.wy"), allocator)?
+            copy_project(source, stage, source.exists("test.wy"), allocator)?
             source_policy(source, stage, &entry, drafting, allocator)?
             copy_grants(source, stage, &grants, allocator)?
             copy_text(source, stage, "witchy.lock", allocator)?
@@ -142,7 +222,7 @@ fn prepare_suite(args: &Args, source: &Dir<Read>, stage: &Dir<Write>, allocator:
     if !source.exists("test.wy"):
         return Err(5)
     check_checkout(source, "test.packages")?
-    copy_sources(source, stage, 0, false, allocator)?
+    copy_project(source, stage, false, allocator)?
     if args.count() >= 2:
         let Ok(entry): String = args.get(allocator, 1) else Err(_):
             return Err(2)

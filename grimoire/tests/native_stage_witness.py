@@ -87,8 +87,22 @@ def exercise(binary):
             [("extra.wy", 1, witchy_release.digest_of(b"x"))] +
             witchy_release.parse_payload(second).listing(),
         ) + b"x" + witchy_release.parse_payload(second).body
+        embedding = b'embed WORDS = "words.txt"\n'
+
+        def raw(*files):
+            return witchy_release.record(
+                name, version, {}, "main.wy",
+                [(path, len(data), witchy_release.digest_of(data)) for path, data in files],
+            ) + b"".join(data for _, data in files)
+
+        # Data that no source embeds, data that is not text, and data that is imported.
+        bad_data = [
+            raw(("main.wy", b""), ("words.txt", b"a\n")),
+            raw(("main.wy", embedding), ("words.txt", b"\xff")),
+            raw(("main.wy", b'import "words.txt"\n'), ("words.txt", b"a\n")),
+        ]
         traversal = second.replace(b"file lib/deep/helper.wy ", b"file ../outside.wy ", 1)
-        for altered in [second[:-1] + b"!", unreferenced, traversal]:
+        for altered in [second[:-1] + b"!", unreferenced, traversal, *bad_data]:
             payload_path.write_bytes(altered)
             refused = run(root, altered)
             assert refused.returncode == 1 and not refused.stdout and not list(root.iterdir()), refused
@@ -130,7 +144,8 @@ def exercise_build(stager, builder):
         name, version = "fixture-package", "1.2.3"
         sources = {
             "main.wy": b'import "lib/helper.wy"\n\npub fn answer() -> U64:\n    return helper.number()\n',
-            "lib/helper.wy": b"pub fn number() -> U64:\n    return 42\n",
+            "lib/helper.wy": b'embed WORDS = "words.txt"\n\npub fn number() -> U64:\n    return WORDS.byte_len() + 36\n',
+            "lib/words.txt": b"six...",
         }
         payload = witchy_release.pack(name, version, {}, "main.wy", sources)
         bundle.write_bytes(payload)
@@ -149,10 +164,13 @@ def exercise_build(stager, builder):
         )
         entry = admitted.stdout.decode().strip()
         (prepared / "main.packages").write_text(f"{name} {version}: packages/{name}/{entry} ; requires\n")
+        # A line covers what its source embeds as well as the source.
+        helper_pin = witchy_release.policy_pins(sources)["lib/helper.wy"]
+        assert helper_pin != witchy_release.digest_of(sources["lib/helper.wy"])
         (prepared / "main.policy").write_text(
             "<standard>/: *\nmain.wy: Console<Write>\n"
             f"@{name}: nothing ; no unchecked ; digest {witchy_release.digest_of(sources['main.wy'])}\n"
-            f"@{name}/lib/helper.wy: nothing ; no unchecked ; digest {witchy_release.digest_of(sources['lib/helper.wy'])}\n"
+            f"@{name}/lib/helper.wy: nothing ; no unchecked ; digest {helper_pin}\n"
         )
 
         def build():
@@ -167,10 +185,16 @@ def exercise_build(stager, builder):
         program = prepared / "program"
         assert subprocess.check_output([program], env={}, timeout=5) == b"42\n"
         original = program.read_bytes()
-        (staged / "files/lib/helper.wy").write_text("pub fn number() -> U64:\n    return 43\n")
-        refused = build()
-        assert refused.returncode != 0 and b"digest" in refused.stderr, refused
-        assert program.read_bytes() == original
+        words = staged / "files/lib/words.txt"
+        for changed, text in [(words, "seven.."), (staged / "files/lib/helper.wy", "pub fn number() -> U64:\n    return 43\n")]:
+            before = changed.read_bytes()
+            changed.unlink()
+            changed.write_text(text)
+            refused = build()
+            assert refused.returncode != 0 and b"digest" in refused.stderr, refused
+            assert program.read_bytes() == original
+            changed.unlink()
+            changed.write_bytes(before)
     print("The prepared builder compiled the staged package and preserved output after a policy mismatch")
 
 

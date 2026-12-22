@@ -1,0 +1,358 @@
+// What `grimoire generate` does with files: read `[build]`, decide whether the script must run,
+// give it private copies of its inputs, and put what it made in the project.
+//
+//   plan                         the script, its output directory and its variables, a line each
+//   current PROGRAM PIN...       status 0 when the output is up to date, 3 when it is not
+//   stage DIRECTORY PROGRAM PIN...
+//   publish DIRECTORY
+//   compare DIRECTORY            status 1 when the project does not hold what the script made
+//
+// PROGRAM is the compiler's key for the script. There is a PIN for each variable of `[build].env`:
+// the digest of its value, or `unset`. DIRECTORY is one of this user's, below `target`.
+import args
+import console
+import fs
+import option
+import span
+import string
+import text
+import vec
+import "@toml"
+import "build_tree.wy"
+import "diagnostics.wy"
+import "digest.wy"
+import "project.wy"
+import "script_config.wy"
+
+const STALE: U64 = 3
+const STAMP: Text = "target/build-script/stamp"
+const INPUT_FILES: U64 = 4096
+const INPUT_BYTES: U64 = 67108864
+const OUTPUT_FILES: U64 = 512
+const OUTPUT_BYTES: U64 = 33554432
+
+fn show_tree_error(error: TreeError, tree: &Tree, what: Text, err: &Stderr):
+    err.write("build script ")
+    err.write(what)
+    err.write(" ")
+    err.write_string(&tree.at)
+    match error:
+        Unreadable:
+            err.line(": not a readable file or directory (links are not followed)")
+        TooManyFiles:
+            err.line(": too many files (inputs hold at most 4096, and output 512)")
+        TooManyBytes:
+            err.line(": too large (inputs hold at most 64 MiB, and output 32 MiB)")
+        NotCopied:
+            err.line(": could not be copied")
+        NoMemory:
+            err.line(": out of memory")
+
+fn read_script(workspace: &Dir, err: &Stderr, allocator: &Allocator) -> Result<Option<Script>, U64>:
+    let Ok(text): String = project.read_control(workspace, allocator, "witchy.toml") else Err(_):
+        err.line("could not read witchy.toml")
+        return Err(1)
+    let Ok(tree): Toml = Toml.parse_1_0(allocator, text) else Err(_):
+        err.line("witchy.toml is invalid TOML")
+        return Err(1)
+    brand tree.doc() as doc:
+        let found = script_config.script_of(&doc, allocator)
+        tree.close()
+        match found:
+            Ok(script):
+                return Ok(script)
+            Err(error):
+                err.line(script_config.config_message(error))
+                return Err(2)
+
+fn needed(workspace: &Dir, err: &Stderr, allocator: &Allocator) -> Result<Script, U64>:
+    if let Some(script) = read_script(workspace, err, allocator)?:
+        return Ok(script)
+    err.line("witchy.toml has no [build]")
+    return Err(2)
+
+// The key of a run: everything its output may depend on. With `copies`, the inputs are copied to
+// `stage` as they are read, so the key is of the bytes the script gets.
+fn run_key(script: &Script, workspace: &Dir, stage: &Dir<Write>, copies: Bool, args: &Args, from: U64, err: &Stderr, allocator: &Allocator) -> Result<String, U64>:
+    if args.count() != from + 1 + script.names.len():
+        err.line("[build] changed while its script was being prepared")
+        return Err(1)
+    let mut named = String.from_str(allocator, "witchy.build-script.v1\nprogram ")?
+    let Ok(program): String = args.get(allocator, from) else Err(_):
+        return Err(1)
+    named.push_text(allocator, program.as_str())?
+    named.push_text(allocator, "\noutput ")?
+    named.push_text(allocator, script.output.as_str())?
+    for index in 0..script.names.len():
+        let Ok(pin): String = args.get(allocator, from + 1 + index) else Err(_):
+            return Err(1)
+        named.push_text(allocator, "\nenv ")?
+        named.push_text(allocator, script.names.cell(index).as_str())?
+        named.push_text(allocator, " ")?
+        named.push_text(allocator, pin.as_str())?
+    named.push_text(allocator, "\n")?
+    let mut tree = build_tree.empty_tree(INPUT_FILES, INPUT_BYTES, allocator)?
+    for input in script.inputs.as_slice():
+        named.push_text(allocator, "input ")?
+        named.push_text(allocator, input.as_str())?
+        named.push_text(allocator, "\n")?
+        if let Err(error) = add_input(&mut tree, workspace, stage, copies, input.as_str(), allocator):
+            show_tree_error(error, &tree, "input", err)
+            return Err(1)
+    named.push_text(allocator, tree.listing.as_str())?
+    return digest.sha384_pin(named.as_bytes(), allocator)
+
+fn add_input(tree: &mut Tree, workspace: &Dir, stage: &Dir<Write>, copies: Bool, path: &str, allocator: &Allocator) -> Result<(), TreeError>:
+    if copies && !build_tree.ensure_parents(stage, path):
+        return Err(NotCopied)
+    if workspace.is_dir(path):
+        return build_tree.add_directory(tree, workspace, stage, copies, path, 0, allocator)
+    return build_tree.add_file(tree, workspace, stage, copies, path, allocator)
+
+type Stamp:
+    key: String
+    output: String
+
+// The last run the project keeps, or None. A stamp that cannot be read only causes a run.
+fn read_stamp(workspace: &Dir, allocator: &Allocator) -> Result<Option<Stamp>, U64>:
+    let Ok(text): String = project.read_control(workspace, allocator, STAMP) else Err(_):
+        return Ok(None)
+    let mut lines = text.span().lines()
+    let Some(key) = lines.next() else None:
+        return Ok(None)
+    let Some(output) = lines.next() else None:
+        return Ok(None)
+    let kept_key = key.to_string(allocator)?
+    let kept_output = output.to_string(allocator)?
+    return Ok(Some(Stamp(kept_key, kept_output)))
+
+// What a directory of output holds.
+fn output_tree(workspace: &Dir, path: &str, err: &Stderr, allocator: &Allocator) -> Result<Tree, U64>:
+    let Ok(folder): Dir<Read> = workspace.dir(path) else Err(_):
+        err.line("could not open the build script's output directory")
+        return Err(1)
+    let mut tree = build_tree.empty_tree(OUTPUT_FILES, OUTPUT_BYTES, allocator)?
+    let read = build_tree.add_directory(&mut tree, &folder, workspace, false, "", 0, allocator)
+    folder.close()
+    if let Err(error) = read:
+        show_tree_error(error, &tree, "output", err)
+        return Err(1)
+    return Ok(tree)
+
+fn plan(workspace: &Dir, out: &Console<Write>, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let Some(script) = read_script(workspace, err, allocator)? else None:
+        return Ok(())
+    out.write_string(&script.source)
+    out.line("")
+    out.write_string(&script.output)
+    out.line("")
+    for name in script.names.as_slice():
+        out.write_string(name)
+        out.line("")
+    return Ok(())
+
+fn current(workspace: &Dir, args: &Args, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let script = needed(workspace, err, allocator)?
+    let last = read_stamp(workspace, allocator)?
+    let Some(stamp) = last else None:
+        return Err(STALE)
+    let key = run_key(&script, workspace, workspace, false, args, 1, err, allocator)?
+    if !stamp.key.eq(&key) || !workspace.is_dir(script.output.as_str()):
+        return Err(STALE)
+    let tree = output_tree(workspace, script.output.as_str(), err, allocator)?
+    let pin = digest.sha384_pin(tree.listing.as_bytes(), allocator)?
+    if !stamp.output.eq(&pin):
+        return Err(STALE)
+    return Ok(())
+
+fn launch_manifest(script: &Script, allocator: &Allocator) -> Result<String, U64>:
+    let mut made = String.from_str(allocator, "[launch]\nversion = 1\n\n[flags]\ninputs-root = { type = \"path\", required = true }\noutput-root = { type = \"path\", required = true }\n\n[dirs]\ninputs = { root = { from = \"arg\", name = \"inputs-root\" }, rights = [\"Read\"] }\noutput = { root = { from = \"arg\", name = \"output-root\" }, rights = [\"Write\"] }\n\n[env]\nenv = [\"WITCHY_TARGET\"")?
+    for name in script.names.as_slice():
+        made.push_text(allocator, ", \"")?
+        made.push_text(allocator, name.as_str())?
+        made.push_text(allocator, "\"")?
+    made.push_text(allocator, "]\n\n[stderr]\nerr = true\n")?
+    return Ok(made)
+
+fn stage(workspace: &Dir, args: &Args, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let script = needed(workspace, err, allocator)?
+    let Ok(name): String = args.get(allocator, 1) else Err(_):
+        return Err(2)
+    let Ok(place): Dir<Write> = workspace.dir(name.as_str()) else Err(_):
+        err.line("could not open the build script's private directory")
+        return Err(1)
+    if !build_tree.ensure_dir(&place, "inputs") || !build_tree.ensure_dir(&place, "output"):
+        err.line("could not prepare the build script's private directory")
+        return Err(1)
+    let Ok(copies): Dir<Write> = place.dir("inputs") else Err(_):
+        return Err(1)
+    let key = run_key(&script, workspace, &copies, true, args, 2, err, allocator)?
+    let launch = launch_manifest(&script, allocator)?
+    if let Err(_) = place.write_text("key", &key):
+        return Err(1)
+    if let Err(_) = place.write_text("launch.toml", &launch):
+        return Err(1)
+    return Ok(())
+
+fn joined(first: &str, second: &str, allocator: &Allocator) -> Result<String, U64>:
+    let mut made = String.from_str(allocator, first)?
+    made.push_text(allocator, "/")?
+    made.push_text(allocator, second)?
+    return Ok(made)
+
+// The path of a `file PATH DIGEST` line, or an empty span for a directory.
+fn listed_path(line: Span) -> Span:
+    if !line.starts_with_text("file ") || line.len() < 109:
+        return line.part(0, 0)
+    return line.part(5, line.len() - 104)
+
+fn has_path(listing: Span, path: Span) -> Bool:
+    let mut lines = listing.lines()
+    while let Some(line) = lines.next():
+        if listed_path(line).same(path):
+            return true
+    return false
+
+fn has_line(listing: Span, wanted: Span) -> Bool:
+    let mut lines = listing.lines()
+    while let Some(line) = lines.next():
+        if line.same(wanted):
+            return true
+    return false
+
+fn say_path(err: &Stderr, output: &String, path: Span, what: Text):
+    err.write_string(output)
+    err.write("/")
+    for byte in path.as_bytes():
+        err.print_byte(*byte)
+    err.line(what)
+
+fn move_dir(workspace: &Dir<Write>, from: &str, to: &str) -> Bool:
+    for byte in from.as_bytes():
+        workspace.raw_path_byte(*byte)
+    workspace.raw_rename_from()
+    for byte in to.as_bytes():
+        workspace.raw_path_byte(*byte)
+    return workspace.raw_rename_new() == 0
+
+// The old directory goes only if every file in it is made again or was made by the last run.
+fn may_replace(old: &Tree, new: &Tree, old_pin: &String, stamp: &Option<Stamp>, output: &String, err: &Stderr) -> Bool:
+    if let Some(last) = stamp:
+        if last.output.eq(old_pin):
+            return true
+    let mut lines = old.listing.span().lines()
+    while let Some(line) = lines.next():
+        let path = listed_path(line)
+        if !path.is_empty() && !has_path(new.listing.span(), path):
+            say_path(err, output, path, " was not made by the build script: move or delete it")
+            return false
+    return true
+
+fn replace(workspace: &Dir, name: &String, made: &str, script: &Script, new: &Tree, stamp: &Option<Stamp>, pin: &String, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let output = script.output.as_str()
+    if !workspace.is_dir(output):
+        if !build_tree.ensure_parents(workspace, output) || !move_dir(workspace, made, output):
+            err.line("could not put the build script's output in the project")
+            return Err(1)
+        return Ok(())
+    let old = output_tree(workspace, output, err, allocator)?
+    let old_pin = digest.sha384_pin(old.listing.as_bytes(), allocator)?
+    if old_pin.eq(pin):
+        return Ok(())
+    if !may_replace(&old, new, &old_pin, stamp, &script.output, err):
+        return Err(1)
+    let aside = joined(name.as_str(), "old", allocator)?
+    if !move_dir(workspace, output, aside.as_str()):
+        err.line("could not replace the build script's last output")
+        return Err(1)
+    if move_dir(workspace, made, output):
+        return Ok(())
+    let restored = move_dir(workspace, aside.as_str(), output)
+    err.line("could not put the build script's output in the project")
+    return Err(1)
+
+fn publish(workspace: &Dir, args: &Args, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let script = needed(workspace, err, allocator)?
+    let Ok(name): String = args.get(allocator, 1) else Err(_):
+        return Err(2)
+    let made = joined(name.as_str(), "output", allocator)?
+    let key_path = joined(name.as_str(), "key", allocator)?
+    let Ok(key): String = project.read_control(workspace, allocator, key_path.as_str()) else Err(_):
+        return Err(1)
+    let new = output_tree(workspace, made.as_str(), err, allocator)?
+    let pin = digest.sha384_pin(new.listing.as_bytes(), allocator)?
+    let stamp = read_stamp(workspace, allocator)?
+    replace(workspace, &name, made.as_str(), &script, &new, &stamp, &pin, err, allocator)?
+    let mut next = String.from_str(allocator, key.as_str())?
+    next.push_text(allocator, "\n")?
+    next.push_text(allocator, pin.as_str())?
+    next.push_text(allocator, "\n")?
+    if !build_tree.ensure_dir(workspace, "target/build-script"):
+        err.line("could not record the build script's run")
+        return Err(1)
+    if let Err(_) = workspace.write_text(STAMP, &next):
+        err.line("could not record the build script's run")
+        return Err(1)
+    return Ok(())
+
+fn compare(workspace: &Dir, args: &Args, err: &Stderr, allocator: &Allocator) -> Result<(), U64>:
+    let script = needed(workspace, err, allocator)?
+    let Ok(name): String = args.get(allocator, 1) else Err(_):
+        return Err(2)
+    let made = joined(name.as_str(), "output", allocator)?
+    let new = output_tree(workspace, made.as_str(), err, allocator)?
+    let pin = digest.sha384_pin(new.listing.as_bytes(), allocator)?
+    let key_path = joined(name.as_str(), "key", allocator)?
+    let Ok(key): String = project.read_control(workspace, allocator, key_path.as_str()) else Err(_):
+        return Err(1)
+    let mut stable = true
+    if let Some(stamp) = read_stamp(workspace, allocator)?:
+        if stamp.key.eq(&key) && !stamp.output.eq(&pin):
+            stable = false
+            err.line("the build script gave two answers for one input: its output is not reproducible")
+    let mut same = true
+    if !workspace.is_dir(script.output.as_str()):
+        err.write_string(&script.output)
+        err.line(" is missing")
+        return Err(1)
+    let old = output_tree(workspace, script.output.as_str(), err, allocator)?
+    let mut lines = new.listing.span().lines()
+    while let Some(line) = lines.next():
+        let path = listed_path(line)
+        if has_line(old.listing.span(), line):
+            continue
+        same = false
+        if path.is_empty():
+            say_path(err, &script.output, line.part(4, line.len()), " is missing")
+        else if has_path(old.listing.span(), path):
+            say_path(err, &script.output, path, " is out of date")
+        else:
+            say_path(err, &script.output, path, " is missing")
+    let mut kept = old.listing.span().lines()
+    while let Some(line) = kept.next():
+        let path = listed_path(line)
+        if path.is_empty():
+            if !has_line(new.listing.span(), line):
+                same = false
+                say_path(err, &script.output, line.part(4, line.len()), " is not made by the build script")
+        else if !has_path(new.listing.span(), path):
+            same = false
+            say_path(err, &script.output, path, " is not made by the build script")
+    if same && stable:
+        return Ok(())
+    return Err(1)
+
+fn main(args: Args, out: Console<Write>, err: Stderr, workspace: Dir, allocator: Allocator) -> Result<(), U64>:
+    let Ok(mode): String = args.get(&allocator, 0) else Err(_):
+        return Err(2)
+    if mode.equals_text("plan"):
+        return plan(&workspace, &out, &err, &allocator)
+    if mode.equals_text("current"):
+        return current(&workspace, &args, &err, &allocator)
+    if mode.equals_text("stage"):
+        return stage(&workspace, &args, &err, &allocator)
+    if mode.equals_text("publish"):
+        return publish(&workspace, &args, &err, &allocator)
+    if mode.equals_text("compare"):
+        return compare(&workspace, &args, &err, &allocator)
+    return Err(2)

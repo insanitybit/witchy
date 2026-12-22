@@ -1,6 +1,7 @@
 // `grimoire build`, `run`, `lock` and `review`.
 import "../../../coven/witchy2/cli/shell.wy"
 import "frozen.wy"
+import "generate.wy"
 import "project.wy"
 import exec
 import string
@@ -24,6 +25,7 @@ fn only_project(shell: &Shell, given: &Vec<String>, usage: &str) -> Result<Proje
 
 pub fn build(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
     let project = only_project(shell, given, build_usage())?
+    refresh(shell, &project)?
     if !has_coven(shell)?:
         return shell.run(worker(shell, &project, "grimoire-build"))
     let code = shell.start(worker(shell, &project, "grimoire-build").arg("--frozen-fallback").arg("."))?
@@ -32,16 +34,7 @@ pub fn build(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
             return Err(code)
         return Ok(())
     shell.private()
-    let target = shell.text("${project.root.as_str()}/target")?
-    if !shell.is("-d", target.as_str())?:
-        if let Err(made) = shell.make_directory(target.as_str()):
-            if made > 128:
-                return Err(made)
-    let held = shell.is("-d", target.as_str())?
-    let link = shell.is("-L", target.as_str())?
-    if !held || link:
-        shell.complain("target must be a project directory")
-        return Err(1)
+    let target = target_directory(shell, &project)?
     let work = shell.scratch_in(target.as_str(), ".grimoire-build")?
     let result = build_into(shell, &project, target.as_str(), &work)
     shell.remove(work.as_str())
@@ -100,6 +93,7 @@ pub fn run(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
         if !given.cell(from).equals_text("--"):
             return shell.invalid("usage: grimoire run [PROJECT] [-- ARGS...]")
         from += 1
+    refresh(shell, &project)?
     shell.private()
     let work = shell.scratch("grimoire-run")?
     let result = run_in(shell, &project, given, from, work.as_str())
@@ -184,6 +178,7 @@ pub fn review(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
             named = index
     let chosen = named != given.len()
     let project = enter(shell, if chosen: given.cell(named).as_str() else: ".")?
+    refresh(shell, &project)?
     shell.private()
     let root = project.root.as_str()
     let code = shell.start(worker(shell, &project, "grimoire-review").arg("--project-root").arg(root).arg("--tree-root").arg(root).arg("--").arg(mode))?

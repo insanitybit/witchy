@@ -74,7 +74,7 @@ the edit because `answer` no longer satisfies its postcondition.
 ## Project commands
 
 Pass a project directory or its `witchy.toml` to `build`, `run`, `test`,
-`review`, or `lock`. Both relative and absolute project paths work.
+`review`, `generate`, or `lock`. Both relative and absolute project paths work.
 
 `new` creates executable, library, service and tool scaffolds. The default
 executable scaffold uses a native launch manifest. `build` checks proofs and
@@ -156,6 +156,13 @@ grimoire test sample-lib --reject tests/reject/upper.wy --expect W0402@2:13 --le
 Grimoire checks the consumer against the package's reviewed dependencies.
 The compiler checks the consumer in memory and emits a JSON report.
 
+## Make source before a build
+
+If `witchy.toml` has `[build]`, `build`, `run`, `test` and `review` first run the project's
+build script when one of its inputs has changed. `grimoire generate PROJECT` does only that, and
+`grimoire generate PROJECT --check` tests that the generated files are current.
+[Build scripts](../docs/build-scripts.md)
+
 ## Review what a program can use
 
 The policy beside an entry, `main.policy`, says what each source file may use, and
@@ -173,6 +180,10 @@ policy, it prints a draft.
 - `--accept` updates the digests of packages to the code you reviewed. It changes no
   capability, and refuses while a file uses more than its line allows.
 - `--write-policy --replace` drafts an existing policy again.
+
+A package with C code needs `; c` on its line. `review` says that Witchy can't check the
+code. A draft includes the flag, and `--accept` never adds it. The line's digest covers the C
+source, so a change to it needs another review.
 
 A project with registry dependencies is reviewed against its locked releases. Each
 command refuses to write if the policy changed while it was reading.

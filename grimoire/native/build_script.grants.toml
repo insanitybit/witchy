@@ -1,0 +1,11 @@
+[launch]
+version = 1
+
+[args]
+args = { count = 512, max-bytes = 65536, command-line = true }
+
+[stderr]
+err = true
+
+[dirs]
+workspace = { root = { from = "cwd" }, rights = ["Read", "Write"] }

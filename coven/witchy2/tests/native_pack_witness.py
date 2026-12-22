@@ -60,6 +60,30 @@ def check(binary, workspace):
     refused("--manifest-pin", "sha384:" + "0" * 96, control)
     refused("--manifest-pin", pin, project)
 
+    # A file that a source embeds is a file of the release, and names nothing itself.
+    listing = project / "src/data"
+    listing.mkdir()
+    embedding = b'import "./dep.wy"\n// text\nembed WORDS = "data/words.txt"\nembed MORE = "./data/more-1.txt"\n'
+    (project / "src/main.wy").write_bytes(embedding)
+    (listing / "words.txt").write_bytes(b'import "./absent.wy"\n')
+    refused(project)
+    (listing / "more-1.txt").write_bytes("é\n".encode())
+    (listing / "unused.txt").write_bytes(b"not packed")
+    embedded = {"main.wy": embedding, "dep.wy": contents,
+                "data/words.txt": b'import "./absent.wy"\n', "data/more-1.txt": "é\n".encode()}
+    matches("main.wy", embedded, project)
+    release = workspace / "embedded.coven"
+    release.write_bytes(pack("sample", "1.2.3", dependencies, "main.wy", embedded))
+    inspected = subprocess.run([binary, "inspect", str(release)], cwd=workspace, env={"PATH": "/usr/bin:/bin"},
+                               capture_output=True, timeout=30, check=False)
+    assert inspected.returncode == 0 and b"data/words.txt" in inspected.stdout, inspected
+    (listing / "more-1.txt").write_bytes(b"\xff")
+    refused(project)
+    # Data cannot be imported, and every file must be reached.
+    (project / "src/main.wy").write_bytes(b'import "./dep.wy"\nimport "data/words.txt"\n')
+    refused(project)
+    (project / "src/main.wy").write_bytes(entry)
+
     dependency.unlink()
     dependency.symlink_to("../one entry")
     refused(project)

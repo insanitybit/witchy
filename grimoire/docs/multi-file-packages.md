@@ -65,8 +65,8 @@ Every reader applies all of these, to every path, before it opens or creates any
   no two paths collide on a case-insensitive volume. The cost is that a package of several
   files names them in lower case. Collision under case folding and NFC is also checked on its
   own, so the rule survives a later change of grammar;
-- the last component ends in `.wy`. **The allowlist of other kinds is empty**: every file of
-  a release must be reached by the entry's imports (below), and only a source can be;
+- the entry and every imported file end in `.wy`. Any other file is data that a source embeds
+  (`embed NAME = "PATH"`), and must be UTF-8;
 - no path twice, none out of order, and no file that is a directory of another (`a.wy` and
   `a.wy/b.wy`);
 - 2 to 64 files (the compiler bundles at most 64 files into a program), each at most 1 MiB,
@@ -76,14 +76,19 @@ Every reader applies all of these, to every path, before it opens or creates any
 
 - **The entry and exactly what it reaches.** The entry is `[package].source`; its directory is
   the package's directory, so the entry is always a top-level path of the release. The other
-  files are those reached through `import "relative.wy"` lines, read as the compiler reads a
-  source's header, resolved by text inside the package's directory.
+  files are those reached through `import "relative.wy"` and `embed NAME = "relative"` lines,
+  read as the compiler reads a source's header, resolved by text inside the package's directory.
+  Text inside embedded data names no other file.
 - **Every reader checks the same closure.** An import that leaves the directory (`..` above it,
-  an absolute path), an import of a file the release does not list, a listed file nothing
-  imports, and an `import "@other"` of a package the record does not require are each refused,
+  an absolute path), an import or embed of a file the release does not list, a listed
+  file nothing imports or embeds, an import of a file that is not a source, and an `import "@other"` of a package the record does not require are each refused,
   at pack time, on upload, on fetch and before staging. A release therefore builds from its
   own files only and holds nothing that is not compiled: no file that a review of the
   program's files would not show.
+- **Tools from before embedded files refuse a release that has one**, because it lists a path that
+  is not `.wy`. A release without embedded files has the bytes it always had.
+- **A build script is not run.** `coven pack` takes generated files as they are. Run
+  `grimoire generate --check` before it ([build scripts](build-scripts.md)).
 - **Never a test member.** `test.wy`, `tests/` and anything only they import are not in a
   release; an import of one from the entry's closure is refused.
 - **No links at publish time.** `coven pack` and `publish` open the package's directory once
@@ -132,4 +137,6 @@ generated package list points the compiler at this new tree. For format 1 the en
   file of constants alone (`pub let FACTOR = 6`) can change what a program does, so it
   needs a line too. `--write-policy` drafts a pinned `nothing` line for each such file, and
   `--accept` adds one. A new file that holds reached code still needs a line its reviewer writes.
+- The digest of a file that embeds others covers those files too. A file that embeds nothing is
+  pinned by its own SHA-384.
 - `review --accept` re-pins digests and widens nothing.

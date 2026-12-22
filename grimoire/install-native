@@ -67,6 +67,7 @@ fi
     printf '%s\0%s\0%s\0-\0' "$source/grimoire_build.wy" "$bin/grimoire-build" "$source/grimoire_build.grants.toml"
     printf '%s\0%s\0%s\0-\0' "$source/grimoire_test_plan.wy" "$bin/grimoire-test-plan" "$source/grimoire_test_plan.grants.toml"
     printf '%s\0%s\0%s\0-\0' "$source/client/publish.wy" "$stage/publish" "$source/client/publish.grants.toml"
+    printf '%s\0%s\0%s\0-\0' "$source/build_script.wy" "$bin/grimoire-build-script" "$source/build_script.grants.toml"
     printf '%s\0%s\0%s\0-\0' "$source/review.wy" "$bin/grimoire-review" "$source/review.grants.toml"
     if [ -n "$coven" ]; then
         for worker in prepare_frozen:grimoire-prepare-frozen publish_frozen:grimoire-publish-frozen \

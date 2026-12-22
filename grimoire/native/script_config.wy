@@ -1,0 +1,184 @@
+// `[build]` of witchy.toml: the script a project runs to make some of its own source.
+import option
+import span
+import string
+import vec
+import "@toml"
+
+pub type Script:
+    source: String
+    output: String
+    inputs: Vec<String>
+    names: Vec<String>
+
+pub type ConfigError:
+    BadTable
+    BadKey
+    BadScript
+    BadInputs
+    BadOutput
+    BadNames
+    // The output holds, or is in, something the script did not make.
+    Overlap
+    ConfigMemory
+
+impl From<U64> for ConfigError:
+    fn from(code: U64) -> ConfigError:
+        return ConfigMemory
+
+pub fn config_message(error: ConfigError) -> Text:
+    match error:
+        BadTable:
+            return "[build] must be a table with a script"
+        BadKey:
+            return "[build] takes script, inputs, env and output"
+        BadScript:
+            return "[build].script must be a .wy file of the project"
+        BadInputs:
+            return "[build].inputs must list files and directories of the project, outside target, .git and .grimoire, each once"
+        BadOutput:
+            return "[build].output must be a directory of the project, outside target, .git and .grimoire"
+        BadNames:
+            return "[build].env must list variable names, each once; WITCHY_TARGET is always there"
+        Overlap:
+            return "[build].output must hold only what the script makes: not an input, the script, witchy.toml, tests, or a source or grant document the manifest names"
+        ConfigMemory:
+            return "could not read [build]"
+
+fn component(name: Span) -> Bool:
+    return !name.is_empty() && !name.equals_text(".") && !name.equals_text("..")
+
+fn project_path(path: Span) -> Bool:
+    if path.len() > 512:
+        return false
+    for byte in path.as_bytes():
+        if *byte < 32 || *byte == 127 || *byte == 92:
+            return false
+    let mut parts = path.fields(47)
+    let mut first = true
+    while let Some(part) = parts.next():
+        if !component(part):
+            return false
+        if first && (part.equals_text_ignore_ascii_case("target") || part.equals_text_ignore_ascii_case(".git") || part.equals_text_ignore_ascii_case(".grimoire")):
+            return false
+        first = false
+    return !first
+
+// Whether one path is the other or holds it. A volume may ignore case.
+fn overlaps(left: Span, right: Span) -> Bool:
+    let shorter = if left.len() < right.len(): left else: right
+    let longer = if left.len() < right.len(): right else: left
+    if !longer.part(0, shorter.len()).eq_ignore_ascii_case(shorter):
+        return false
+    return longer.len() == shorter.len() || longer.byte_or_end(shorter.len()) == 47
+
+fn overlaps_text(left: Span, right: &str) -> Bool:
+    return overlaps(left, Span.of(right.as_bytes()))
+
+fn variable_name(name: Span) -> Bool:
+    if name.is_empty() || name.len() > 128 || name.equals_text("WITCHY_TARGET"):
+        return false
+    for index in 0..name.len():
+        let byte = name.byte_or_end(index)
+        let letter = (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122) || byte == 95
+        if !letter && !(index != 0 && byte >= 48 && byte <= 57):
+            return false
+    return true
+
+// A list of texts, each once.
+fn texts<G: Brand>(doc: &Doc<G>, table: Table<G>, key: &str, wrong: ConfigError, allocator: &Allocator) -> Result<Vec<String>, ConfigError>:
+    let mut found: Vec<String> = Vec.with_capacity(allocator, 4)?
+    let Some(item) = doc.get(table, key) else None:
+        return Ok(found)
+    let Some(list) = doc.array(item) else None:
+        return Err(wrong)
+    if doc.array_len(list) > 256:
+        return Err(wrong)
+    let mut next = doc.first_element(list)
+    while let Some(element) = next:
+        let Some(text) = doc.str(element) else None:
+            return Err(wrong)
+        for known in found.as_slice():
+            if known.span().equals_text(text):
+                return Err(wrong)
+        let owned = String.from_str(allocator, text)?
+        if let Err(_) = found.push_mut(allocator, owned):
+            return Err(ConfigMemory)
+        next = doc.next(element)
+    return Ok(found)
+
+// Whether the output holds, or is in, the path the manifest has at `[section].key`.
+fn holds<G: Brand>(doc: &Doc<G>, output: Span, section: &str, key: &str) -> Bool:
+    let Some(item) = doc.get(doc.root(), section) else None:
+        return false
+    let Some(table) = doc.table(item) else None:
+        return false
+    let Some(value) = doc.get(table, key) else None:
+        return false
+    let Some(path) = doc.str(value) else None:
+        return false
+    let given = Span.of(path.as_bytes())
+    let plain = if given.starts_with_text("./"): given.part(2, given.len()) else: given
+    return overlaps(output, plain)
+
+fn check_output<G: Brand>(doc: &Doc<G>, script: &Script) -> Result<(), ConfigError>:
+    let output = script.output.span()
+    if !project_path(output):
+        return Err(BadOutput)
+    for path in script.inputs.as_slice():
+        if overlaps(output, path.span()):
+            return Err(Overlap)
+    if overlaps(output, script.source.span()):
+        return Err(Overlap)
+    if overlaps_text(output, "witchy.toml") || overlaps_text(output, "witchy.lock") || overlaps_text(output, "test.wy") || overlaps_text(output, "test.policy") || overlaps_text(output, "tests"):
+        return Err(Overlap)
+    if holds(doc, output, "run", "entry") || holds(doc, output, "package", "source") || holds(doc, output, "grants", "document"):
+        return Err(Overlap)
+    return Ok(())
+
+fn known_keys<G: Brand>(doc: &Doc<G>, build: Table<G>) -> Bool:
+    let mut next = doc.first(build)
+    while let Some(item) = next:
+        let key = Span.of(doc.key(item).as_bytes())
+        if !key.equals_text("script") && !key.equals_text("inputs") && !key.equals_text("env") && !key.equals_text("output"):
+            return false
+        next = doc.next(item)
+    return true
+
+// The project's build script, or None when it has none.
+pub fn script_of<G: Brand>(doc: &Doc<G>, allocator: &Allocator) -> Result<Option<Script>, ConfigError>:
+    let Some(section) = doc.get(doc.root(), "build") else None:
+        return Ok(None)
+    let Some(build) = doc.table(section) else None:
+        return Err(BadTable)
+    if !known_keys(doc, build):
+        return Err(BadKey)
+    let Some(item) = doc.get(build, "script") else None:
+        return Err(BadTable)
+    let Some(path) = doc.str(item) else None:
+        return Err(BadScript)
+    let given = Span.of(path.as_bytes())
+    if !given.ends_with_text(".wy") || !project_path(given):
+        return Err(BadScript)
+    let source = String.from_str(allocator, path)?
+    let mut place: &str = "generated"
+    if let Some(chosen) = doc.get(build, "output"):
+        let Some(text) = doc.str(chosen) else None:
+            return Err(BadOutput)
+        place = text
+    let output = String.from_str(allocator, place)?
+    let inputs = texts(doc, build, "inputs", BadInputs, allocator)?
+    for input in inputs.as_slice():
+        if !project_path(input.span()):
+            return Err(BadInputs)
+    for one in 0..inputs.len():
+        for other in 0..one:
+            if overlaps(inputs.cell(one).span(), inputs.cell(other).span()):
+                return Err(BadInputs)
+    let names = texts(doc, build, "env", BadNames, allocator)?
+    for name in names.as_slice():
+        if !variable_name(name.span()):
+            return Err(BadNames)
+    let script = Script(source, output, inputs, names)
+    check_output(doc, &script)?
+    return Ok(Some(script))

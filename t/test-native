@@ -81,7 +81,7 @@ regex_result() {
     cat "$work/regex-output"
     return 1
 }
-for package in coven/witchy2 coven/witchy2/tuf coven/witchy2/tls13 coven/witchy2/mirror grimoire/examples/package-tests; do
+for package in coven/witchy2 coven/witchy2/tuf coven/witchy2/tls13 coven/witchy2/mirror grimoire/examples/package-tests grimoire/examples/build-script; do
     check "package $package" "$grimoire/bin/grimoire" test "$package"
 done
 check "package $regex" regex_result
@@ -96,6 +96,7 @@ grimoire_witness() {
 grim=$grimoire/bin
 grimoire_witness scaffold "$grim/grimoire-scaffold"
 grimoire_witness stage "$grim/grimoire-stage-package" "$grim/grimoire-build-prepared"
+grimoire_witness build_script "$grim/grimoire"
 case tuf_lock in
     *"$pattern"*)
         "$compiler" build grimoire/native/read_tuf_lock.wy -o "$work/read-tuf-lock" --target=native \

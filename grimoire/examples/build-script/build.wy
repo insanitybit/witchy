@@ -1,0 +1,20 @@
+// Make a record type from the names in schema/user.fields.
+import env
+import fs
+import string
+
+fn write(inputs: &Dir<Read>, output: &Dir<Write>, allocator: &Allocator) -> Result<(), FsError>:
+    using fields: String = inputs.read_text(allocator, "schema/user.fields")?:
+        using mut source: String = String.from_str(allocator, "// Made by build.wy from schema/user.fields.\npub type User:\n")?:
+            for byte in fields.as_bytes():
+                if source.as_bytes()[source.byte_len() - 1] == 10:
+                    source.push_text(allocator, "    ")?
+                if *byte == 10:
+                    source.push_text(allocator, ": U64")?
+                source.push_ascii(allocator, U8.to_u64(*byte), 1)?
+            return output.write_text("user.wy", &source)
+
+fn main(inputs: Dir<Read>, output: Dir<Write>, env: Env, err: Stderr, allocator: Allocator) -> Result<(), U64>:
+    if let Err(_) = write(&inputs, &output, &allocator):
+        return Err(1)
+    return Ok(())

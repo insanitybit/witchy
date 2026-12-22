@@ -1,0 +1,14 @@
+[build]
+script = "build.wy"
+inputs = ["schema"]
+
+[run]
+entry = "main.wy"
+
+[grants]
+document = "launch.toml"
+
+[[test]]
+name = "generated-type"
+project = "."
+stdout = "User 7 is 36\n"

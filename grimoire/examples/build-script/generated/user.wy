@@ -1,0 +1,4 @@
+// Made by build.wy from schema/user.fields.
+pub type User:
+    id: U64
+    age: U64
