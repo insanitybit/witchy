@@ -5,7 +5,8 @@
 
 use core::ffi::{CStr, c_char, c_int, c_void};
 
-#[cfg(target_os = "linux")]
+// A proof of the Linux filters reads the numbers on any host.
+#[cfg(any(target_os = "linux", kani))]
 #[path = "linux_abi.rs"]
 pub(super) mod linux_abi;
 

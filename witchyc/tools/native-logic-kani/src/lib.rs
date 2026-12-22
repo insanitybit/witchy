@@ -48,6 +48,12 @@ mod exec_programs;
 mod file_identity;
 #[path = "../../../runtime/native/file_reader.rs"]
 mod file_reader;
+#[path = "../../../runtime/native/file_writer.rs"]
+mod file_writer;
+#[path = "../../../runtime/native/case_time.rs"]
+mod case_time;
+#[path = "../../../runtime/native/test_status.rs"]
+mod test_status;
 #[path = "../../../runtime/native/global.rs"]
 mod global;
 #[path = "../../../runtime/native/read_aliases.rs"]

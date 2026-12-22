@@ -112,13 +112,13 @@ pub(crate) const O_NOFOLLOW: i32 = 0o100000;
 #[cfg(target_arch = "x86_64")]
 pub(crate) const O_NOFOLLOW: i32 = 0o400000;
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", kani))]
 pub(crate) const EPOLL_WAIT: u32 = 232;
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", kani))]
 pub(crate) const POLL: u32 = 7;
 
 /// The calls from before the `*at` family, which arm64 does not have and glibc's plain
 /// wrappers still make on x86-64: `stat`, `lstat`, `access`, `dup2`, `rename`, `mkdir`,
 /// `rmdir`, `unlink` and `readlink`. Each does what an `*at` call (or `dup3`) can do.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", kani))]
 pub(crate) const PLAIN_FILE_CALLS: [u32; 9] = [4, 6, 21, 33, 82, 83, 84, 87, 89];

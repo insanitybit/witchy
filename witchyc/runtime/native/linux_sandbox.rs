@@ -318,7 +318,14 @@ impl FilterBuilder {
         }
     }
 
+    /// Adds whole rules: a jump in them lands in them, or just past them.
     fn add(&mut self, instructions: &[Filter]) {
+        #[cfg(kani)]
+        proofs::jumps_stay(instructions);
+        self.push(instructions);
+    }
+
+    fn push(&mut self, instructions: &[Filter]) {
         let end = self.len + instructions.len();
         self.code[self.len..end].copy_from_slice(instructions);
         self.len = end;
@@ -326,9 +333,11 @@ impl FilterBuilder {
 
     fn syscall(&mut self, number: u32, body: &[Filter]) {
         #[cfg(kani)]
-        assert!(body.len() <= usize::from(u8::MAX));
-        self.add(&[equal(number, 0, body.len() as u8)]);
+        assert!(!body.is_empty() && body.len() <= usize::from(u8::MAX));
+        self.push(&[equal(number, 0, body.len() as u8)]);
         self.add(body);
+        #[cfg(kani)]
+        proofs::PAST.set(true); // another call goes on to the next rule
     }
 
     /// Installs the instructions added so far as this thread's seccomp
@@ -477,7 +486,7 @@ fn restrict_in_process_syscalls(dials: bool, output_link: bool, public_output: b
         ] {
             code.syscall(number, &[result(ALLOW)]);
         }
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", kani))]
         for number in abi::PLAIN_FILE_CALLS {
             code.syscall(number, &[result(ALLOW)]);
         }
@@ -577,7 +586,7 @@ fn restrict_in_process_syscalls(dials: bool, output_link: bool, public_output: b
         );
     }
     // glibc on x86-64 can use poll directly instead of ppoll.
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(any(target_arch = "x86_64", kani))]
     for number in [abi::POLL, abi::EPOLL_WAIT] {
         code.syscall(number, &[result(ALLOW)]);
     }
@@ -774,46 +783,60 @@ fn data_mappings_not_executable() -> bool {
 mod proofs {
     use super::*;
 
-    /// What the kernel asks of a program, checked where the runtime would
-    /// install it: it is not empty, it ends by returning, and every jump
-    /// lands inside it.
-    pub(super) fn well_formed(filter: &FilterBuilder) {
-        assert!(0 < filter.len && filter.len <= filter.code.len());
-        assert!(filter.code[filter.len - 1].code == 0x06);
-        let at: usize = kani::any();
-        kani::assume(at < filter.len);
-        let instruction = &filter.code[at];
-        if matches!(instruction.code, 0x15 | 0x45) {
-            kani::cover!(
-                instruction.yes > 8 || instruction.no > 8,
-                "a long jump is checked"
-            );
-            assert!(at + 1 + usize::from(instruction.yes) < filter.len);
-            assert!(at + 1 + usize::from(instruction.no) < filter.len);
-        } else {
-            assert!(matches!(instruction.code, 0x20 | 0x54 | 0x06));
-            assert!(instruction.yes == 0 && instruction.no == 0);
+    // What the kernel asks of a program: it is not empty, it ends by returning, and every
+    // jump lands inside it. A rule is checked as it is added: its jumps land in it or just
+    // past it. So the last one only has to return whatever happens.
+
+    /// Checks one call's instructions: known ones, whose jumps go no further than the
+    /// instruction after the last.
+    pub(super) fn jumps_stay(instructions: &[Filter]) {
+        for (at, instruction) in instructions.iter().enumerate() {
+            if matches!(instruction.code, 0x15 | 0x45) {
+                let furthest = usize::from(instruction.yes.max(instruction.no));
+                kani::cover!(furthest > 8, "a long jump is checked");
+                assert!(at + 1 + furthest <= instructions.len());
+            } else {
+                assert!(matches!(instruction.code, 0x20 | 0x54 | 0x06));
+                assert!(instruction.yes == 0 && instruction.no == 0);
+            }
         }
+        let last = instructions.len() - 1;
+        let jumps_past = instructions
+            .iter()
+            .enumerate()
+            .any(|(at, one)| at + 1 + usize::from(one.yes.max(one.no)) > last && at != last);
+        PAST.set(jumps_past || instructions[last].code != 0x06);
     }
 
-    /// The plan-less filter is well formed whatever it is granted.
+    /// Whether the last rule added can go on to what follows it.
+    pub(super) static PAST: Global<bool> = Global::new(true);
+
+    /// Checks a program where the runtime would install it.
+    pub(super) fn well_formed(filter: &FilterBuilder) {
+        assert!(0 < filter.len && filter.len <= filter.code.len());
+        assert!(!PAST.get(), "the program ends by returning");
+    }
+
+    /// The plan-less filter is well formed whatever it is granted. What decides its length is
+    /// taken case by case: with a symbolic length the solver runs out of memory.
     #[kani::proof]
+    #[kani::unwind(21)]
     fn the_guest_filter_is_well_formed() {
-        SIGNING.set(kani::any());
-        CRYPTO_PRIVATE_WAKE.set(kani::any());
-        DRBG_CLEANUP.set(kani::any());
-        assert!(restrict_syscalls(kani::any(), kani::any()));
+        for chosen in 0u8..8 {
+            SIGNING.set(chosen & 1 != 0);
+            CRYPTO_PRIVATE_WAKE.set(chosen & 2 != 0);
+            DRBG_CLEANUP.set(chosen & 4 != 0);
+            assert!(restrict_syscalls(kani::any(), kani::any()));
+        }
     }
 
 
     /// The in-process filter is well formed for every grant, and no rule's
-    /// body is longer than its one-byte skip can pass.
+    /// body is longer than its one-byte skip can pass. A proof builds the
+    /// x86-64 rules on any host, as that program is the longer one.
     #[kani::proof]
-    #[kani::unwind(29)]
+    #[kani::unwind(33)]
     fn the_in_process_filter_is_well_formed() {
-        SIGNING.set(kani::any());
-        CRYPTO_PRIVATE_WAKE.set(kani::any());
-        DRBG_CLEANUP.set(kani::any());
         assert!(restrict_in_process_syscalls(
             kani::any(),
             kani::any(),
