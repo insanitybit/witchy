@@ -1,5 +1,7 @@
 [launch]
 version = 1
+# Compilers, Coven commands and the user's own programs run under this one, with their own grants.
+sandbox = false
 
 [flags]
 lock-root = { type = "path", required = true }

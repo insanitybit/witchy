@@ -10847,3 +10847,28 @@ It also proves that an accepted caller may use each supplied equation.
 This assumes the chosen implementation, declared terms and scope. The
 work bounds of the Rust traversal, translation, visibility, body proofs,
 open rows and symbolic arithmetic are outside that result.
+
+## Exec keeps the sandbox, and a C declaration is C code (2026-12-22)
+
+- **Context:** a dependency's C code is bound by no capability, only by the launch's OS sandbox, and
+  a program granted `Exec` had none (2026-12-12). So C code in such a program had all of the user's
+  authority, and nothing the author wrote said so.
+- **Decision:** a program granted `Exec` installs Landlock and seccomp on Linux and a Seatbelt
+  profile on macOS. The programs it starts inherit them. The rules add the system's programs and
+  the grant's directory, to read and run. A granted directory is not one to run programs from.
+- **Decision:** `[launch] sandbox = false` installs none. It is fixed when the program is built, is
+  refused without `Exec`, and the plan's review says `NO OS SANDBOX`. A development launch
+  (`--exec=DIR`) has no such flag.
+- **Decision:** Grimoire's and Coven's own programs with `Exec` say `sandbox = false`. They run
+  compilers, mirrors' clients and the user's programs, which need more than they do. None links C.
+- **Linux filter:** children are programs of every kind, so it refuses only what gets around
+  Landlock: internet sockets without a network grant, since Landlock has no rule for UDP, and
+  `io_uring`.
+- **Given up:** on macOS a Witchy program that installs its own profile cannot start under one, and
+  a started program can list the names in the startup directory, which `getcwd` opens.
+- **`; c` follows the declaration as well as the files.** It was decided by files in `c/`. A package
+  with an empty `c/` could declare a function of the system's library, and no warning named it. It
+  is read from the checked bodies, so spelling does not matter.
+- **Coven's release review lists C code** (`comparison.c_code`): every file in `c/` and every source
+  with a declaration, changed or not. The page had shown only changes, so C code kept from an
+  earlier release was not mentioned.

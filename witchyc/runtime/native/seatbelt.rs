@@ -189,15 +189,15 @@ pub(super) fn choose(install: bool) {
 
 /// Whether this launch installs a profile. Checked Witchy code reaches only
 /// what its capabilities name, so by default the profile, which costs
-/// milliseconds, is for a program with C code. The manifest can say otherwise.
+/// milliseconds, is for a program with C code or one that starts others, which
+/// inherit it. The manifest can say otherwise.
 ///
-/// A program that may start others never installs one, because each program it
-/// starts would inherit it, and macOS refuses a second profile to the Witchy
-/// programs among them that install their own.
+/// macOS refuses a second profile, so a Witchy program that installs its own
+/// cannot start under one: its parent's manifest says `sandbox = false`.
 fn wants_profile() -> bool {
-    !super::exec_programs::configured()
+    !super::exec_programs::unconfined()
         && match CHOICE.load(Ordering::Relaxed) {
-            0 => super::foreign_code(),
+            0 => super::foreign_code() || super::exec_programs::configured(),
             choice => choice == 2,
         }
 }
@@ -337,5 +337,44 @@ impl Profile {
             && (listener < 0 || self.push(b"(allow network-inbound network-bind (local ip))\n"))
             && (super::net_access::dial_ports().1 == 0
                 || self.push(b"(allow network-outbound (remote ip))\n"))
+            && (!super::exec_programs::configured() || self.allow_programs())
+    }
+
+    /// Start the system's programs and those of the grant's directory. They
+    /// inherit this profile, so this is also what they need to run at all.
+    fn allow_programs(&mut self) -> bool {
+        const RUN: &[u8] = b"process-exec* file-read* file-map-executable";
+        self.push(
+            b"(allow process-fork sysctl-read)\n\
+            (allow signal process-info* (target same-sandbox))\n\
+            (allow process-exec* file-read* file-map-executable (subpath \"/usr\") (subpath \"/bin\") (subpath \"/sbin\") (subpath \"/System\") (subpath \"/Library/Apple\") (subpath \"/Library/Developer\"))\n\
+            (allow file-read* (literal \"/\") (subpath \"/private/etc\") (subpath \"/private/var/db/dyld\") (subpath \"/private/var/db/timezone\") (subpath \"/private/var/select\") (literal \"/private/var/db/xcode_select_link\") (subpath \"/dev/fd\") (literal \"/dev/random\") (literal \"/dev/urandom\"))\n\
+            (allow file-read* file-write-data file-ioctl (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\"))\n\
+            (allow file-read-metadata (literal \"/etc\") (literal \"/var\") (literal \"/tmp\") (literal \"/dev\"))\n",
+        ) && self.allow_path(RUN, super::exec_programs::descriptor(), true)
+            && self.allow_startup_directory()
+            && self.allow_ancestors()
+    }
+    /// List, but read nothing in, the directory this program was started in:
+    /// each program it starts begins there, and macOS opens the directory to
+    /// find its path (`getcwd`), as every shell does.
+    fn allow_startup_directory(&mut self) -> bool {
+        let here = sys::open(c".", READ_ONLY | CLOEXEC);
+        // One that cannot be opened is left out: no program can list it either.
+        let ok = here < 0 || self.allow_path(b"file-read*", here, false);
+        if here >= 0 {
+            close(here);
+        }
+        ok
+    }
+
+    /// Look up, but not read, the directories above each granted path: a
+    /// program resolves its own path and its working directory.
+    fn allow_ancestors(&mut self) -> bool {
+        (0..self.count).all(|index| {
+            self.push(b"(allow file-read-metadata (path-ancestors (param \"")
+                && self.push(PARAMETER_NAMES[index].to_bytes())
+                && self.push(b"\")))\n")
+        })
     }
 }

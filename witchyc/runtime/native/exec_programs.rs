@@ -21,6 +21,25 @@ pub(super) fn configured() -> bool {
     GRANTED.get() >= 0
 }
 
+/// Whether the manifest turned the sandbox off (`[launch] sandbox = false`).
+static UNCONFINED: Global<bool> = Global::new(false);
+
+pub(super) fn leave_unconfined() {
+    UNCONFINED.set(true);
+}
+
+/// Whether this launch installs no OS sandbox. A sandbox is inherited by each program started
+/// under it, so a program whose children need more than its own grants asks for none.
+pub(super) fn unconfined() -> bool {
+    configured() && UNCONFINED.get()
+}
+
+/// What programs of the system are, and read as they start.
+#[cfg(target_os = "linux")]
+pub(super) const SYSTEM: [&CStr; 8] = [
+    c"/usr", c"/bin", c"/sbin", c"/lib", c"/lib32", c"/lib64", c"/etc", c"/proc",
+];
+
 pub(super) fn descriptor() -> c_int {
     GRANTED.get()
 }

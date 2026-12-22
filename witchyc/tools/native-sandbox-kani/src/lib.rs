@@ -53,6 +53,10 @@ mod read_aliases {
 }
 
 mod exec_programs {
+    pub(super) const SYSTEM: [&core::ffi::CStr; 1] = [c"/usr"];
+    pub(super) fn unconfined() -> bool {
+        unreachable!()
+    }
     pub(super) fn configured() -> bool {
         unreachable!()
     }

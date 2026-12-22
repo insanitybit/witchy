@@ -757,6 +757,13 @@ fn read_manifest(
                 }
             }
             b"test-time" => super::case_time::admit(),
+            // Only a program granted Exec has this record (the compiler refuses it elsewhere).
+            b"sandbox" => {
+                if record.field(1).map(CStr::to_bytes) != Some(b"off") {
+                    return fail();
+                }
+                super::exec_programs::leave_unconfined();
+            }
             // Linux installs its own sandbox whatever this says.
             b"seatbelt" => {
                 let install = match record.field(1).map(CStr::to_bytes) {

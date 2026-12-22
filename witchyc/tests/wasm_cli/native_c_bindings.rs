@@ -455,6 +455,22 @@ fn a_policy_says_that_a_package_has_c_code() {
         let made = Command::new(super::compiler_path()).current_dir(&fixture.0).env_clear().args(["review", mode, "main.wy"]).output().unwrap();
         (made.status.success(), String::from_utf8(made.stdout).unwrap())
     };
+    // A declaration with no C file behind it would call the system's own function of that name.
+    // It is C code too, however it is spelled and whichever of the package's files has it.
+    let kept = fs::read_to_string(fixture.0.join("adder/adder.wy")).unwrap();
+    fs::rename(fixture.0.join("adder/c"), fixture.0.join("aside")).unwrap();
+    fs::create_dir(fixture.0.join("adder/c")).unwrap();
+    fs::write(fixture.0.join("main.wy"), "import \"@adder\"\n\nfn main():\n    adder.process()\n").unwrap();
+    fs::write(fixture.0.join("adder/adder.wy"), "import \"inner.wy\"\n\npub fn process() -> U64:\n    return inner.getpid()\n").unwrap();
+    fs::write(fixture.0.join("adder/inner.wy"), "pub trusted   extern fn getpid() -> U64\n").unwrap();
+    let (built, said) = policy("@adder/: nothing\nmain.wy: nothing\n");
+    assert!(!built && said.contains("@adder includes C code that Witchy can't check"), "{said}");
+    let (built, said) = policy("@adder/: nothing ; c\nmain.wy: nothing\n");
+    assert!(built, "{said}");
+    fs::remove_dir(fixture.0.join("adder/c")).unwrap();
+    fs::rename(fixture.0.join("aside"), fixture.0.join("adder/c")).unwrap();
+    fs::write(fixture.0.join("adder/adder.wy"), kept).unwrap();
+    fs::write(fixture.0.join("main.wy"), "import \"@adder\"\n\nfn main():\n    adder.adder_low(1)\n").unwrap();
     // A draft says so. Accepting new digests does not approve C code.
     let (_, draft) = review("--draft");
     assert!(draft.contains("# @adder includes C code") && draft.contains(" ; c ; digest sha384:"), "{draft}");

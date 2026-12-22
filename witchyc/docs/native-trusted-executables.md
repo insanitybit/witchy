@@ -60,8 +60,13 @@ A manifest adds:
 
 - `[launch] version = 1`, required.
 - `[launch] seatbelt = BOOL`, optional: whether macOS installs a Seatbelt profile. Unstated, it
-  installs one only for a program with a package's C code. `true` is refused beside `Exec`.
+  installs one only for a program with a package's C code or `Exec`.
   Linux installs Landlock and seccomp whatever this says.
+- `[launch] sandbox = false`, optional, and only for a program granted `Exec`: neither system
+  installs its sandbox. A sandbox is inherited, so without this entry the programs it starts have
+  this program's grants, and read and run only the system's programs and those in the `[exec]`
+  directory. State it when they need more. It also removes the only limit on a dependency's C
+  code, so the plan's review says `NO OS SANDBOX`.
 - `[flags]`, the declared launch arguments: `NAME = { type = "path" | "fd", required = true,
   secret = BOOL }`. The flag is `--NAME`. Every declared argument is required (an optional one
   would need a default, which version 1 does not have). `secret = true` is a descriptor that
@@ -160,7 +165,8 @@ checked `main`, before proof work:
   requires separate roots, and the runtime follows no symbolic links.
   An alias can take the process's one public directory lock with
   `lock-public-ms`, which also checks the published metadata and targets.
-- `[exec] NAME = true`: the program can run any program as the user. A plain name is one beside
+- `[exec] NAME = true`: the program can run other programs, inside its own sandbox unless
+  `[launch] sandbox = false`. A plain name is one beside
   this executable, after any links that lead to it. `[exec] NAME = { dir = SOURCE }` looks for
   plain names in another directory. Either way a name with a `/` is a path.
 - A `File<Read>` holds its opened descriptor, read through an 8 KiB read-ahead buffer, with
@@ -414,9 +420,11 @@ are in tests/native-linux/manifest-checks.sh and tests/wasm_cli/native_linux.rs.
   `rseq` and `sched_yield`, and denies the rest with `EPERM`.
 - **Exec**: programs start with `posix_spawn`, as on macOS: by their own path, in a session of
   their own, with standard streams only and an empty environment unless the command gives one.
-  A launch granted Exec installs neither Landlock nor seccomp, since every program it starts
-  would inherit them; like a Rust program, it is confined by the capabilities it holds. A
-  Witchy program it starts installs its own sandbox from its own grants. A command has the deadline and output limit it asks for, or none; when it
+  Every program it starts inherits its Landlock rules and a seccomp filter. The rules add the
+  system's programs and the `[exec]` directory, to read and run. The filter allows what any
+  program calls, except internet sockets without a network grant and `io_uring`. A Witchy
+  program it starts adds its own sandbox inside that one. `[launch] sandbox = false` installs
+  neither. A command has the deadline and output limit it asks for, or none; when it
   is stopped, its process group is stopped with it.
 - **The Exec builder natively**: `exec.command(name)` (library/wasm-exec.wy,
   docs/wasm-capabilities.md) has the same operations on both systems: input bytes (written to the

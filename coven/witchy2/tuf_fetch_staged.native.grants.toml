@@ -1,5 +1,7 @@
 [launch]
 version = 1
+# The commands this one starts confine themselves, and reach mirrors and files it does not.
+sandbox = false
 
 [dirs]
 cache = { root = { from = "cwd" }, rights = ["Read"], lock-ms = 30000 }

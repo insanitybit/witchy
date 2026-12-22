@@ -57,6 +57,15 @@ check "$(./builder | tr '\n' ' ')" "read [in] args x warned 1 3 0 0 2 3 6 " "Exe
 mkdir -p ecdata && echo top > ecdata/marker
 build envcwd
 check "$(./envcwd | tr '\n' ' ')" "LANG=C TZ=unset HOME=unset USER=unset 0 top " "Exec variables, and a granted directory to run in"
+# A program with Exec is confined, and what it starts with it: its own grants, the grant's directory
+# and the system's programs, and no network without a grant of it.
+rm -rf /w/probe && mkdir /w/probe && cp ../confined.sh /w/probe/greet && chmod +x /w/probe/greet
+echo private > /w/private.txt
+for name in confined unconfined; do cp exec.wy $name.wy; printf '[launch]\nversion = 1\n%s[exec]\nexec = { dir = "/w/probe" }\n' "$([ $name = confined ] || echo 'sandbox = false ')" | sed 's/^sandbox = false /sandbox = false\n/' > $name.grants.toml; build $name; done
+check "$(./confined | tr '\n' ' ')" "unread unwritten no-udp no-tcp local 0 " "a program run through Exec has its parent's sandbox"
+check "$(./unconfined | tr '\n' ' ')" "private written udp tcp local 0 " "sandbox = false installs none"
+cp hello.wy chosen.wy; printf '[launch]\nversion = 1\nseatbelt = false\n' > chosen.grants.toml; build chosen
+check "$(./chosen)" "42" "Linux takes a manifest that chooses the macOS profile"
 build nnp
 check "$(./nnp)" "CapEff:0000000000000000 CapBnd:0000000000000000 CapAmb:0000000000000000 NoNewPrivs:1 " "a program run through Exec (launched as root) holds no_new_privs and no capability"
 provider=/awslc/lib/libaws_lc_fips_0_14_4_crypto.a

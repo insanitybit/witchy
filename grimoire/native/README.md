@@ -181,8 +181,8 @@ policy, it prints a draft.
   capability, and refuses while a file uses more than its line allows.
 - `--write-policy --replace` drafts an existing policy again.
 
-A package with C code needs `; c` on its line. `review` says that Witchy can't check the
-code. A draft includes the flag, and `--accept` never adds it. The line's digest covers the C
+A package with C code, or that declares a C function, needs `; c` on its line. `review` says
+that Witchy can't check the code. It can do anything your program can, so review all of it. A draft includes the flag, and `--accept` never adds it. The line's digest covers the C
 source, so a change to it needs another review.
 
 A project with registry dependencies is reviewed against its locked releases. Each

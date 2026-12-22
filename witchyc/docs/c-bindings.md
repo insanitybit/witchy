@@ -41,7 +41,7 @@ The runtime exports one function for C code:
 int64_t witchy_dir_descriptor(uint64_t handle, uint64_t writable);
 ```
 
-It returns a new descriptor for the directory a `&Dir<…>` names, which the caller must close, or -1. Pass `writable` for a `Dir<Write>`. A directory that is not writable refuses it. The sandbox already confines the process to the directories it was granted, so C code reaches no others, whatever paths it tries. On macOS that is the Seatbelt profile, which `[launch] seatbelt = false` turns off: C code can then reach everything its user can.
+It returns a new descriptor for the directory a `&Dir<…>` names, which the caller must close, or -1. Pass `writable` for a `Dir<Write>`. A directory that is not writable refuses it. The sandbox already confines the process to the directories it was granted, so C code reaches no others, whatever paths it tries. On macOS that is the Seatbelt profile, which `[launch] seatbelt = false` turns off: C code can then reach everything its user can. So it can on either system in a program granted `Exec` whose manifest says `sandbox = false`.
 
 ### Standard streams
 
@@ -81,12 +81,17 @@ Nothing in a policy's capability list describes C, so the line of a package that
 ```
 
 A build without the flag is refused, and so is one where the flag's package has no C code.
+A package that declares a `trusted extern fn` has C code whatever its `c/` holds: with no file
+behind it, the declaration calls the system library's function of that name.
 `witchyc review --draft` writes the flag. `--accept` never adds it.
 
 Compiled objects stay in the build's private staging directory and are not reused from a shared
 cache. The linker is made to select the Witchy runtime entrypoint, and package objects may not
 define `main`. Object validation refuses executable initializer section types regardless of their
 names.
+
+The flag trusts the package with everything the program has. C code shares the program's memory,
+files and network, whatever capabilities the line lists.
 
 A Coven release carries the package's `c/` tree, and the consumer's policy approves it the same
 way. A release holds at most 1 MiB, so `@sqlite3`, whose C is 9 MB, is used from a checkout.

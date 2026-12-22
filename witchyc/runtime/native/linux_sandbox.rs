@@ -371,6 +371,8 @@ impl FilterBuilder {
 const WRITE_FILE: u64 = 1 << 1;
 const READ_FILE: u64 = 1 << 2;
 const READ_DIR: u64 = 1 << 3;
+const EXECUTE: u64 = 1;
+const DEVICE: u64 = READ_FILE | WRITE_FILE;
 const READ: u64 = READ_FILE | READ_DIR;
 const WRITE: u64 = READ | WRITE_FILE | (1 << 4) | (1 << 5) | (1 << 7) | (1 << 8) | (1 << 13) | (1 << 14);
 const OUTPUT: u64 = WRITE_FILE | (1 << 5) | (1 << 8);
@@ -598,15 +600,66 @@ fn restrict_in_process_syscalls(dials: bool, output_link: bool, public_output: b
     false
 }
 
+const DEVICES: [&core::ffi::CStr; 5] = [c"/dev/null", c"/dev/zero", c"/dev/random", c"/dev/urandom", c"/dev/tty"];
+const PROGRAM_PATHS: usize = super::exec_programs::SYSTEM.len() + DEVICES.len() + 1;
+
+/// What a program that may start others adds to its rules, opened here but for the last, the
+/// grant's own directory. One the system does not have is -1. Landlock already refuses the
+/// `/proc` entries that show another process's memory or environment outside this sandbox.
+fn program_paths() -> [(c_int, u64); PROGRAM_PATHS] {
+    const O_PATH: c_int = 0o10000000;
+    const O_CLOEXEC: c_int = 0o2000000;
+    let mut out = [(-1, 0u64); PROGRAM_PATHS];
+    let system = super::exec_programs::SYSTEM.iter().map(|path| (path, READ | EXECUTE));
+    for (place, (path, rights)) in out.iter_mut().zip(system.chain(DEVICES.iter().map(|path| (path, DEVICE)))) {
+        *place = (sys::open(path, O_PATH | O_CLOEXEC), rights);
+    }
+    out[PROGRAM_PATHS - 1] = (super::exec_programs::descriptor(), READ | EXECUTE);
+    out
+}
+
+fn close_program_paths(paths: &[(c_int, u64); PROGRAM_PATHS]) {
+    for &(fd, _) in &paths[..PROGRAM_PATHS - 1] {
+        if fd >= 0 {
+            close(fd);
+        }
+    }
+}
+
+/// The filter of a program that may start others, which they inherit: programs of every kind,
+/// so it refuses only what gets around Landlock. That is any socket but a local one without a
+/// network grant (Landlock has no rule for UDP), and io_uring, whose calls no filter sees.
+fn restrict_programs(dials: bool) -> bool {
+    const ALLOW: u32 = 0x7fff_0000;
+    const DENY: u32 = 0x0005_0001;
+    const KILL: u32 = 0x8000_0000;
+    let mut code = FilterBuilder::new();
+    code.add(&[load(4), equal(abi::AUDIT_ARCH, 1, 0), result(KILL), load(0)]);
+    // x86-64 numbers its x32 calls from here.
+    #[cfg(any(target_arch = "x86_64", kani))]
+    code.add(&[Filter { code: 0x45, yes: 0, no: 1, value: 0x4000_0000 }, result(DENY)]);
+    code.syscall(abi::IO_URING_SETUP, &[result(DENY)]);
+    if !dials {
+        code.syscall(abi::SOCKET, &[load(16), equal(1, 0, 1), result(ALLOW), result(DENY)]);
+    }
+    code.add(&[result(ALLOW)]);
+    if code.install() {
+        return true;
+    }
+    perror(c"native sandbox seccomp installation");
+    false
+}
+
 /// Confine a program that does its own I/O: Landlock allows only its granted
 /// roots, files and TCP ports, and seccomp the calls that I/O makes. A program
-/// that may start others installs neither, because every program it starts
-/// would inherit them; the Witchy programs among them confine themselves. Like
-/// a Rust program, it is confined by the capabilities it holds.
+/// that may start others passes both on to them. So its Landlock rules also let
+/// the system's programs and those of its grant run, and its filter names only
+/// what Landlock cannot bound (`restrict_programs`). Its manifest can ask for
+/// neither (`exec_programs::unconfined`).
 fn confine_in_process(output: bool, input: bool) -> bool {
     let [_, read_root, write_root, output_parent, staging] = super::net_access::grant_descriptors();
     let output_link = output_parent >= 0 && super::dir_access::root_output_is_link();
-    let mut paths = [(-1, 0u64); 10 + super::read_aliases::CAPACITY];
+    let mut paths = [(-1, 0u64); 10 + super::read_aliases::CAPACITY + PROGRAM_PATHS];
     // A root granted with `policy = "user-paths"` reads what the user names, anywhere, until
     // `Dir.confine` adds a layer that reads only beneath what the program then holds.
     let everything = if super::dir_access::user_paths_granted() {
@@ -629,8 +682,16 @@ fn confine_in_process(output: bool, input: bool) -> bool {
         used += 1;
     }
     let exec = super::exec_programs::configured();
+    let unconfined = super::exec_programs::unconfined();
+    let mut programs = [(-1, 0u64); PROGRAM_PATHS];
+    if exec && !unconfined {
+        programs = program_paths();
+        paths[used..used + PROGRAM_PATHS].copy_from_slice(&programs);
+        used += PROGRAM_PATHS;
+    }
     let (ports, count) = super::net_access::dial_ports();
-    let installed = exec || landlock(&paths[..used], &ports[..count]);
+    let installed = unconfined || landlock(&paths[..used], &ports[..count]);
+    close_program_paths(&programs);
     if everything >= 0 {
         close(everything);
     }
@@ -644,7 +705,10 @@ fn confine_in_process(output: bool, input: bool) -> bool {
         perror(c"native sandbox descriptor cleanup");
         return false;
     }
-    exec || restrict_in_process_syscalls(
+    if exec {
+        return unconfined || restrict_programs(count != 0);
+    }
+    restrict_in_process_syscalls(
         count != 0,
         output_link,
         super::dir_access::public_directory_output(),
@@ -658,8 +722,8 @@ fn confine_in_process(output: bool, input: bool) -> bool {
 /// A layer only ever removes access, and descriptors already open keep theirs. It binds the
 /// calling thread and the threads it starts later, so it runs before any other thread.
 pub(super) fn narrow_reads() -> bool {
-    if super::exec_programs::configured() {
-        // A program that may start others installs no sandbox to narrow.
+    if super::exec_programs::unconfined() {
+        // There is no sandbox to narrow.
         return true;
     }
     let mut held = [-1; 8 + super::read_aliases::CAPACITY + super::dir_access::SLOTS];
@@ -690,6 +754,16 @@ pub(super) fn narrow_reads() -> bool {
         let rule = PathRule { rights: READ, parent };
         // SAFETY: the rule is one readable path-beneath attribute.
         ok = ok && unsafe { syscall(abi::LANDLOCK_ADD_RULE as c_long, rules, 1u32, &raw const rule, 0u32) == 0 };
+    }
+    if super::exec_programs::configured() {
+        // The programs it starts still have to read themselves.
+        let programs = program_paths();
+        for &(parent, rights) in programs.iter().filter(|(fd, _)| *fd >= 0) {
+            let rule = PathRule { rights: rights & READ, parent };
+            // SAFETY: the rule is one readable path-beneath attribute.
+            ok = ok && unsafe { syscall(abi::LANDLOCK_ADD_RULE as c_long, rules, 1u32, &raw const rule, 0u32) == 0 };
+        }
+        close_program_paths(&programs);
     }
     ok = ok && landlock_restrict_self(rules) == 0;
     close(rules);
@@ -830,6 +904,13 @@ mod proofs {
         }
     }
 
+
+    /// The filter that started programs inherit is well formed with and without a network grant.
+    #[kani::proof]
+    #[kani::unwind(33)]
+    fn the_programs_filter_is_well_formed() {
+        assert!(restrict_programs(kani::any()));
+    }
 
     /// The in-process filter is well formed for every grant, and no rule's
     /// body is longer than its one-byte skip can pass. A proof builds the

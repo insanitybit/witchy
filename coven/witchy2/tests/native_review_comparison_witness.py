@@ -71,6 +71,12 @@ def verify(worker, spool):
     after = {"main.wy": b'import "new.wy"\n', "new.wy": b"pub fn b() -> U64:\n    return 2\n"}
     compare(multi("1.0.0", before, {"base": "1.0.0"}), multi("1.1.0", after, {"base": "2.0.0"}))
 
+    # C code is named even when only something else changed, and so is a declaration without any.
+    bound = {"c/lib.c": b"int one(void) { return 1; }\n", "main.wy": b"pub trusted extern fn one() -> U64\n"}
+    compare(multi("1.0.0", bound, {}), multi("1.1.0", bound | {"main.wy": bound["main.wy"] + b"// note\n"}, {}))
+    one(b"", b"trusted   extern fn getpid() -> U64\n")
+    one(b"", b"// trusted\n// extern, externally trusted\n")
+
     rng = Random(2694)
     choices = [b"a\n", b"b\n", b"c\n", b"repeat\n", b"\\\n", b"\xff", b"\r\n", b"end"]
     for _ in range(48):

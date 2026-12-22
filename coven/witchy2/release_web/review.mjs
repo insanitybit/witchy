@@ -52,6 +52,16 @@ function render(candidate) {
         add(facts, 'dd', value);
     }
     review.append(facts);
+    if (candidate.comparison.c_code.length > 0) {
+        const notice = document.createElement('section');
+        notice.className = 'notice';
+        add(notice, 'h3', 'This release includes C code');
+        add(notice, 'p', 'Witchy cannot check it, and no capability limits it: in a program that uses this package it can do anything the program can. Review all of these files, not only the changes below.');
+        const files = document.createElement('ul');
+        for (const file of candidate.comparison.c_code) add(files, 'li', file);
+        notice.append(files);
+        review.append(notice);
+    }
     add(review, 'h3', 'Source changes');
     if (candidate.comparison.files.length === 0) add(review, 'p', 'No source file changes.');
     for (const file of candidate.comparison.files) {

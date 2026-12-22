@@ -56,7 +56,7 @@ pub(super) fn request(
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         // The worker is told names, not which packages have C code: judge those here.
-        if snapshot.parts.iter().any(files::Part::has_c) {
+        if snapshot.parts.iter().any(files::Part::may_have_c) {
             return None;
         }
         let pins = files::digests(&snapshot.parts, parent).ok()?;

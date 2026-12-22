@@ -147,7 +147,9 @@ fn response(old: &ReviewPackage, old_raw: Span, new: &ReviewPackage, new_raw: Sp
         field(&mut wire, details, "approval", allocator)?
         wire.push_text(allocator, ",\"approved\":")?
         field(&mut wire, details, "approved", allocator)?
-        wire.push_text(allocator, ",\"comparison\":{\"entry\":")?
+        wire.push_text(allocator, ",\"comparison\":{\"c_code\":[")?
+        foreign_files(new, new_raw, &mut wire, allocator)?
+        wire.push_text(allocator, "],\"entry\":")?
         let entry = new.file(new_raw, new.entry_index)?
         quoted_span(&mut wire, entry.path, allocator)?
         wire.push_text(allocator, ",\"files\":[")?
@@ -174,6 +176,33 @@ fn response(old: &ReviewPackage, old_raw: Span, new: &ReviewPackage, new_raw: Sp
         out.print_byte(0)
         out.write_string(&wire)
         return Ok(())
+
+// The files of the whole release, changed or not, that hold C code or declare a C function.
+// No capability binds what they do, so the reviewer is told of them apart from the changes.
+fn foreign_files(package: &ReviewPackage, raw: Span, wire: &mut String, allocator: &Allocator) -> Result<(), U64>:
+    let mut comma = false
+    for index in 0..package.count():
+        let file = package.file(raw, index)?
+        if !c_path(file.path) && !(source_path(file.path) && declares_c(file.bytes)):
+            continue
+        if comma:
+            wire.push_text(allocator, ",")?
+        quoted_span(wire, file.path, allocator)?
+        comma = true
+    return Ok(())
+
+// Whether a source has the words `trusted extern`, with any spaces between them. A comment that
+// has them counts too: the reviewer looks once more than needed, never once less.
+fn declares_c(source: Span) -> Bool:
+    let mut from: U64 = 0
+    while let Ok(at) = source.find_text("trusted", from):
+        let mut next = at + 7
+        while source.byte_or_end(next) == 32:
+            next += 1
+        if next > at + 7 && source.part(next, source.len()).starts_with_text("extern"):
+            return true
+        from = at + 7
+    return false
 
 fn changes(old: &ReviewPackage, old_raw: Span, new: &ReviewPackage, new_raw: Span, wire: &mut String, allocator: &Allocator) -> Result<(), U64>:
     let empty = Span.of("".as_str().as_bytes())

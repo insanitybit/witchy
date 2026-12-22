@@ -1,5 +1,6 @@
 """What the maintainer review page must show between two releases, worked out independently."""
 import difflib
+import re
 
 
 def display_lines(data):
@@ -19,6 +20,13 @@ def display_lines(data):
     return lines
 
 
+def c_code(release):
+    """Every file with C code or a declaration of it, whether or not it changed."""
+    return [file for file, body in sorted(release.files)
+            if (file.startswith("c/") and not file.endswith(".wy"))
+            or (file.endswith(".wy") and re.search(rb"trusted +extern", body))]
+
+
 def differences(previous, release):
     before, after = dict(previous.files) if previous else {}, dict(release.files)
     hunks = []
@@ -34,6 +42,6 @@ def differences(previous, release):
                     + "".join("+" + line for line in second))
         state = "added" if old is None else "removed" if new is None else "changed"
         hunks.append({"file": file, "state": state, "diff": diff})
-    return {"previous": previous.version if previous else None,
+    return {"c_code": c_code(release), "previous": previous.version if previous else None,
             "previous_digest": previous.digest if previous else None,
             "entry": release.entry, "requires": release.requires, "files": hunks}

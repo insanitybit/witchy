@@ -212,3 +212,22 @@ pub(super) trait Visit {
         }
     }
 }
+
+/// Whether a body calls a package's C function. Only the body the parser gives a
+/// `trusted extern fn` does, so this finds the file that declares one.
+pub(super) fn calls_foreign(body: &[Stmt]) -> bool {
+    struct Foreign(bool);
+    impl Visit for Foreign {
+        fn call(&mut self, c: &InstanceCall, _: bool) {
+            for a in &c.args {
+                self.expr(a);
+            }
+        }
+        fn operation(&mut self, e: &Expr) {
+            self.0 |= matches!(e.kind, Value::Foreign(..));
+        }
+    }
+    let mut found = Foreign(false);
+    found.block(body);
+    found.0
+}

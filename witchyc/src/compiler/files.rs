@@ -391,9 +391,17 @@ impl Part {
         self.path == Path::new(STANDARD_ROOT).join(format!("wasm-{}.wy", name.replace('_', "-")))
             && standard(&self.path).is_some()
     }
-    /// Whether this is the entry of a package with C code.
-    pub(super) fn has_c(&self) -> bool {
-        self.package.as_ref().is_some_and(|package| package.entry == self.identity && package.c_digest().is_some())
+    /// Whether this is the entry of a package with C code: files in `c/`, or a file of the
+    /// package (`declaring`, by root) that declares a C function. A declaration with no file
+    /// behind it still calls whatever the system's libraries have by that name.
+    fn has_c(&self, declaring: &std::collections::BTreeSet<&Path>) -> bool {
+        self.package.as_ref().is_some_and(|package| package.entry == self.identity
+            && (package.c_digest().is_some() || declaring.contains(package.root.as_path())))
+    }
+    /// Whether this package file could make `has_c` true, asked before anything is parsed: the
+    /// word is in every declaration of a C function, and in other text that costs only time.
+    pub(super) fn may_have_c(&self) -> bool {
+        self.package.as_ref().is_some_and(|package| package.c_digest().is_some() || self.raw.contains("extern"))
     }
     pub(super) fn package_name(&self) -> Option<&str> { self.package.as_ref().map(|p| p.name.as_str()) }
     pub(super) fn local(&self) -> bool { self.package.is_none() && standard(&self.path).is_none() }
@@ -401,7 +409,10 @@ impl Part {
 /// `caps::file_uses` of a bundle, with the packages whose C code it takes.
 pub(super) fn uses(logical: &super::logical_body::Program, main_parameters: usize, parts: &[Part], base: &Path) -> Vec<super::caps::FileUse> {
     let mut uses = super::caps::file_uses(logical, main_parameters, &names(parts, base));
-    for (used, part) in uses.iter_mut().zip(parts) { used.c = part.has_c(); }
+    // Read from the checked bodies, so no spelling of the declaration is missed.
+    let declaring = logical.functions.iter().filter(|f| super::logical_visit::calls_foreign(&f.body))
+        .filter_map(|f| parts.get(f.module as usize)?.package.as_ref().map(|package| package.root.as_path())).collect();
+    for (used, part) in uses.iter_mut().zip(parts) { used.c = part.has_c(&declaring); }
     uses
 }
 fn declares_c(part: &Part) -> bool {

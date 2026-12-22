@@ -84,13 +84,21 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
         Some(launch) => if let Err(why) = launch_version(launch) { errors.push(why) },
         None => errors.push("a launch manifest starts with `[launch]` and `version = 1`".into()),
     }
-    // Unstated, the runtime decides: macOS installs a profile for a program with C code.
+    // Unstated, the runtime decides: macOS installs a profile for a program with C code or Exec.
     if let Some(Value::Bool(install)) = document.get("launch").and_then(|launch| launch.get("seatbelt")) {
         records.push(vec!["seatbelt".into(), if *install { "on" } else { "off" }.into()]);
         review.push(format!("on macOS, {} Seatbelt profile, whether or not the program has C code", if *install { "installs a" } else { "installs no" }));
-        if *install && parameters.iter().any(|p| p.ty == "Exec") {
-            errors.push("[launch].seatbelt = true: a program granted Exec installs no profile, since each program it starts would inherit it".into());
+    }
+    // A program granted Exec is confined with the programs it starts, unless its manifest says not.
+    if let Some(Value::Bool(false)) = document.get("launch").and_then(|launch| launch.get("sandbox")) {
+        if !parameters.iter().any(|p| p.ty == "Exec") {
+            errors.push("[launch].sandbox = false is for a program granted Exec, whose programs may need more than its own grants".into());
         }
+        if matches!(document.get("launch").and_then(|launch| launch.get("seatbelt")), Some(Value::Bool(true))) {
+            errors.push("[launch].seatbelt = true: `sandbox = false` installs no profile".into());
+        }
+        records.push(vec!["sandbox".into(), "off".into()]);
+        review.push("NO OS SANDBOX: this program, any C code in it and every program it starts can do whatever the launching user can".into());
     }
     // Native path grants never follow a link; `links = false` says so and changes nothing.
     for (key, value) in document.get("paths").into_iter().flatten() {
@@ -656,7 +664,12 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
                     },
                     _ => { wrong("an Exec is `true`, or `{ dir = SOURCE }` to find a program given by a plain name somewhere other than beside this executable"); continue }
                 };
-                review.push(format!("{name}: Exec, {}; a plain name is a program {place}", super::EXEC_AUTHORITY));
+                let authority = if matches!(document.get("launch").and_then(|launch| launch.get("sandbox")), Some(Value::Bool(false))) {
+                    super::EXEC_AUTHORITY
+                } else {
+                    "which runs the system's programs and those in its directory, each inside this program's sandbox"
+                };
+                review.push(format!("{name}: Exec, {authority}; a plain name is a program {place}"));
                 records.push(record);
             }
             ("user_caps", Value::Table(table)) => {
@@ -772,8 +785,25 @@ mod tests {
         assert_eq!(out("seatbelt = false\n").unwrap(), "witchy-launch-plan\t1\t00\nseatbelt\toff\noutput\nend\n");
         assert!(out("seatbelt = 1\n").unwrap_err().contains("[launch].seatbelt is a Bool"));
         assert!(out("landlock = false\n").unwrap_err().contains("[launch].landlock"));
-        let exec = "[exec]\nx = \"/usr/bin\"\n";
-        assert!(plan("seatbelt = true\n", "Exec", exec).unwrap_err().contains("granted Exec installs no profile"));
+        let exec = "[exec]\nx = { dir = \"/usr/bin\" }\n";
+        assert!(plan("seatbelt = true\n", "Exec", exec).unwrap().contains("seatbelt\ton\n"));
+    }
+
+    #[test]
+    fn only_a_manifest_with_exec_turns_the_sandbox_off() {
+        let plan = |entry: &str, ty: &str, grant: &str| planned(&format!("[launch]\nversion = 1\n{entry}{grant}"), &[parameter("x", ty)]);
+        let exec = "[exec]\nx = { dir = \"/usr/bin\" }\n";
+        assert!(!plan("", "Exec", exec).unwrap().contains("sandbox"));
+        assert_eq!(plan("sandbox = true\n", "Exec", exec).unwrap(), plan("", "Exec", exec).unwrap());
+        assert!(plan("sandbox = false\n", "Exec", exec).unwrap().contains("\nsandbox\toff\n"));
+        assert!(plan("sandbox = false\n", "Console<Write>", "").unwrap_err().contains("is for a program granted Exec"));
+        assert!(plan("sandbox = false\nseatbelt = true\n", "Exec", exec).unwrap_err().contains("installs no profile"));
+        assert!(plan("sandbox = 0\n", "Exec", exec).unwrap_err().contains("[launch].sandbox is a Bool"));
+        let reviewed = super::plan(&parse(&format!("[launch]\nversion = 1\nsandbox = false\n{exec}")).unwrap(), &[parameter("x", "Exec")], DIGEST).unwrap().review;
+        assert!(reviewed.iter().any(|line| line.contains("NO OS SANDBOX")), "{reviewed:?}");
+        assert!(reviewed.iter().any(|line| line.contains("outside this program's sandbox")), "{reviewed:?}");
+        let reviewed = super::plan(&parse(&format!("[launch]\nversion = 1\n{exec}")).unwrap(), &[parameter("x", "Exec")], DIGEST).unwrap().review;
+        assert!(reviewed.iter().any(|line| line.contains("inside this program's sandbox")), "{reviewed:?}");
     }
 
     #[test]

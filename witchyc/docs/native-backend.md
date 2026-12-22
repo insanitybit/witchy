@@ -647,17 +647,20 @@ and [seccomp](https://docs.kernel.org/userspace-api/seccomp_filter.html).
 
 A program with a package's C code installs a deny-by-default Seatbelt profile in
 process, built from the grants. Checked Witchy code reaches only what its
-capabilities name, so a program without C code installs none by default: the
-profile takes milliseconds of each launch. `[launch] seatbelt = true` or `false`
+capabilities name, so a program without C code or `Exec` installs none by default:
+the profile takes milliseconds of each launch. `[launch] seatbelt = true` or `false`
 in the manifest chooses for either kind. A build without a manifest takes the default.
 The stream checks and descriptor cleanup below apply to every program.
 
 The profile allows the granted roots and files (paths taken
 from the held descriptors), outbound connections when `Net` is granted (the
 endpoint list is checked in-process at connect), and binding when `Listener` is
-granted. Everything else is denied. A program granted `Exec` installs no
-profile: a program it starts would inherit it, and macOS refuses a second
-profile to a Witchy program, which installs its own.
+granted. Everything else is denied. A program granted `Exec` may also start
+others, which inherit the profile: it reads and runs the system's programs and
+those in the grant's directory, and lists the startup directory, which
+`getcwd` opens. macOS refuses a second profile, so a Witchy program that
+installs its own does not start under one. `[launch] sandbox = false` in the
+parent's manifest installs none.
 The runtime closes inherited descriptors, retaining only stdout for a granted
 `Console<Write>` and the descriptors it opened for grants. It accepts a write-only sink, or reopens a read-write
 terminal for writing and verifies that it is the same terminal. For a duplex

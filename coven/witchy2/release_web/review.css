@@ -8,6 +8,8 @@ dl { display: grid; grid-template-columns: 12rem minmax(0, 1fr); gap: .65rem .8r
 dd { margin: 0; overflow-wrap: anywhere; }
 dt, #status { color: #c4b8d2; }
 pre { direction: ltr; unicode-bidi: isolate; white-space: pre-wrap; overflow-wrap: anywhere; background: #211b2b; border: 1px solid #4b3d5d; padding: 1rem; border-radius: .45rem; }
+.notice { border: 2px solid #f2b35e; border-radius: .45rem; padding: 0 1rem; margin-block: 1rem; }
+.notice li { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
 button { background: #e2bef9; color: #22142c; border: 0; border-radius: .45rem; padding: .7rem 1rem; font: inherit; font-weight: 650; }
 button:disabled { opacity: .6; }
 button:focus-visible { outline: 2px solid #e2bef9; outline-offset: .25rem; }

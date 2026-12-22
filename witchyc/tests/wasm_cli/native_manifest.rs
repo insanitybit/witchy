@@ -566,7 +566,7 @@ fn native_exec_finds_programs_by_name_and_by_path() {
     fs::write(root.join("installed/notes"), "not a program\n").unwrap();
     let source = exec_program(&[step("tool", &["a b; c", ""]), step("./elsewhere/tool", &[]), step("/usr/bin/true", &[]), step("notes", &[]), step("absent", &[]), step("", &[])]);
     let expected = "7\ninstalled 2\n0\nelsewhere 0\n0\n0\n1004\n1004\n1002\n";
-    runtime_program(&fixture, "beside", &source, "[launch]\nversion = 1\n[exec]\nexec = true\n");
+    runtime_program(&fixture, "beside", &source, "[launch]\nversion = 1\nsandbox = false\n[exec]\nexec = true\n");
     fs::rename(root.join("beside"), root.join("installed/beside")).unwrap();
     symlink("../installed/beside", root.join("links/beside")).unwrap();
     for path in ["installed/beside", "links/beside"] {
@@ -575,13 +575,41 @@ fn native_exec_finds_programs_by_name_and_by_path() {
     }
     let plan = fixture.run(&["native-plan", "beside.wy", "beside.grants.toml"]);
     assert!(String::from_utf8_lossy(&plan.stdout).contains("can run any program as the launching user"), "{plan:?}");
-    runtime_program(&fixture, "named", &source, "[launch]\nversion = 1\n[exec]\nexec = { dir = { from = \"cwd\", path = \"installed\" } }\n");
+    runtime_program(&fixture, "named", &source, "[launch]\nversion = 1\nsandbox = false\n[exec]\nexec = { dir = { from = \"cwd\", path = \"installed\" } }\n");
     let ran = Command::new(root.join("named")).current_dir(&root).output().unwrap();
     assert_eq!(String::from_utf8_lossy(&ran.stdout), expected, "{ran:?}");
     fixture.runtime_program("beside.wy", "dev", None);
     let dev = Command::new(root.join("dev")).current_dir(&root).args(["--output", &format!("--exec={}/installed", root.display())]).output().unwrap();
-    assert_eq!(String::from_utf8_lossy(&dev.stdout), expected, "{dev:?}");
+    // With no manifest it is confined: no program outside the grant's directory and the system's.
+    assert_eq!(String::from_utf8_lossy(&dev.stdout), "7\ninstalled 2\n0\n1004\n0\n1004\n1004\n1002\n", "{dev:?}");
     refused(&Command::new(root.join("dev")).arg("--output").output().unwrap(), "Exec requires");
+}
+
+/// A program granted Exec is confined, and so is what it starts: to its own grants, the grant's
+/// directory and the system's programs. `sandbox = false` is how a manifest asks for neither.
+#[test]
+fn native_exec_confines_the_programs_it_starts() {
+    let fixture = Fixture::new();
+    let root = fixture.0.canonicalize().unwrap();
+    for dir in ["bin", "granted"] { fs::create_dir(root.join(dir)).unwrap(); }
+    fs::write(root.join("private.txt"), "private\n").unwrap();
+    fs::write(root.join("granted/open.txt"), "granted\n").unwrap();
+    write_exec_fixture(&root.join("bin/probe"), &format!(
+        "#!/bin/sh\n/bin/cat '{0}/granted/open.txt'\n/bin/cat '{0}/private.txt' 2>/dev/null || echo unread\n(echo x >'{0}/made.txt') 2>/dev/null || echo unwritten\n(echo x >'{0}/granted/made.txt') 2>/dev/null || echo unwritten\n", root.display()));
+    let source = exec_program(&[step("probe", &[])]).replacen("exec: Exec", "exec: Exec, data: Dir<Read>", 1);
+    let grants = "[exec]\nexec = { dir = { from = \"cwd\", path = \"bin\" } }\n[dirs]\ndata = { root = { from = \"cwd\", path = \"granted\" }, rights = [\"Read\"] }\n";
+    for (name, entry, expected) in [
+        ("confined", "", "7\ngranted\nunread\nunwritten\nunwritten\n0\n"),
+        ("stated", "sandbox = true\n", "7\ngranted\nunread\nunwritten\nunwritten\n0\n"),
+        ("open", "sandbox = false\n", "7\ngranted\nprivate\n0\n"),
+    ] {
+        runtime_program(&fixture, name, &source, &format!("[launch]\nversion = 1\n{entry}{grants}"));
+        let ran = Command::new(root.join(name)).current_dir(&root).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), expected, "{name}: {ran:?}");
+        assert_eq!(root.join("made.txt").exists(), name == "open", "{name}");
+    }
+    let plan = fixture.run(&["native-plan", "open.wy", "open.grants.toml"]);
+    assert!(String::from_utf8_lossy(&plan.stdout).contains("NO OS SANDBOX"), "{plan:?}");
 }
 
 /// A child has no variable, descriptor or input but what it is given, and one past its deadline is
@@ -620,7 +648,8 @@ fn native_exec_stops_the_program_it_runs_when_asked_to_stop() {
     let plain = exec_program(&[step("wait", &[]), step("/bin/echo", &["after"])]);
     let catching = plain.replacen("    out.print_int(7)\n", "    out.print_int(7)\n    exec.raw_share(4)\n", 1);
     for (name, source, output, code) in [("plain", plain.as_str(), "7\n", 143), ("catching", &catching, "7\n1143\nafter\n0\n", 0)] {
-        runtime_program(&fixture, name, source, "[launch]\nversion = 1\n[exec]\nexec = true\n");
+        // The program it runs writes in a directory no grant names.
+        runtime_program(&fixture, name, source, "[launch]\nversion = 1\nsandbox = false\n[exec]\nexec = true\n");
         let _ = fs::remove_file(root.join("started"));
         let running = Command::new(root.join(name)).current_dir(&root).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(10);

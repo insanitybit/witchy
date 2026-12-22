@@ -494,10 +494,10 @@ fn launch_version(launch: &BTreeMap<String, Value>) -> Result<(), String> {
         Some(Value::Number(n)) => return Err(format!("[launch] version = {n} is not known; this compiler reads version 1")),
         _ => return Err("[launch] states `version = 1`".into()),
     }
-    match launch.iter().find(|(key, value)| !matches!((key.as_str(), value), ("version", _) | ("seatbelt", Value::Bool(_)))) {
+    match launch.iter().find(|(key, value)| !matches!((key.as_str(), value), ("version", _) | ("seatbelt" | "sandbox", Value::Bool(_)))) {
         None => Ok(()),
-        Some((key, _)) if key == "seatbelt" => Err("[launch].seatbelt is a Bool".into()),
-        Some((key, _)) => Err(format!("[launch].{key}: the entries are `version = 1` and `seatbelt`, a Bool")),
+        Some((key, _)) if key == "seatbelt" || key == "sandbox" => Err(format!("[launch].{key} is a Bool")),
+        Some((key, _)) => Err(format!("[launch].{key}: the entries are `version = 1`, and `seatbelt` and `sandbox`, each a Bool")),
     }
 }
 
