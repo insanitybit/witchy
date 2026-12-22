@@ -521,7 +521,8 @@ associated item, a pointee type and a lifetime binder. It filters
 reference arguments to the origins a projected output may borrow.
 `source_sound` proves every selected origin is an input satisfying the
 request. `named_origin_exact` proves a named lifetime selects the exact
-region even when another argument has the same pointee type. A closure
+trait head, pointee and region even when another argument has the same
+pointee type. A different trait head is excluded. A closure
 capture is selected only when the matching field is unique. The examples
 include a pair of different regions, a universal binder and an ambiguous
 capture. The ordinary offline comparison compiles these proofs.
