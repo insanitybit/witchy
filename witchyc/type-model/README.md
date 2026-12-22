@@ -810,6 +810,15 @@ bindings. A successful plan describes exactly the satisfying assignments.
 A conflict precludes every assignment. Permuting the constraints preserves
 the solution set on completed runs. Exhaustion has a separate result.
 
+[EquationDecision.lean](EquationDecision.lean) shows that on every such
+finite input, all sufficiently large fuel allowances yield the same
+answer. Elimination shortens the list of allowed slots, even when it
+grows the term. Other recursive steps remove syntax. Satisfiable
+inputs eventually produce a plan, and impossible inputs eventually
+report conflict. The plan fixes every solution. Applying it twice
+has the same effect as applying it once, even if the second plan
+comes from a different order of the same equations.
+
 [EquationsGrid.lean](EquationsGrid.lean) checks the caller separately.
 The `equations-v1` comparison observes two written outputs on one or
 two receivers, in both orders, with nine alternatives for each answer.

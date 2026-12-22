@@ -364,6 +364,7 @@ t/test rust --incremental --lib compiler::equation_tests::equation_grid -- --ign
 grep '^equations-v1 ' "$dir/equation-test" >"$dir/equations-rust"
 test "$(wc -l <"$dir/equations-rust")" -eq 1944
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Equations.olean" witchyc/type-model/Equations.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model witchyc/type-model/EquationDecision.lean
 LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/EquationsGrid.lean "$dir/equations-rust"
 sed '/^equations-v1 0 0 4 false 0 /s/Container<T>/Container<U>/' "$dir/equations-rust" >"$dir/equations-receiver"
 sed '/^equations-v1 0 0 4 false 0 /s/Family/Another/' "$dir/equations-rust" >"$dir/equations-owner"

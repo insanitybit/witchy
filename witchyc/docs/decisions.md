@@ -10847,3 +10847,18 @@ It also proves that an accepted caller may use each supplied equation.
 This assumes the chosen implementation, declared terms and scope. The
 work bounds of the Rust traversal, translation, visibility, body proofs,
 open rows and symbolic arithmetic are outside that result.
+
+## Separate finite equation decisions from work limits (2026-12-22)
+
+The offline model can decide every finite list of scoped equations
+over free constructors. Eliminating a slot removes it from the allowed
+list. Dropping a solved equation or decomposing an application reduces
+the remaining syntax. `type-model/EquationDecision.lean` uses this
+order to establish a stable answer for all sufficiently large fuel
+values. Each successful plan fixes its solutions, including solutions
+constructed by a different ordering of the equations.
+
+This proof does not give a uniform resource bound. Keep the compiler
+walk bounded and reject a required consistency check on exhaustion.
+The proof excludes source resolution, the choice of implementation,
+open rows and symbolic arithmetic. It runs with the offline comparison.
