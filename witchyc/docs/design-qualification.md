@@ -149,6 +149,12 @@ entries are tied to a ready checker. `web_publish_native.wy` took 27 to 29 s the
 not it had been built before, against 0.2 s on the Mac with the ready checker and 9 to 10 s
 without it. (Other checks were running in the container at the time.)
 
+Later that day the ready checker was built for arm64 Linux, and Coven's installer stopped
+compiling SQLite once for each program. In the same container Coven then took 36 s and Grimoire
+2 s, with an empty proof cache. Before that comes one build of the compiler with the library's
+proofs, about 4 minutes, and one of the checker, about 2. All 138 tests of the regex package and
+the 10 `static-eval` fixtures pass there.
+
 ### After the supervisor was removed
 
 The supervisor of connection workers is gone (`docs/decisions.md`, "No supervisor"). On the

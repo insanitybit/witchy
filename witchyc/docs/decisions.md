@@ -9189,3 +9189,17 @@ regex a constant can hold.
   was read wrong in a native test: the target is now an argument that cannot be left out. And the evaluator put each field of
   a native variant in a word of its own, where the program packs them: `Three(U32, U32, U64)` read back wrong in every
   native build. Each backend now says where the parts of each arm are, and which sums are only an address that may be null.
+
+## Fast builds on Linux (2026-12-22)
+
+Coven took about 18 minutes to install on arm64 Linux, with four CPUs, and now takes 36 seconds. On the Mac it took
+57 seconds and takes 25.
+
+- **The ready proof checker builds on arm64 Linux.** Its packed imports hold addresses in the libraries it runs with, so
+  an image is tied to those: the shared cache's UUID on macOS, and on Linux the build IDs of glibc's `libc`,
+  loader and `libm`. One file, `tools/proof-session/system.rs`, says which, for the builder, the helper and the compiler.
+  x86-64 Linux still uses standalone Lean: the adapter is for one object layout.
+- **An installer's programs share compiled C.** Fourteen of Coven's hold SQLite, and each compiled all of it: that was five
+  of the minutes. The objects are in a directory made for one installation (`WITCHY_C_OBJECTS`), not in a lasting
+  cache. A lasting one would have to know the C compiler and every system header it read, and would be one more
+  thing whose content ends up in a program. Each build still inspects the object it takes.

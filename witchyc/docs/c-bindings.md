@@ -59,6 +59,14 @@ When a native program calls a C function, the compiler does this for each packag
 3. Links them after selecting the runtime object, then gives their runtime imports a second
    archive pass. On Linux it adds `-lm -lpthread -ldl`.
 
+Each build compiles the C again. An installer that builds several programs may
+name a directory in `WITCHY_C_OBJECTS`, and they then share the objects: each is
+compiled once, and checked again by every build that takes it. The directory
+must be absolute and private to its owner. An object is known by the package's
+files alone, so use a new directory for each installation, as
+`coven/install-native` does. It must not outlive a change of the C compiler or
+the system's headers.
+
 The C compiler runs confined. It reads the system toolchain and the package's own
 staged `c/` tree, writes a private directory, and has no network. An `#include`, `#embed`
 or `.incbin` of any other file fails. The caller's environment, `CPATH` for instance, does
