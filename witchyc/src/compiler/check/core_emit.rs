@@ -113,7 +113,7 @@ struct Settled {
     // A lifted expression may share its span with the original or with
     // another instance. Identify the expression within its function.
     conversions: Vec<(FunctionId, a::Expr, Option<Conversion>)>,
-    types: BTreeMap<(FunctionId, (usize, usize)), Option<Argument>>,
+    types: BTreeMap<ResultSite, Option<Argument>>,
     arguments: BTreeMap<(FunctionId, (usize, usize), String), Option<Vec<Argument>>>,
     direct: BTreeMap<(FunctionId, (usize, usize)), Option<String>>,
     /// The call the checker read a method call, `v[i]`, `&v[i]` or an operator as.
@@ -200,9 +200,27 @@ pub(super) fn record_conversion(owner: FunctionId, expr: &a::Expr, layouts: &Typ
         }
     });
 }
-pub(super) fn record_type(layouts: &Types, owner: FunctionId, at: &std::ops::Range<usize>, ty: Ty) {
-    let Some(written) = Argument::checked(layouts, owner, ty, 0) else { return };
-    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() { settle(&mut r.settled.types, (owner, (at.start, at.end)), written); });
+// A generated call and each of its arguments can have the same span.
+// The only bare names that consume a result hint are nullary variants.
+// Keep those distinct from calls even when both appear at one location.
+type ResultSite = (FunctionId, (usize, usize), Option<String>);
+
+fn result_site(owner: FunctionId, expr: &a::Expr) -> ResultSite {
+    let variant = match &expr.kind {
+        a::Expression::Name(n) => Some(n.clone()),
+        _ => None,
+    };
+    (owner, (expr.span.start, expr.span.end), variant)
+}
+
+pub(super) fn record_type(layouts: &Types, owner: FunctionId, expr: &a::Expr, ty: Ty) {
+    if matches!(&expr.kind, a::Expression::Name(n) if !layouts.is_variant(n)) { return; }
+    let site = result_site(owner, expr);
+    let written = Argument::checked(layouts, owner, ty, 0);
+    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() {
+        if let Some(value) = written { settle(&mut r.settled.types, site, value); }
+        else { r.settled.types.insert(site, None); }
+    });
 }
 pub(super) fn record_arguments(layouts: &Types, owner: FunctionId, call: &std::ops::Range<usize>, name: &str, given: &[Ty], direct: bool) {
     let at = (call.start, call.end);
@@ -1352,8 +1370,8 @@ impl<'e, 'p> Body<'e, 'p> {
     }
 
     /// The type the checker gave the call or variant written here.
-    fn settled(&mut self, at: &std::ops::Range<usize>) -> Option<Ty> {
-        let written = self.e.settled.types.get(&(self.owner, (at.start, at.end)))?.clone()?;
+    fn settled(&mut self, expr: &a::Expr) -> Option<Ty> {
+        let written = self.e.settled.types.get(&result_site(self.owner, expr))?.clone()?;
         self.recover_type(&written)
     }
     /// The type arguments the checker gave the call being lowered.
@@ -2384,7 +2402,7 @@ impl<'e, 'p> Body<'e, 'p> {
             }
             a::Expression::Call(callee, args) => {
                 self.calls.push((e.span.start, e.span.end));
-                let expected = self.settled(&e.span).or(expected);
+                let expected = self.settled(e).or(expected);
                 // Neither a zero-operand associated constant nor an explicit
                 // scalar witness can be recovered from the value arguments.
                 // Use the selected function and its scoped substitution together.
@@ -2424,7 +2442,7 @@ impl<'e, 'p> Body<'e, 'p> {
             }
             a::Expression::Name(n) => {
                 // A variant with nothing in it.
-                if self.e.layouts.is_variant(n) { let expected = self.settled(&e.span).or(expected); return self.construct(n, &[], expected); }
+                if self.e.layouts.is_variant(n) { let expected = self.settled(e).or(expected); return self.construct(n, &[], expected); }
                 out("name", format!("`{n}` is not a local"))
             }
             a::Expression::Field(..) => out("field", "a field the core cannot reach"),
@@ -3569,6 +3587,18 @@ mod visited_tests {
     fn fixture(file: &str) -> String {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         crate::compiler::emit_core_file(&root.join("tests/fixtures").join(file)).unwrap()
+    }
+
+    #[test]
+    fn generator_fields_cannot_supply_the_type_of_the_enclosing_constructor() {
+        let core = fixture("generators/generic.wy");
+        assert!(core.contains("function above core=above compiler=accepted"), "{core}");
+        let (_, body) = core.split_once("(fn above (lt g0_0 e0) (outlives (g0_0 e0))").unwrap();
+        let body = body.split("\n(fn ").next().unwrap();
+        assert!(body.contains("(params (items (& e0 (Aggregate["));
+        assert!(body.contains("] g0_0))) (limit int))"));
+        assert!(body.contains("] g0_0 e0))"));
+        assert!(body.contains("(copy items) (copy limit)"));
     }
 
     #[test]

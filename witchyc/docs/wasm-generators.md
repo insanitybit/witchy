@@ -58,6 +58,10 @@ A `gen fn` is not named for one of the language's traits: `gen fn walk` would ma
   method of a generic impl takes the impl's type parameters: the record is generic over them
   (`generators/generic*.wy`). The state also keeps
   [const parameters](wasm-const-generics.md#generators) and their bounds.
+  In `generators/generic.wy`, `above` returns an `Above<T>` that keeps a
+  borrow of `items`. The limit is a separate integer field. The core
+  signature names the lifetime of the input in the returned state,
+  even though the constructor and the fields share a source location.
   The authority check follows the fields with their own declared parameters,
   including elements of arrays whose lengths are still open
   (`generators/const-wrapped.refused.wy`). Arguments may also be shared references

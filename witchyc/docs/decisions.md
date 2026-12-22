@@ -10663,3 +10663,19 @@ Coven took about 18 minutes to install on arm64 Linux, with four CPUs, and now t
   of the minutes. The objects are in a directory made for one installation (`WITCHY_C_OBJECTS`), not in a lasting
   cache. A lasting one would have to know the C compiler and every system header it read, and would be one more
   thing whose content ends up in a program. Each build still inspects the object it takes.
+
+## Result types at generated calls (2026-12-22)
+
+The constructor of a generic generator and the values it stores can
+share one span. In `generators/generic.wy`, the checker knew the return
+type `Above<T>`. It could also spell the argument `limit` as `U64`.
+The exporter recorded the argument's type under the constructor's
+location and could no longer translate the function.
+
+Keep call results separate from bare variants within each function.
+Ordinary names already have their own places. An unrepresentable result
+invalidates a hint for the same site, as conflicting results do. In this
+example the declared return type gives the constructor its exact type.
+The regression checks both lifetime parameters, their outlives relation
+and the two inputs in the emitted body. Agreement of loan verdicts alone
+would miss a function that fell outside the model.

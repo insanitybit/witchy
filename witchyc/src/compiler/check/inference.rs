@@ -158,7 +158,7 @@ impl Checker<'_> {
             e
         });
         if matches!(expr.kind, a::Expression::Call(..) | a::Expression::Name(_)) && super::core_emit::recording() && let Ok(checked) = &checked {
-            super::core_emit::record_type(self.layouts, self.definition, &expr.span, checked.ty);
+            super::core_emit::record_type(self.layouts, self.definition, expr, checked.ty);
         }
         checked
     }
