@@ -695,6 +695,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "witchy-native-passes"
+version = "0.1.0"
+dependencies = [
+ "cranelift-codegen",
+ "cranelift-module",
+ "smallvec",
+ "target-lexicon",
+]
+
+[[package]]
 name = "witchy-two"
 version = "0.1.0"
 dependencies = [
@@ -710,4 +720,5 @@ dependencies = [
  "smallvec",
  "target-lexicon",
  "witchy-library-image",
+ "witchy-native-passes",
 ]

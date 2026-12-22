@@ -8,14 +8,14 @@ use cranelift_codegen::ir::{
 };
 use cranelift_module::FuncId;
 use std::collections::BTreeMap;
-pub(super) mod cycle;
-pub(super) mod motion;
-pub(super) mod payload;
-pub(super) mod reload;
-pub(super) mod schedule;
+pub mod cycle;
+pub mod motion;
+pub mod payload;
+pub mod reload;
+pub mod schedule;
 
 #[derive(Default)]
-pub(super) struct Regions {
+pub struct Regions {
     fields: bool,
     continuations: bool,
     diamonds: bool,
@@ -38,7 +38,7 @@ struct Writes {
     spans: Vec<(u64, i64, i64)>,
 }
 
-pub(super) struct Change {
+pub struct Change {
     pub mask: u64,
     store: Option<Field>,
     writes: Writes,
@@ -63,7 +63,7 @@ impl Writes {
 }
 
 #[derive(Default)]
-pub(super) struct Counts {
+pub struct Counts {
     pub visits: usize,
     pub reused: usize,
     pub stores: usize,
@@ -100,7 +100,7 @@ fn place(
 
 // Before inlining there need not be a flow graph yet. In that case
 // trace only direct entry arguments and their constant projections.
-pub(super) fn plain_place(
+pub fn plain_place(
     f: &Function,
     flow: Option<&Flow>,
     roots: &[(Value, Root)],
@@ -114,7 +114,7 @@ pub(super) fn plain_place(
 
 // A syntactic projection alone confers no alias or access rights.
 // Clients must check the loan, extent and permitted storage class.
-pub(super) fn direct_place(f: &Function, flow: Option<&Flow>, addr: Value) -> Option<(Value, u64, i64)> {
+pub fn direct_place(f: &Function, flow: Option<&Flow>, addr: Value) -> Option<(Value, u64, i64)> {
     let d = &f.dfg;
     let base_of = |v| flow.map_or_else(|| d.resolve_aliases(v), |flow| flow.resolved(f, v));
     let mut delta = 0i64;
@@ -129,7 +129,7 @@ pub(super) fn direct_place(f: &Function, flow: Option<&Flow>, addr: Value) -> Op
         } = d.insts[i] else { return None };
         // Fixed indices outside an expanded loop still use an explicit
         // scale. Share the stack pass's bounded constant evaluator.
-        delta = delta.checked_add(super::inline::scaled(d, offset, true)?)?;
+        delta = delta.checked_add(crate::scaled(d, offset, true)?)?;
         base = base_of(ptr);
     }
     let ValueDef::Param(block, index) = d.value_def(base) else {
@@ -144,7 +144,7 @@ pub(super) fn direct_place(f: &Function, flow: Option<&Flow>, addr: Value) -> Op
 // An entry guard may repeat a read of a descriptor, including one with
 // owner fields. Do not follow the owner into its payload. The guard
 // cannot contain a call, write, or any other intervening effect.
-pub(super) fn entry_read(
+pub fn entry_read(
     f: &Function, roots: &[(Value, Root)], words: &[(Value, u64)], i: Inst,
 ) -> bool {
     let Data::Load { opcode: Op::Load, arg, offset, flags } = f.dfg.insts[i] else {
@@ -172,7 +172,7 @@ pub(super) fn entry_read(
 // discard an unused read of an initialized descriptor. Stay in the
 // entry prefix, stop at the first clobber, and never follow an owner
 // to the storage it manages. Retain the alias and movement policy.
-pub(super) fn mark_entry_loads(
+pub fn mark_entry_loads(
     f: &mut Function, roots: &[(Value, Root)], words: &[(Value, u64)], budget: &mut usize,
 ) -> usize {
     if (roots.is_empty() && words.is_empty()) || roots.len() > 16 { return 0; }
@@ -288,7 +288,7 @@ fn order_outputs(f: &mut Function, flow: &Flow, roots: &[(Value, Root)]) -> Opti
 
 // Removing a dead load requires the same totality proof as crossing
 // it during store elimination. Never include atomics or unknown flags.
-pub(super) fn plain_read(f: &Function, flow: &Flow, roots: &[(Value, Root)], i: Inst) -> bool {
+pub fn plain_read(f: &Function, flow: &Flow, roots: &[(Value, Root)], i: Inst) -> bool {
     let Data::Load { opcode: Op::Load, arg, offset, flags } = f.dfg.insts[i] else {
         return false;
     };
@@ -402,7 +402,7 @@ impl FieldJoin {
     }
 }
 
-pub(super) fn clobber(op: Op) -> bool {
+pub fn clobber(op: Op) -> bool {
     op.can_store() || op.is_call() || matches!(op, Op::Fence | Op::AtomicLoad | Op::StackSwitch)
 }
 
@@ -543,7 +543,7 @@ impl Transfers {
 }
 
 impl Regions {
-    pub(super) fn new(enabled: bool, fields: bool, continuations: bool, diamonds: bool, overwrites: bool, ceiling: usize) -> Self {
+    pub fn new(enabled: bool, fields: bool, continuations: bool, diamonds: bool, overwrites: bool, ceiling: usize) -> Self {
         Self {
             fields,
             continuations,
@@ -558,7 +558,7 @@ impl Regions {
     // An eligible leaf cannot import any new memory effects by inlining.
     // Transform it once before the inliner snapshots its body. Retain the
     // late point on callers so that exposed loads participate as well.
-    pub(super) fn before_inline(&self, f: &Function, roots: &[(Value, Root)]) -> bool {
+    pub fn before_inline(&self, f: &Function, roots: &[(Value, Root)]) -> bool {
         self.fields
             && self.remaining >= f.dfg.num_insts()
             && f.dfg.num_insts() <= 64
@@ -605,14 +605,14 @@ impl Regions {
     // These summaries use physical argument positions. Passing a word
     // instead of an address invalidates any recorded read or returned
     // projection. The transformation cannot introduce a writer.
-    pub(super) fn changed_reader(&mut self, id: FuncId) {
+    pub fn changed_reader(&mut self, id: FuncId) {
         self.reads.remove(&id);
         self.returned.remove(&id);
     }
 
     // Exact empty write set, including the callee's transitive calls.
     // This proves stability only. The call can still trap or diverge.
-    pub(super) fn read_only_call(&self, f: &Function, inst: Inst) -> bool {
+    pub fn read_only_call(&self, f: &Function, inst: Inst) -> bool {
         let Data::Call { func_ref, .. } = f.dfg.insts[inst] else { return false };
         if f.dfg.ext_funcs[func_ref].patchable { return false }
         let ExternalName::User(name) = f.dfg.ext_funcs[func_ref].name else { return false };
@@ -621,14 +621,14 @@ impl Regions {
             .is_some_and(|w| w.whole == 0 && w.spans.is_empty())
     }
 
-    pub(super) fn ordinary_writer(&self, f: &Function, inst: Inst) -> bool {
+    pub fn ordinary_writer(&self, f: &Function, inst: Inst) -> bool {
         let Data::Call { func_ref, .. } = f.dfg.insts[inst] else { return false };
         let ExternalName::User(name) = f.dfg.ext_funcs[func_ref].name else { return false };
         let name = &f.params.user_named_funcs()[name];
         name.namespace == 0 && self.unlocated.contains(&FuncId::from_u32(name.index))
     }
 
-    pub(super) fn change(
+    pub fn change(
         &self, f: &Function, roots: &[(Value, Root)], inst: Inst,
     ) -> Option<Change> {
         match f.dfg.insts[inst] {
@@ -790,7 +790,7 @@ impl Regions {
         Some(())
     }
 
-    pub(super) fn preserves_reads(
+    pub fn preserves_reads(
         &self, f: &Function, roots: &[(Value, Root)], reader: FuncId, call: Inst, change: &Change,
     ) -> bool {
         let Some(fields) = self.reads.get(&reader) else { return false };
@@ -829,13 +829,13 @@ impl Regions {
         }
     }
 
-    pub(super) fn multiple_reads(&self, id: FuncId) -> bool {
+    pub fn multiple_reads(&self, id: FuncId) -> bool {
         self.fields && self.reads.get(&id).is_some_and(|fields| fields.len() > 1)
     }
 
     // Recompute the full live read set, including control and trap
     // dependencies. A common return field alone cannot justify call reuse.
-    pub(super) fn refresh_reads(
+    pub fn refresh_reads(
         &mut self, id: FuncId, f: &Function, flow: &Flow, roots: &[(Value, Root)],
         write_survey: bool,
     ) -> Option<(usize, &'static str)> {
@@ -901,12 +901,12 @@ impl Regions {
 
     // Only previously surveyed readers with no possible writes can
     // expose a new field. Avoid rebuilding flow for other functions.
-    pub(super) fn needs_result(&self, id: FuncId) -> bool {
+    pub fn needs_result(&self, id: FuncId) -> bool {
         self.fields && self.reads.contains_key(&id) && !self.returned.contains_key(&id)
             && self.writes.get(&id).is_some_and(|w| w.whole == 0 && w.spans.is_empty())
     }
 
-    pub(super) fn refresh_result(
+    pub fn refresh_result(
         &mut self, id: FuncId, f: &Function, flow: &Flow, roots: &[(Value, Root)],
     ) -> Option<(usize, &'static str)> {
         if !self.needs_result(id) {
@@ -930,7 +930,7 @@ impl Regions {
 
     // After edge removal, later callers need only account for reachable
     // writes. Keep the previous conservative summary on any failed query.
-    pub(super) fn refresh_writes(
+    pub fn refresh_writes(
         &mut self, id: FuncId, f: &Function, flow: &Flow, roots: &[(Value, Root)],
     ) -> Option<(usize, &'static str)> {
         let old = self.writes.get(&id)?;
@@ -1097,7 +1097,7 @@ impl Regions {
         Some(())
     }
 
-    pub(super) fn run(
+    pub fn run(
         &mut self,
         id: FuncId,
         f: &mut Function,

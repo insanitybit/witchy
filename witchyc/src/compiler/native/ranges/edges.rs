@@ -4,7 +4,7 @@
 use super::{
     BTreeMap, Block, Data, Facts, Form, Function, Graph, I64, IntCC, MAX, Op, Value, ValueDef,
 };
-use crate::compiler::native::alias::Flow;
+use crate::alias::Flow;
 use cranelift_codegen::ir::BlockCall;
 
 #[derive(Default)]

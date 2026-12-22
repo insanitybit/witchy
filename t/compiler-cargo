@@ -18,9 +18,10 @@ if [ "${1:-}" = "--incremental" ]; then
     if [ "$(uname -s)" = Darwin ]; then
         # The Apple toolchain otherwise runs strip after each link. Keep the
         # symbols in these local edit binaries and skip that extra rewrite.
-        set -- --config 'profile.release.package.witchy-two.strip="none"' "$@"
+        set -- --config 'profile.release.package.witchy-native-passes.strip="none"' --config 'profile.release.package.witchy-two.strip="none"' "$@"
     fi
     set -- --target-dir "$PWD/witchyc/target/compiler-edit" \
+        --config 'profile.release.package.witchy-native-passes.opt-level=0' \
         --config 'profile.release.package.witchy-two.opt-level=0' "$@"
 elif [ -s "$PWD/witchyc/target/stdlib.bin" ]; then
     # Keep the packaged CLI available across local test builds. The compiler

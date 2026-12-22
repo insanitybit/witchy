@@ -14,7 +14,7 @@ pub(super) use stack::{field_address, scaled};
 mod literals;
 pub(super) mod loan_reads;
 pub(super) mod schedule;
-pub(super) use literals::{Fields, carry_field};
+pub(super) use literals::Fields;
 mod recursion;
 mod partial;
 use partial::PathKind;
@@ -454,12 +454,7 @@ impl Candidates {
 
     /// The functions `body` calls.
     pub(super) fn calls(body: &ir::Function) -> impl Iterator<Item = FuncId> + '_ {
-        body.dfg.ext_funcs.values().filter_map(|function| match function.name {
-            ExternalName::User(reference) => Some(&body.params.user_named_funcs()[reference]),
-            _ => None,
-        })
-        .filter(|name| name.namespace == 0)
-        .map(|name| FuncId::from_u32(name.index))
+        witchy_native_passes::calls(body)
     }
 
     pub(super) fn enabled(&self) -> bool {
@@ -1108,4 +1103,53 @@ pub(super) fn sparse_candidate(f: &ir::Function) -> bool {
 
 pub(super) fn sparse_fields(f: &mut ir::Function, sites: Option<&mut String>) -> usize {
     literals::promote_fields(f, 512, Fields::Typed, sites)
+}
+
+#[cfg(test)]
+mod address_test {
+    use crate::compiler::native::{alias::Flow, induction::{merge_columns, Columns}};
+    use cranelift_codegen::{ir::{Function, AbiParam, InstBuilder, types::I64}, cursor::{Cursor, FuncCursor}, settings};
+    #[test]
+    fn a_forwarded_address_still_requires_a_private_initialized_field() {
+        use crate::compiler::native::inline::{Fields, captures};
+        use cranelift_codegen::ir::{MemFlagsData, StackSlotData, StackSlotKind};
+        let flags = settings::Flags::new(settings::builder());
+        for case in ["private", "different", "escape", "bypass", "budget"] {
+            let mut f = Function::new();
+            f.signature.params.resize(2, AbiParam::new(I64));
+            f.signature.returns.push(AbiParam::new(I64));
+            let [entry, init, join] = std::array::from_fn(|_| {
+                let b = f.dfg.make_block();
+                f.layout.append_block(b);
+                b
+            });
+            let seed = f.dfg.append_block_param(entry, I64);
+            let other = f.dfg.append_block_param(entry, I64);
+            let address = f.dfg.append_block_param(join, I64);
+            let slot = f.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+            let mut c = FuncCursor::new(&mut f).at_bottom(entry);
+            let ptr = c.ins().stack_addr(I64, slot, 0);
+            if case == "bypass" {
+                c.ins().brif(seed, init, &[], join, &[ptr.into()]);
+            } else {
+                c.ins().jump(init, &[]);
+            }
+            c.goto_bottom(init);
+            c.ins().store(MemFlagsData::new(), seed, ptr, 0);
+            let second = if case == "different" { other } else { ptr };
+            c.ins().brif(seed, join, &[ptr.into()], join, &[second.into()]);
+            c.goto_bottom(join);
+            let word = c.ins().load(I64, MemFlagsData::new(), address, 0);
+            c.ins().return_(&[if case == "escape" { address } else { word }]);
+            assert_eq!(captures(&mut f, Fields::Typed, None), 0);
+            let flow = Flow::new(&f);
+            let mut fuel = if case == "budget" { f.dfg.num_insts() } else { 128 };
+            let result = merge_columns(&mut f, &flow, &mut fuel, None, None, Columns::PrivateAddresses);
+            assert_eq!(result.exposed_frame, !matches!(case, "different" | "budget"), "{case}");
+            assert_eq!(result.removed, usize::from(result.exposed_frame));
+            assert_eq!(captures(&mut f, Fields::Typed, None), usize::from(case == "private"), "{case}");
+            cranelift_codegen::verify_function(&f, &flags).unwrap();
+        }
+    }
+
 }

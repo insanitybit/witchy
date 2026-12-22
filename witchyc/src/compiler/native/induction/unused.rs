@@ -159,7 +159,7 @@ fn plan(f: &Function, flow: &Flow, block: Block, left: &mut usize) -> Option<Loo
     Some(Loop { term, exit, cmp, cursor, limit, descending, from_zero })
 }
 
-pub(in crate::compiler::native) fn bypass(f: &mut Function, budget: &mut usize) -> usize {
+pub fn bypass(f: &mut Function, budget: &mut usize) -> usize {
     let d = &f.dfg;
     let n = d.num_insts();
     if !(8..=512).contains(&n)

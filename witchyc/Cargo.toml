@@ -50,6 +50,7 @@ overflow-checks = true
 libc = "0.2"
 
 [target.'cfg(any(all(target_os = "macos", target_arch = "aarch64"), all(target_os = "linux", target_env = "gnu", any(target_arch = "x86_64", target_arch = "aarch64"))))'.dependencies]
+witchy-native-passes = { path = "native-passes" }
 cap-std = "=4.0.3"
 smallvec = "=1.16.6"
 
@@ -79,3 +80,7 @@ sha2 = "=0.10.9"
 [patch.crates-io]
 cranelift-codegen = { path = "vendor/cranelift-codegen" }
 cranelift-assembler-x64 = { path = "vendor/cranelift-assembler-x64" }
+
+[workspace]
+members = ["native-passes"]
+default-members = [".", "native-passes"]

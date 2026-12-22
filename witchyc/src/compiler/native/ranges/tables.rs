@@ -14,13 +14,13 @@ struct Extent {
 }
 
 #[derive(Default)]
-pub(in crate::compiler::native) struct Tables {
-    pub(in crate::compiler::native) remaining: usize,
+pub struct Tables {
+    pub remaining: usize,
     entries: BTreeMap<u32, Extent>,
 }
 
 impl Tables {
-    pub(in crate::compiler::native) fn record(&mut self, id: DataId, bytes: &[u8], length: u64) {
+    pub fn record(&mut self, id: DataId, bytes: &[u8], length: u64) {
         if bytes.is_empty() || bytes.len() > self.remaining || bytes.len() > 8192
             || self.entries.len() >= 128 || self.entries.contains_key(&id.as_u32())
         {

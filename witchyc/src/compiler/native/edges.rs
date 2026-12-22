@@ -24,7 +24,7 @@ fn constant(f: &ir::Function, v: ir::Value) -> Option<i64> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Threading {
+pub enum Threading {
     Direct,
     Relays,
     Partial,
@@ -534,7 +534,7 @@ fn split_latch(
     Some(())
 }
 
-pub(super) fn run(
+pub fn run(
     f: &mut ir::Function,
     budget: &mut usize,
     shortcuts: bool,
@@ -639,7 +639,7 @@ pub(super) fn run(
 // Scalar cleanup and field forwarding can turn a result handler into a
 // pure test. Look only for short joins with a known incoming argument.
 // Consume the old flow here so no caller reuses it after redirecting edges.
-pub(super) fn revisit(
+pub fn revisit(
     f: &mut ir::Function,
     mut flow: Flow,
     mut stale: bool,
@@ -1134,7 +1134,7 @@ fn carried_exit_requires_a_stable_flag_and_exact_latch_arguments() {
 // one branch and ends in a jump or return, so no two plans can remove the same
 // block or remove a branch site. A common join has at least two incoming
 // edges and cannot itself be a removable arm.
-pub(super) fn select_diamonds(
+pub fn select_diamonds(
     f: &mut ir::Function,
     budget: &mut usize,
     steps: bool,
@@ -1274,7 +1274,7 @@ pub(super) fn select_diamonds(
 // coalesce only the entry chain so loop recognizers still see the original body.
 // Count even unreachable edges, but only substitute parameters on paths known
 // reachable from entry. Unreachable cycles need not satisfy SSA dominance.
-pub(super) fn linear(
+pub fn linear(
     f: &mut ir::Function, budget: &mut usize, mut sites: Option<&mut String>,
     exposed_return: &mut bool, entry_only: bool,
 ) -> (usize, Option<usize>) {

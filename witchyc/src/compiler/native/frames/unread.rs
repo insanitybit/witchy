@@ -1,7 +1,7 @@
 //! A nonescaping slot's only observers are its loads. Collect byte ranges
 //! over the whole body, including loop backedges and divergent paths. A
 //! store needs no dominance proof if every possible reader is disjoint.
-use super::super::inline::field_address;
+use crate::field_address;
 use cranelift_codegen::ir::{
     Function, Inst, InstructionData as Data, MemFlagsData, Opcode as Op, StackSlot, Value,
 };
@@ -26,7 +26,7 @@ fn range(size: u32, base: i64, offset: i32, width: u32) -> Option<u64> {
 // A call can write the result area and the caller can then ignore some
 // fields. Dropping the loads needs only a proof that they cannot trap.
 // The address can escape here, unlike the test for dropping a store.
-pub(in crate::compiler::native) fn plain_read(f: &Function, i: Inst) -> bool {
+pub fn plain_read(f: &Function, i: Inst) -> bool {
     let d = &f.dfg;
     let Data::Load {
         opcode: Op::Load,

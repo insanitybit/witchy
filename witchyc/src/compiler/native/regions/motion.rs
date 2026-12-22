@@ -5,7 +5,7 @@ use super::{
     Data, Field, FieldJoin, Flow, Function, Inst, Op, Regions, Root, Value, ValueDef, clobber,
     crowded_call, cycle::state::Loans, place,
 };
-use crate::compiler::native::{alias, reads};
+use crate::{alias, reads};
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
     ir::{Block, InstBuilder, MemFlagsData},
@@ -13,7 +13,7 @@ use cranelift_codegen::{
 };
 
 #[derive(Default)]
-pub(in crate::compiler::native) struct Counts {
+pub struct Counts {
     pub hoisted: usize,
     pub descriptors: usize,
     pub loads: usize,
@@ -404,7 +404,7 @@ impl Context<'_> {
     }
 }
 
-pub(in crate::compiler::native) fn run(
+pub fn run(
     f: &mut Function,
     flow: &Flow,
     loans: &Loans,

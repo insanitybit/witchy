@@ -3,18 +3,18 @@
 //! tag, then consume it only on the corresponding edge of that call.
 //! Facts have no lifetime beyond the next possible write or reentry.
 use super::{CondCode, Data, Flow, Function, IntCC, Op, Value, ValueDef, reads};
-use crate::compiler::native::{alias::Root, inline::Candidates, regions};
+use crate::{alias::Root, regions};
 use cranelift_codegen::ir::{Block, ExternalName, Inst, MemFlagsData, types::{I8, I64}};
 use cranelift_module::FuncId;
 use std::collections::BTreeMap;
 
 #[derive(Default)]
-pub(in crate::compiler::native) struct Returned {
+pub struct Returned {
     known: BTreeMap<FuncId, Vec<Fact>>,
 }
 
 #[derive(Default)]
-pub(in crate::compiler::native) struct Counts {
+pub struct Counts {
     pub facts: usize,
     pub bounds: usize,
     pub bytes: usize,
@@ -346,7 +346,7 @@ fn retire(
 }
 
 impl Returned {
-    pub(in crate::compiler::native) fn run(
+    pub fn run(
         &mut self, id: FuncId, f: &mut Function, roots: &[(Value, Root)],
         regions: &regions::Regions, budget: &mut usize, counts: &mut Counts,
     ) -> &'static str {
@@ -356,7 +356,7 @@ impl Returned {
         if n > 1536 || f.dfg.num_values() > 4096 || f.dfg.num_blocks() > 384 || f.dfg.ext_funcs.len() > 256 {
             return "size";
         }
-        let consumes = !self.known.is_empty() && Candidates::calls(f).any(|id| self.known.contains_key(&id));
+        let consumes = !self.known.is_empty() && crate::calls(f).any(|id| self.known.contains_key(&id));
         if !publish && !consumes {
             return "no-pair";
         }

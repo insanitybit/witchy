@@ -10386,6 +10386,17 @@ arguments remain supplied evidence. A source elaboration transcript and
 proof connecting the compiler's lowering to those inputs remain open.
 The ordinary compiler and loan comparison use their existing paths.
 
+### Native pass build boundary
+
+The Cranelift IR passes that use only finalized native IR are compiled
+in the internal `witchy-native-passes` crate. The compiler keeps source
+checking, instance selection, proof obligations and target assembly in
+its own crate. The edit profile leaves the pass crate unchanged when a
+type-checker diagnostic changes. The release and edit profiles use the
+same pass implementation and the same selected optimization sequence.
+This boundary changes Rust rebuild dependencies. It does not change
+Witchy's dispatch or loan rules.
+
 ## Build inputs (2026-12-21)
 
 What a build takes in besides Witchy source. The whole design, with build scripts and releases, is

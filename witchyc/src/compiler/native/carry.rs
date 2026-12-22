@@ -53,7 +53,7 @@ fn word(f: &Function, value: Value) -> Value {
     v
 }
 
-pub(super) fn comparison(f: &Function, flag: Value) -> Option<(Value, Value)> {
+pub fn comparison(f: &Function, flag: Value) -> Option<(Value, Value)> {
     let d = &f.dfg;
     let mut i = definition(f, flag)?;
     if let Data::Ternary {
@@ -137,7 +137,7 @@ fn low_word(f: &Function, high: Inst, op: Op, flag: Value) -> Option<Inst> {
     None
 }
 
-pub(super) fn combine(
+pub fn combine(
     f: &mut Function,
     budget: &mut usize,
     mut sites: Option<&mut String>,

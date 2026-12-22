@@ -131,7 +131,7 @@ impl Plan {
     }
 }
 
-pub(in crate::compiler::native) fn run(
+pub fn run(
     f: &mut Function,
     fuel: &mut usize,
     growth: &mut usize,

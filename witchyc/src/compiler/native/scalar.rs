@@ -12,7 +12,7 @@ mod divisors;
 mod relations;
 
 #[derive(Default)]
-pub(super) struct Counts {
+pub struct Counts {
     pub visits: usize,
     pub sites: Option<String>,
     pub reused: usize,
@@ -181,13 +181,13 @@ fn key(f: &Function, i: Inst, checked: bool, conversions: bool) -> Option<Key> {
 // their instructions, including checked traps.
 // A client can supply proven replacements queued for later SSA repair.
 // Apply them at each operand, without recursively chasing replacement chains.
-pub(super) fn same_value(
+pub fn same_value(
     f: &Function, a: Value, b: Value, fuel: &mut usize, resolve: &impl Fn(Value) -> Value,
 ) -> bool {
     same_value_with_budget(f, a, b, fuel, &mut false, resolve)
 }
 
-pub(super) fn same_value_with_budget(
+pub fn same_value_with_budget(
     f: &Function, a: Value, b: Value, fuel: &mut usize, refused: &mut bool,
     resolve: &impl Fn(Value) -> Value,
 ) -> bool {
@@ -363,7 +363,7 @@ impl Pending {
 // the same branch. A cycle only forwards an existing seed. Every external
 // input must pass the client's test and at least one seed must exist.
 // Return None on budget exhaustion so guards can discard pending edits.
-pub(super) fn all_seeds(
+pub fn all_seeds(
     f: &Function, cfg: &cranelift_codegen::flowgraph::ControlFlowGraph, value: Value,
     reachable: impl Fn(ir::Block) -> bool, mut charge: impl FnMut(Inst) -> bool,
     mut accepts: impl FnMut(Value) -> bool,
@@ -485,7 +485,7 @@ fn incoming(f: &Function, flow: &Flow, block: ir::Block, known: &mut [Option<i64
     }
 }
 
-pub(super) fn compare(cc: ir::condcodes::IntCC, bits: u32, a: i64, b: i64) -> Option<bool> {
+pub fn compare(cc: ir::condcodes::IntCC, bits: u32, a: i64, b: i64) -> Option<bool> {
     use ir::condcodes::IntCC::*;
     if bits == 0 || bits > 64 {
         return None;
@@ -616,7 +616,7 @@ fn checked_constant(op: Op, bits: u32, x: u64, y: u64) -> (i64, bool) {
 // Preview a specialized callee without modifying the body. A checked
 // operation has two constant outputs when both operands are known. Its
 // trap is still executed in the inlined body, even for constant failure.
-pub(super) fn preview(f: &Function, i: Inst, known: &mut [Option<i64>]) {
+pub fn preview(f: &Function, i: Inst, known: &mut [Option<i64>]) {
     let Some(k) = key(f, i, true, true) else { return };
     let d = &f.dfg;
     let index = |v: Value| v.as_u32() as usize;
@@ -729,7 +729,7 @@ struct Bounds {
 // left operand's order. Where both operand bits are fixed, agreement
 // of the two extreme results therefore proves the result bit fixed.
 // This describes only the low word and can never discharge a trap.
-pub(super) fn sum_bits(
+pub fn sum_bits(
     (a, x): (u64, u64), (b, y): (u64, u64), subtract: bool,
 ) -> (u64, u64) {
     let (first, last) = if subtract {
@@ -745,7 +745,7 @@ pub(super) fn sum_bits(
 // Each difference has zeros below its first variable bit. Include
 // the other factor's guaranteed trailing zeros before taking the meet.
 // A constant power of two also preserves noncontiguous fixed bits.
-pub(super) fn product_bits((a, x): (u64, u64), (b, y): (u64, u64)) -> (u64, u64) {
+pub fn product_bits((a, x): (u64, u64), (b, y): (u64, u64)) -> (u64, u64) {
     if a == x && a.is_power_of_two() {
         return (b.wrapping_mul(a), y.wrapping_mul(a));
     }
@@ -844,7 +844,7 @@ fn remainder_limit(f: &Function, dividend: Value, product: Value, fuel: &mut usi
     }
     let dividend = f.dfg.resolve_aliases(dividend);
     let [scaled, shift] = operands(f, quotient, Op::Ushr)?;
-    let (multiplier, amount, correction) = super::body::const_div::recipe(divisor);
+    let (multiplier, amount, correction) = crate::recipe(divisor);
     if literal(shift)? != u64::from(amount) {
         return None;
     }
@@ -937,7 +937,7 @@ fn range_root(f: &Function, flow: &Flow, v: Value) -> Value {
 
 // A local bound for post-inline consumers. No pending branch facts
 // cross the query, and exhaustion simply leaves the use unchanged.
-pub(super) fn unsigned_high(f: &Function, v: Value) -> Option<u64> {
+pub fn unsigned_high(f: &Function, v: Value) -> Option<u64> {
     bounds(f, v, 6, &mut 64, None).map(|b| b.hi)
 }
 
@@ -1064,7 +1064,7 @@ fn bounded_compare(f: &Function, k: Key, fuel: &mut usize, joins: Joins<'_>) -> 
 
 // Decide a comparison for one incoming edge without assuming anything
 // about the other predecessors, or moving the producer across the join.
-pub(super) fn edge_outcome(
+pub fn edge_outcome(
     f: &Function, input: Value, cc: ir::condcodes::IntCC, literal: i64, fuel: &mut usize,
 ) -> Option<bool> {
     let range = bounds(f, input, 3, fuel, None)?;
@@ -1134,7 +1134,7 @@ fn safe_flag(f: &Function, flag: Value, fuel: &mut usize, joins: Joins<'_>) -> b
 }
 
 #[cfg(test)]
-pub(super) fn run(
+pub fn run(
     f: &mut Function, flow: &Flow, counts: &mut Counts, left: &mut usize,
     executable: bool, checked: bool,
 ) -> &'static str {
@@ -1143,7 +1143,7 @@ pub(super) fn run(
 
 // Preflight the full region, including variadic arguments and block edges,
 // before committing any decisions. Commit edge edits last, expiring Flow.
-pub(super) fn run_with_loans(
+pub fn run_with_loans(
     f: &mut Function,
     flow: &Flow,
     counts: &mut Counts,
@@ -1662,7 +1662,7 @@ fn narrow_remainder(
 // Unsigned quotient and remainder have the same zero-divisor trap. Keep
 // that trap at the first operation, with its original operands and site.
 // Once it completes, q*y <= x and x - q*y is the exact remainder.
-pub(super) fn remainders(f: &mut Function, budget: &mut usize, mut sites: Option<&mut String>) -> (usize, usize) {
+pub fn remainders(f: &mut Function, budget: &mut usize, mut sites: Option<&mut String>) -> (usize, usize) {
     use cranelift_codegen::cursor::{Cursor, FuncCursor};
     use ir::InstBuilder;
     let size = f.dfg.num_insts();
@@ -2146,7 +2146,7 @@ mod tests {
                 f.layout.append_block(b);
                 let x = f.dfg.append_block_param(b, I64);
                 let y = f.dfg.append_block_param(b, I64);
-                let (factor, shift, correction) = super::super::body::const_div::recipe(divisor);
+                let (factor, shift, correction) = crate::recipe(divisor);
                 let mut p = FuncCursor::new(&mut f).at_bottom(b);
                 let c = p
                     .ins()
@@ -2199,7 +2199,7 @@ mod tests {
             let b = f.dfg.make_block();
             f.layout.append_block(b);
             let input = f.dfg.append_block_param(b, I64);
-            let (factor, shift, correct) = super::super::body::const_div::recipe(divisor);
+            let (factor, shift, correct) = crate::recipe(divisor);
             let mut p = FuncCursor::new(&mut f).at_bottom(b);
             let mask = p.ins().iconst(I64, maximum as i64);
             let x = p.ins().band(input, mask);

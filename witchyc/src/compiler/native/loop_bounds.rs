@@ -359,7 +359,7 @@ fn version(f: &mut Function, head: Block, plan: &mut Plan) {
     }
 }
 
-pub(super) fn run(
+pub fn run(
     f: &mut Function, budget: &mut usize, available: &mut usize, detail: Option<&mut String>,
 ) -> (&'static str, usize) {
     let n = f.dfg.num_insts();

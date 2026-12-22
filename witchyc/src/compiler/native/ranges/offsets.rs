@@ -2,12 +2,12 @@
 //! check may compare the very same SSA values. Replay just the path to a
 //! candidate offset test, using the affine domain of the range pass.
 use super::{Data, Facts, Form, Function, I64, IntCC, Op, SmallVec, Value, ValueDef};
-use crate::compiler::native::alias::Flow;
+use crate::alias::Flow;
 use cranelift_codegen::ir::condcodes::CondCode;
 
 type Comparison = (IntCC, Value, Value);
 
-pub(in crate::compiler::native) struct Offset {
+pub struct Offset {
     addends: [Value; 2],
     limit: Value,
     strict: bool,
@@ -16,7 +16,7 @@ pub(in crate::compiler::native) struct Offset {
 }
 
 impl Offset {
-    pub(in crate::compiler::native) fn new(f: &Function, (cc, a, b): Comparison) -> Option<Self> {
+    pub fn new(f: &Function, (cc, a, b): Comparison) -> Option<Self> {
         use IntCC::*;
         if f.dfg.value_type(a) != I64
             || !matches!(
@@ -48,7 +48,7 @@ impl Offset {
         None
     }
 
-    pub(in crate::compiler::native) fn record(
+    pub fn record(
         &mut self,
         f: &Function,
         (cc, x, y): Comparison,
@@ -60,7 +60,7 @@ impl Offset {
         }
     }
 
-    pub(in crate::compiler::native) fn prove(&self, f: &Function, flow: &Flow) -> Option<bool> {
+    pub fn prove(&self, f: &Function, flow: &Flow) -> Option<bool> {
         if self.path.is_empty() {
             return None;
         }

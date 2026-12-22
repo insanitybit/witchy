@@ -3,10 +3,10 @@
 //! An unconditional first load or an exact typed field establishes
 //! initialization. A plain scalar loan establishes it for a single word,
 //! including when the first use is conditional or in a nested loop.
-pub(in crate::compiler::native) mod state;
+pub mod state;
 
 use super::{Field, Flow, Root, clobber, direct_place};
-use crate::compiler::native::inline::carry_field;
+use crate::carry_field;
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
     ir::{
@@ -17,7 +17,7 @@ use cranelift_codegen::{
 use cranelift_module::FuncId;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(in crate::compiler::native) fn candidate(
+pub fn candidate(
     f: &Function,
     roots: &[(Value, Root)],
     budget: usize,
@@ -57,7 +57,7 @@ pub(super) fn field(f: &Function, flow: &Flow, i: Inst) -> Option<(Value, Field)
     ))
 }
 
-pub(in crate::compiler::native) fn forward(
+pub fn forward(
     f: &mut Function,
     flow: &Flow,
     roots: &[(Value, Root)],
@@ -175,7 +175,7 @@ fn in_frame(f: &Function, flow: &Flow, mut address: Value) -> bool {
     false
 }
 
-pub(in crate::compiler::native) fn word(
+pub fn word(
     f: &mut Function,
     flow: &Flow,
     views: &[(Value, Root)],

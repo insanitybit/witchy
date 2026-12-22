@@ -8,7 +8,7 @@ use cranelift_codegen::ir::{
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) struct Read {
+pub struct Read {
     base: Value,
     offset: i64,
     op: Op,
@@ -20,7 +20,7 @@ pub(super) struct Read {
 // index is a hint. Recompute the complete access at a hit, including
 // extension, width and flags, using the latest value equivalences.
 #[derive(Default)]
-pub(super) struct Available {
+pub struct Available {
     // A nearby payload read can hash to the same bucket as its
     // descriptor. Keep two candidates in the space of one Option.
     recent: [[PackedOption<Inst>; 2]; 32],
@@ -87,18 +87,18 @@ impl Read {
 
 // Only ordinary tagged stores can be cleared by a disjointness proof.
 // All other potential writes and synchronization points kill every region.
-pub(super) fn barrier(f: &Function, i: Inst) -> bool {
+pub fn barrier(f: &Function, i: Inst) -> bool {
     regions::clobber(f.dfg.insts[i].opcode()) || ordered(f, i)
 }
 
-pub(super) fn ordered(f: &Function, i: Inst) -> bool {
+pub fn ordered(f: &Function, i: Inst) -> bool {
     let data = &f.dfg.insts[i];
     let op = data.opcode();
     matches!(op, Op::Debugtrap | Op::SequencePoint)
         || (op.can_load() && data.memflags_data(&f.dfg).is_some_and(|flags| flags.volatile()))
 }
 
-pub(super) fn written_region(f: &Function, i: Inst) -> Option<AliasRegion> {
+pub fn written_region(f: &Function, i: Inst) -> Option<AliasRegion> {
     let Data::Store { flags, .. } = f.dfg.insts[i] else {
         return None;
     };
@@ -189,7 +189,7 @@ fn separate_store(
 // first. An edge entering the block of the second read again must check
 // the entire block, including its tail. Queue terminators separately
 // from the initial partial block, and scan each at most once.
-pub(super) fn stable_between(
+pub fn stable_between(
     f: &Function,
     flow: &Flow,
     start: Inst,

@@ -82,14 +82,14 @@ const MAX_ADDRESS_DEPTH: u8 = 64;
 const MAX_STEPS: u32 = 1_000_000;
 
 /// On unless `WITCHY_NATIVE_ALIAS=0`.
-pub(super) fn enabled() -> bool {
+pub fn enabled() -> bool {
     std::env::var_os("WITCHY_NATIVE_ALIAS").is_none_or(|value| value != "0")
 }
 
 /// The byte offsets in `owners` name direct allocations and, for a shared
 /// parameter only, shared loans. No shared pointer grants exclusive access.
 #[derive(Clone, Debug)]
-pub(super) struct Root {
+pub struct Root {
     pub bytes: u32,
     pub mutable: bool,
     pub owners: BTreeSet<i64>,
@@ -114,10 +114,10 @@ enum Region {
 /// small set keeps its original conservative treatment. In particular,
 /// absence from the loan roots alone says nothing about an argument.
 #[derive(Clone, Copy, Default)]
-pub(super) struct NumericInputs(u64);
+pub struct NumericInputs(u64);
 
 impl NumericInputs {
-    pub(super) fn insert(&mut self, value: Value) {
+    pub fn insert(&mut self, value: Value) {
         self.0 |= 1u64.checked_shl(value.as_u32()).unwrap_or(0);
     }
 
@@ -127,29 +127,28 @@ impl NumericInputs {
 }
 
 /// Why a function was left without regions, or how many accesses it tagged.
-pub(super) type Outcome = std::result::Result<usize, String>;
+pub type Outcome = std::result::Result<usize, String>;
 
 /// Tag every heap access of `function` (after inlining) with its region, or none of them.
-pub(super) struct Flow {
-    pub(super) cfg: ControlFlowGraph,
-    pub(super) domtree: DominatorTree,
+pub struct Flow {
+    pub cfg: ControlFlowGraph,
+    pub domtree: DominatorTree,
     same: Joins,
     canonical: bool,
 }
 
 impl Flow {
-    #[cfg(test)]
-    pub(super) fn new(function: &ir::Function) -> Self {
+    pub fn new(function: &ir::Function) -> Self {
         Self::with_joins(function, true)
     }
 
-    pub(super) fn with_joins(function: &ir::Function, canonical: bool) -> Self {
+    pub fn with_joins(function: &ir::Function, canonical: bool) -> Self {
         Self::control_only(function).with_arguments(function, canonical)
     }
 
     // Late scalar clients have no heap annotation to perform. They
     // only consume equivalences on executable edges, never tagged lanes.
-    pub(super) fn for_scalars(function: &ir::Function) -> Self {
+    pub fn for_scalars(function: &ir::Function) -> Self {
         let mut flow = Self::control_only(function);
         flow.canonical = true;
         flow.refresh_scalar(function, false);
@@ -158,7 +157,7 @@ impl Flow {
 
     // The control graph must already describe this function. Threading
     // leaves no incoming-value facts behind, so build them only here.
-    pub(super) fn with_arguments(mut self, function: &ir::Function, canonical: bool) -> Self {
+    pub fn with_arguments(mut self, function: &ir::Function, canonical: bool) -> Self {
         self.canonical = canonical;
         self.refresh_arguments(function);
         self
@@ -166,19 +165,19 @@ impl Flow {
 
     // Argument edits retain the same terminators and destinations.
     // Heap annotation still needs all predecessors and tagged lanes.
-    pub(super) fn refresh_arguments(&mut self, function: &ir::Function) {
+    pub fn refresh_arguments(&mut self, function: &ir::Function) {
         self.refresh(function, false, false);
     }
 
     // Scalar and guard consumers only query reachable equivalences.
     // Rebuild control facts first if any successor changed.
-    pub(super) fn refresh_scalar(&mut self, function: &ir::Function, edges_changed: bool) {
+    pub fn refresh_scalar(&mut self, function: &ir::Function, edges_changed: bool) {
         self.refresh(function, edges_changed, true);
     }
 
     // Column compaction reads the CFG and current edge operands directly.
     // Drop stale equivalences until the argument edits have finished.
-    pub(super) fn refresh_control(&mut self, function: &ir::Function) {
+    pub fn refresh_control(&mut self, function: &ir::Function) {
         self.same.clear();
         self.cfg.compute(function);
         self.domtree.compute(function, &self.cfg);
@@ -187,7 +186,7 @@ impl Flow {
     // Only consumers that skip unreachable blocks can discard their
     // incoming values. Keep every predecessor for heap annotation and
     // for the original guard walk when dominator reasoning is disabled.
-    pub(super) fn refresh(&mut self, function: &ir::Function, edges_changed: bool, reachable_only: bool) {
+    pub fn refresh(&mut self, function: &ir::Function, edges_changed: bool, reachable_only: bool) {
         if edges_changed {
             self.refresh_control(function);
         } else {
@@ -197,7 +196,7 @@ impl Flow {
     }
 
     // Control-only clients cannot query incoming-value equivalences.
-    pub(super) fn control_only(function: &ir::Function) -> Self {
+    pub fn control_only(function: &ir::Function) -> Self {
         let cfg = ControlFlowGraph::with_function(function);
         let domtree = DominatorTree::with_function(function, &cfg);
         Self { cfg, domtree, same: Joins::default(), canonical: false }
@@ -206,13 +205,13 @@ impl Flow {
     // Value numbering can replace the incoming definition after the
     // forwarding map was built. Resolve that replacement at the point
     // of use. Argument or successor edits still require a refresh.
-    pub(super) fn resolved(&self, f: &ir::Function, value: Value) -> Value {
+    pub fn resolved(&self, f: &ir::Function, value: Value) -> Value {
         let v = f.dfg.resolve_aliases(value);
         let root = self.invariant(v);
         if root == v || !self.canonical { root } else { f.dfg.resolve_aliases(root) }
     }
 
-    pub(super) fn invariant(&self, mut value: Value) -> Value {
+    pub fn invariant(&self, mut value: Value) -> Value {
         for _ in 0..if self.canonical { 1 } else { 16 } {
             let Some(next) = self.same.one[value].expand() else { break };
             value = next;
@@ -222,12 +221,12 @@ impl Flow {
 }
 
 #[cfg(test)]
-pub(super) fn annotate(function: &mut ir::Function, roots: &[(Value, Root)]) -> Outcome {
+pub fn annotate(function: &mut ir::Function, roots: &[(Value, Root)]) -> Outcome {
     annotate_with(function, roots, &[], NumericInputs::default(), &Flow::new(function))
 }
 
 #[cfg(test)]
-pub(super) fn annotate_with(
+pub fn annotate_with(
     function: &mut ir::Function,
     roots: &[(Value, Root)],
     views: &[(Value, Root)],
@@ -237,7 +236,7 @@ pub(super) fn annotate_with(
     annotate_fields(function, roots, views, numbers, flow, Some(&Regions::default()), false)
 }
 
-pub(super) fn annotate_fields(
+pub fn annotate_fields(
     function: &mut ir::Function,
     roots: &[(Value, Root)],
     views: &[(Value, Root)],
@@ -385,7 +384,7 @@ pub(super) fn annotate_fields(
 /// the incoming record bytes, never disjointness between payloads. Reuse
 /// the address walk and its limits even if some unrelated read prevented
 /// whole-function region tagging.
-pub(super) fn outside_records(
+pub fn outside_records(
     function: &ir::Function,
     flow: &Flow,
     roots: &[(Value, Root)],

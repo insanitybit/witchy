@@ -539,12 +539,7 @@ pub(super) fn promote_selected(
     count
 }
 
-fn replace_read(f: &mut ir::Function, i: ir::Inst, value: ir::Value) {
-    let result = f.dfg.first_result(i);
-    f.dfg.clear_results(i);
-    f.dfg.change_to_alias(result, value);
-    f.layout.remove_inst(i);
-}
+use witchy_native_passes::replace_read;
 
 // Inlining can move a local's initialization inside an enclosing loop.
 // Trace demand backwards from reads to the nearest complete assignments.
@@ -593,75 +588,7 @@ fn live_inputs(
     Some(live)
 }
 
-// Thread the latest assignment along each edge. A forward edge to a
-// single-predecessor block can use the assignment directly. Joins and
-// backwards edges receive a block parameter, filled after the walk.
-pub(in crate::compiler::native) fn carry_field(
-    f: &mut ir::Function,
-    entry: ir::Block,
-    initial: ir::Value,
-    incoming: &BTreeMap<ir::Block, usize>,
-    writes: &BTreeMap<ir::Inst, ir::Value>,
-    reads: &BTreeSet<ir::Inst>,
-    live: Option<&BTreeSet<ir::Block>>,
-    mut observers: Option<&mut BTreeMap<ir::Inst, Option<ir::Value>>>,
-) {
-    // An invariant already dominates every reachable use. Do not thread
-    // redundant parameters around the loop or through a jump table.
-    if writes.is_empty() {
-        for &i in reads {
-            replace_read(f, i, initial);
-        }
-        return;
-    }
-    let mut known = BTreeMap::from([(entry, initial)]);
-    let mut parameters = BTreeSet::new();
-    let mut branches = Vec::new();
-    let mut replacements = Vec::new();
-    let dfg = &mut f.stencil.dfg;
-    for block in f.stencil.layout.blocks() {
-        let mut current = live.is_none_or(|set| set.contains(&block)).then(|| {
-            known.get(&block).copied().unwrap_or_else(|| {
-                parameters.insert(block);
-                dfg.append_block_param(block, dfg.value_type(initial))
-            })
-        });
-        for i in f.stencil.layout.block_insts(block) {
-            if let Some(place) = observers.as_mut().and_then(|uses| uses.get_mut(&i)) {
-                *place = current;
-            }
-            if let Some(&value) = writes.get(&i) {
-                current = Some(value);
-            } else if reads.contains(&i) {
-                replacements.push((i, current.expect("initialized field")));
-            }
-            let targets = dfg.insts[i].branch_destination(&dfg.jump_tables, &dfg.exception_tables);
-            if !targets.is_empty()
-                && let Some(current) = current
-            {
-                branches.push((i, current));
-                for target in targets {
-                    let dest = target.block(&dfg.value_lists);
-                    if incoming[&dest] == 1 {
-                        known.insert(dest, current);
-                    }
-                }
-            }
-        }
-    }
-    for (i, value) in branches {
-        for target in
-            dfg.insts[i].branch_destination_mut(&mut dfg.jump_tables, &mut dfg.exception_tables)
-        {
-            if parameters.contains(&target.block(&dfg.value_lists)) {
-                target.append_argument(value, &mut dfg.value_lists);
-            }
-        }
-    }
-    for (i, value) in replacements {
-        replace_read(f, i, value);
-    }
-}
+use witchy_native_passes::carry_field;
 
 #[test]
 fn literal_arguments_require_one_entry_seed_on_every_edge() {

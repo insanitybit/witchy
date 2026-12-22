@@ -1,6 +1,6 @@
 //! Simplify branches and redundant conditional traps after range and alias analysis. All flow facts expire
 //! when pending edits commit. No instruction preceding a branch is moved.
-pub(super) mod returned;
+pub mod returned;
 use super::{alias::Flow, reads};
 use cranelift_codegen::ir::{
     Function, InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::{CondCode, IntCC},
@@ -32,7 +32,7 @@ fn orders(cc: IntCC) -> u8 {
 }
 
 #[derive(Default)]
-pub(super) struct Counts {
+pub struct Counts {
     pub visits: usize,
     pub branches: usize,
     pub removed: usize,
@@ -73,7 +73,7 @@ fn carries_literal(
                 if imm.bits() == bits)))
 }
 
-pub(super) fn simplify(
+pub fn simplify(
     f: &mut Function,
     flow: &Flow,
     counts: &mut Counts,

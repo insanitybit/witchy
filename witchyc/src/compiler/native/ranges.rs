@@ -7,8 +7,8 @@ mod choices;
 mod edges;
 mod offsets;
 mod tables;
-pub(super) use offsets::Offset;
-pub(super) use tables::Tables;
+pub use offsets::Offset;
+pub use tables::Tables;
 use cranelift_codegen::ir::{
     Block, Function, InstructionData as Data, Opcode as Op, Value, ValueDef, condcodes::IntCC, types::I64,
 };
@@ -652,7 +652,7 @@ fn eliminate_with(
 // The index originated at one particular load. The other word must still
 // be a direct, full-width read of the same shared entry descriptor.
 #[derive(Default)]
-pub(super) struct Relations {
+pub struct Relations {
     pub elements: Vec<(Value, u64)>,
     pub fields: Vec<(Value, u32, u64, u64)>,
 }
@@ -680,7 +680,7 @@ impl Relations {
 // Local to this lowering. Recheck both operands at the original trap
 // after inlining. In particular, a previous version of the descriptor
 // length does not establish the current destination extent.
-pub(super) struct Lookup {
+pub struct Lookup {
     pub trap: cranelift_codegen::ir::Inst,
     pub index: Value,
     pub len: Value,
@@ -703,7 +703,7 @@ impl Lookup {
     }
 }
 
-pub(super) fn eliminate_with_tables(
+pub fn eliminate_with_tables(
     f: &mut Function, flow: &super::alias::Flow, mode: &str, descending_budget: &mut usize,
     choice_budget: &mut usize, join_budget: &mut usize, bounds: &[(Value, u64, u64)], call_ranges: bool, tables: &Tables, lookups: &[Lookup],
     relations: &Relations,

@@ -4,7 +4,7 @@
 //! the first subsequent read or refresh on a live outgoing edge.
 use super::super::Regions;
 use super::{Field, Flow, Root, carry_field, clobber, field};
-use crate::compiler::native::alias::{self, NumericInputs};
+use crate::alias::{self, NumericInputs};
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
     ir::{
@@ -16,7 +16,7 @@ use cranelift_module::FuncId;
 use std::collections::{BTreeMap, BTreeSet};
 mod publish;
 
-pub(in crate::compiler::native) struct Loans<'a> {
+pub struct Loans<'a> {
     pub roots: &'a [(Value, Root)],
     pub views: &'a [(Value, Root)],
     pub numbers: NumericInputs,
@@ -27,14 +27,14 @@ pub(in crate::compiler::native) struct Loans<'a> {
 }
 
 impl Loans<'_> {
-    pub(in crate::compiler::native) fn eligible(&self, f: &Function, budget: usize) -> bool {
+    pub fn eligible(&self, f: &Function, budget: usize) -> bool {
         !self.words.is_empty()
             && self.roots.len() <= 16
             && (10..=640).contains(&f.dfg.num_insts())
             && f.dfg.num_insts() <= budget
     }
 
-    pub(in crate::compiler::native::regions) fn selected(&self, base: Value, cell: Field, root: &Root) -> bool {
+    pub(in crate::regions) fn selected(&self, base: Value, cell: Field, root: &Root) -> bool {
         cell.ty == I64
             && cell.start % 8 == 0
             && cell.end <= 512
@@ -144,7 +144,7 @@ impl Accesses {
             for i in f.layout.block_insts(block) {
                 let data = d.insts[i];
                 let op = data.opcode();
-                if crate::compiler::native::reads::ordered(f, i) {
+                if crate::reads::ordered(f, i) {
                     return None;
                 }
                 let event = match data {
@@ -386,7 +386,7 @@ impl Edits {
 }
 
 #[derive(Default)]
-pub(in crate::compiler::native) struct Counts {
+pub struct Counts {
     pub fields: usize,
     pub reads: usize,
     pub refreshes: usize,
@@ -394,7 +394,7 @@ pub(in crate::compiler::native) struct Counts {
     pub exits: usize,
 }
 
-pub(in crate::compiler::native) fn forward(
+pub fn forward(
     f: &mut Function,
     flow: &Flow,
     loans: &Loans,

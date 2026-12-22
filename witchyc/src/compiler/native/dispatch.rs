@@ -251,7 +251,7 @@ impl Choice {
     }
 }
 
-pub(super) fn run(
+pub fn run(
     f: &mut Function,
     budget: &mut usize,
     growth: &mut usize,

@@ -2,7 +2,7 @@
 //! invariant on the header's incoming edges. Only bypass a latch after proving it
 //! finite, effect free and preserving every observed exit value.
 mod stride;
-pub(super) mod unused;
+pub mod unused;
 use super::alias::Flow;
 use cranelift_codegen::{
     ir::{
@@ -12,7 +12,7 @@ use cranelift_codegen::{
 };
 
 #[derive(Default)]
-pub(super) struct Counts {
+pub struct Counts {
     pub calls: Vec<Block>,
     pub visits: usize,
     pub oriented: Vec<Inst>,
@@ -257,7 +257,7 @@ impl Header {
 
 // Use the complete operand census, including unreachable blocks. Validate
 // every incoming arm before editing any argument. Never touch ABI inputs.
-pub(super) fn prune(f: &mut Function, flow: &Flow, block: Block, uses: &mut [u16]) -> usize {
+pub fn prune(f: &mut Function, flow: &Flow, block: Block, uses: &mut [u16]) -> usize {
     let params = f.dfg.block_params(block);
     if !(1..=12).contains(&params.len()) || Some(block) == f.layout.entry_block()
         || !params.iter().any(|v| uses[v.as_u32() as usize] == 0)
@@ -283,7 +283,7 @@ pub(super) fn prune(f: &mut Function, flow: &Flow, block: Block, uses: &mut [u16
 // A forwarded stack address can still appear in an unused latch argument.
 // Compute fresh use counts after removing the invariant columns. Charge the
 // scan, edges and the caller's follow-up promotion to the same module limit.
-pub(super) fn prune_forwarded(
+pub fn prune_forwarded(
     f: &mut Function, flow: &Flow, budget: &mut usize,
 ) -> Option<(usize, usize)> {
     let n = f.dfg.num_insts();
@@ -318,7 +318,7 @@ pub(super) fn prune_forwarded(
 // solely through its own backedge. Treat every use outside the validated
 // columns and scalar whitelist as observable, then propagate demand back
 // through both kinds of definition. Detach dead columns before scalar DCE.
-pub(super) fn dead_cycles(
+pub fn dead_cycles(
     f: &mut Function, flow: &Flow, pure: &[Inst], uses: &mut [u16],
 ) -> usize {
     let d = &f.dfg;
@@ -385,7 +385,7 @@ pub(super) fn dead_cycles(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Columns {
+pub enum Columns {
     All,
     AfterInduction,
     PrivateAddresses,
@@ -393,7 +393,7 @@ pub(super) enum Columns {
 }
 
 #[derive(Default)]
-pub(super) struct ColumnChanges {
+pub struct ColumnChanges {
     pub visits: usize,
     pub removed: usize,
     pub exposed_frame: bool,
@@ -402,7 +402,7 @@ pub(super) struct ColumnChanges {
 // Coalesce columns that agree on every incoming edge. No transitive
 // loop assumption is needed. Even different inputs on successive
 // iterations are fine if both columns carry the same value each time.
-pub(super) fn merge_columns(
+pub fn merge_columns(
     f: &mut Function,
     flow: &Flow,
     remaining: &mut usize,
@@ -649,7 +649,7 @@ fn empty_loop(
     None
 }
 
-pub(super) fn finite(
+pub fn finite(
     f: &mut Function, flow: &Flow, uses: &[u16],
     branches: &mut Vec<(Inst, cranelift_codegen::ir::BlockCall)>,
 ) {
@@ -1005,7 +1005,7 @@ fn orient(
         })
 }
 
-pub(super) fn invert(f: &mut Function, i: Inst) -> bool {
+pub fn invert(f: &mut Function, i: Inst) -> bool {
     use cranelift_codegen::{
         cursor::{Cursor, FuncCursor},
         ir::{InstBuilder, condcodes::IntCC},
@@ -1034,7 +1034,7 @@ pub(super) fn invert(f: &mut Function, i: Inst) -> bool {
     true
 }
 
-pub(super) fn run(
+pub fn run(
     placement: bool,
     carried: bool,
     f: &mut Function,
@@ -1457,49 +1457,6 @@ mod tests {
             } else {
                 assert_eq!(f.display().to_string(), initial);
             }
-            cranelift_codegen::verify_function(&f, &flags).unwrap();
-        }
-    }
-
-    #[test]
-    fn a_forwarded_address_still_requires_a_private_initialized_field() {
-        use crate::compiler::native::inline::{Fields, captures};
-        use cranelift_codegen::ir::{MemFlagsData, StackSlotData, StackSlotKind};
-        let flags = settings::Flags::new(settings::builder());
-        for case in ["private", "different", "escape", "bypass", "budget"] {
-            let mut f = Function::new();
-            f.signature.params.resize(2, AbiParam::new(I64));
-            f.signature.returns.push(AbiParam::new(I64));
-            let [entry, init, join] = std::array::from_fn(|_| {
-                let b = f.dfg.make_block();
-                f.layout.append_block(b);
-                b
-            });
-            let seed = f.dfg.append_block_param(entry, I64);
-            let other = f.dfg.append_block_param(entry, I64);
-            let address = f.dfg.append_block_param(join, I64);
-            let slot = f.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-            let mut c = FuncCursor::new(&mut f).at_bottom(entry);
-            let ptr = c.ins().stack_addr(I64, slot, 0);
-            if case == "bypass" {
-                c.ins().brif(seed, init, &[], join, &[ptr.into()]);
-            } else {
-                c.ins().jump(init, &[]);
-            }
-            c.goto_bottom(init);
-            c.ins().store(MemFlagsData::new(), seed, ptr, 0);
-            let second = if case == "different" { other } else { ptr };
-            c.ins().brif(seed, join, &[ptr.into()], join, &[second.into()]);
-            c.goto_bottom(join);
-            let word = c.ins().load(I64, MemFlagsData::new(), address, 0);
-            c.ins().return_(&[if case == "escape" { address } else { word }]);
-            assert_eq!(captures(&mut f, Fields::Typed, None), 0);
-            let flow = Flow::new(&f);
-            let mut fuel = if case == "budget" { f.dfg.num_insts() } else { 128 };
-            let result = merge_columns(&mut f, &flow, &mut fuel, None, None, Columns::PrivateAddresses);
-            assert_eq!(result.exposed_frame, !matches!(case, "different" | "budget"), "{case}");
-            assert_eq!(result.removed, usize::from(result.exposed_frame));
-            assert_eq!(captures(&mut f, Fields::Typed, None), usize::from(case == "private"), "{case}");
             cranelift_codegen::verify_function(&f, &flags).unwrap();
         }
     }

@@ -1,42 +1,7 @@
 //! Full-width invariant unsigned division via a scaled reciprocal.
 use super::{Binary, Body, InstBuilder, Value};
 
-struct Reciprocal {
-    multiplier: u64,
-    shift: u32,
-    correction: bool,
-}
-
-impl Reciprocal {
-    fn for_divisor(divisor: u64) -> Self {
-        debug_assert!(divisor != 0 && !divisor.is_power_of_two());
-        let shift = divisor.ilog2();
-        let scale = 1u128 << (64 + shift);
-        let divisor = u128::from(divisor);
-        let quotient = scale / divisor;
-        let remainder = scale % divisor;
-
-        // Use the rounded-up reciprocal if its error fits this scale.
-        // Otherwise use one extra bit, reconstructing its high bit in the
-        // emitted quotient with q + (dividend - q) / 2 before shifting.
-        let correction = divisor - remainder >= 1u128 << shift;
-        let multiplier = if correction {
-            quotient * 2 + (remainder * 2) / divisor
-        } else {
-            quotient
-        };
-        Self {
-            multiplier: (multiplier + 1) as u64,
-            shift,
-            correction,
-        }
-    }
-}
-
-pub(in crate::compiler::native) fn recipe(divisor: u64) -> (u64, u32, bool) {
-    let r = Reciprocal::for_divisor(divisor);
-    (r.multiplier, r.shift, r.correction)
-}
+use witchy_native_passes::Reciprocal;
 
 impl Body<'_, '_> {
     pub(super) fn unsigned_constant_division(

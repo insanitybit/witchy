@@ -3,9 +3,9 @@
 use cranelift_codegen::ir::{Function, InstructionData, Opcode, ValueDef};
 
 mod unread;
-pub(super) use unread::plain_read;
+pub use unread::plain_read;
 
-pub(super) fn compact(
+pub fn compact(
     f: &mut Function,
     fuel: &mut usize,
     eliminate: bool,

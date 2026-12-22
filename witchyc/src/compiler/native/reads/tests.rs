@@ -1,5 +1,5 @@
 use super::*;
-use crate::compiler::native::scalar;
+use crate::scalar;
 use cranelift_codegen::{
     cursor::{Cursor, FuncCursor},
     ir::{AbiParam, AliasRegionData, Endianness, InstBuilder, MemFlagsData, Signature, TrapCode, types::I64},

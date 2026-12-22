@@ -1,12 +1,7 @@
 //! Native lowering starts from selected logical instances after source admission.
-mod alias;
-mod reads;
-mod regions;
-mod induction;
+use witchy_native_passes::{alias, carry, dispatch, edges, frames, guards, induction, loop_bounds, ranges, reads, regions, scalar};
 mod effects;
 mod demand;
-mod dispatch;
-mod ranges;
 mod byte_table;
 mod code_cache;
 mod emit;
@@ -15,13 +10,7 @@ mod input;
 mod output;
 mod optimize;
 mod overwrites;
-mod frames;
-mod guards;
-mod edges;
-mod scalar;
 mod thresholds;
-mod carry;
-mod loop_bounds;
 mod word_loops;
 mod late_counts;
 mod tail_calls;

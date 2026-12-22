@@ -3,10 +3,10 @@
 //! After inlining, delay each accessible field until the branch using it.
 //! Both steps preserve the original range, tag and initialization checks.
 use super::{Block, Data, Function, Inst, Op, Value, ValueDef, direct_place};
-use crate::compiler::native::reads;
+use crate::reads;
 use cranelift_codegen::ir::MemFlagsData;
 
-pub(in crate::compiler::native) struct Take {
+pub struct Take {
     pub handle: Value,
     pub address: Value,
     pub last: Value,
@@ -78,7 +78,7 @@ fn separate(f: &mut Function, take: &Take) -> Option<usize> {
     None
 }
 
-pub(in crate::compiler::native) fn prepare(f: &mut Function, takes: &[Take], budget: &mut usize) -> usize {
+pub fn prepare(f: &mut Function, takes: &[Take], budget: &mut usize) -> usize {
     let mut separated = 0;
     for take in takes {
         let Some(remaining) = budget.checked_sub(48) else { break };
@@ -125,7 +125,7 @@ fn conditional(f: &Function, start: Inst, arm: Block, incoming: &[u8], budget: &
     None
 }
 
-pub(in crate::compiler::native) fn place(f: &mut Function, budget: &mut usize) -> usize {
+pub fn place(f: &mut Function, budget: &mut usize) -> usize {
     let d = &f.dfg;
     let n = d.num_insts();
     if !(10..=2048).contains(&n)

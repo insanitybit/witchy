@@ -43,7 +43,7 @@ impl Pressure {
     }
 }
 
-pub(in crate::compiler::native) fn run(
+pub fn run(
     f: &mut Function,
     roots: &[(Value, Root)],
     budget: &mut usize,
