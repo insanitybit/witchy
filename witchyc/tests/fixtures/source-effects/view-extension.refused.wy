@@ -1,0 +1,23 @@
+import console
+dyn trait Read:
+    fn step(self: &Self) -> U64 suspends
+    fn ask(self: &Self) -> U64 noalloc noreentry
+trait ReadExt: Read:
+    fn reply(self: &Self) -> U64:
+        return self.ask()
+impl<T: Any + Read> ReadExt for T
+type Memory:
+    n: U64
+impl Read for Memory:
+    fn step(self: &Memory) -> U64:
+        self.n + 1
+    fn ask(self: &Memory) -> U64:
+        self.n
+fn get<T: Any + Read>(r: &T) -> U64:
+    return r.ask()
+fn through(r: &dyn Read) -> U64 noalloc noblock noreentry:
+    nosuspend:
+        return r.reply()
+fn main(console: Console<Write>):
+    let m = Memory(42)
+    console.print_int(through(&m))

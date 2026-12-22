@@ -40,6 +40,15 @@ pub(super) struct Facts {
 }
 
 impl Facts {
+    /// The generated view method copies the trait signature. Its body
+    /// enumerates today's implementers, which cannot strengthen the
+    /// promise to a caller of the interface. Associated constants have
+    /// no receiver and static extension helpers have their own owner.
+    pub(super) fn interface_flags(&self, f: &Function) -> Option<u8> {
+        (f.name.starts_with("Dyn#") && matches!(f.params.first(), Some(Ty::Borrow { .. })))
+            .then_some(!self.excludes & 7)
+    }
+
     pub(super) fn of(f: &crate::ast::Function, predicates: &[super::impls::Predicate]) -> Self {
         let callbacks = f.callback_effects.iter().map(|(name, flags)| {
             let i = f.generics.iter().position(|n| n == name).expect("lifted callback parameter");
@@ -417,8 +426,9 @@ pub(super) fn check(program: &mut Program) -> Result<Quiet> {
             let inherited = analysis.program.effects[m].excludes;
             analysis.program.effects[h].excludes |= inherited;
         }
-        analysis.direct = analysis.program.functions.iter().map(|f|
-            super::execution::direct_flags(&analysis.program.types, &f.body)).collect();
+        analysis.direct = analysis.program.functions.iter().zip(&analysis.program.effects).map(|(f, facts)|
+            super::execution::direct_flags(&analysis.program.types, &f.body)
+                | facts.interface_flags(f).unwrap_or(0)).collect();
         for (i, f) in analysis.program.functions.iter().enumerate() {
             if let Some((base, _)) = f.name.split_once("$case$") && let Some(&id) = analysis.by_name.get(base) {
                 let inherited = analysis.program.effects[id as usize].excludes;

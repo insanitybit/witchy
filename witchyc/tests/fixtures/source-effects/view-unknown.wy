@@ -1,0 +1,9 @@
+import console
+import "parts/unspecified.wy"
+
+fn through(r: &dyn Read) -> U64:
+    nosuspend:
+        return get(r)
+fn main(console: Console<Write>):
+    let m = Memory(42)
+    console.print_int(through(&m))

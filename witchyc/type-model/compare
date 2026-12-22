@@ -20,7 +20,7 @@ grep '^box-v1 ' "$dir/box-test" >"$dir/box-rust"
 test "$(wc -l <"$dir/box-lean")" -eq 2048
 diff -u "$dir/box-lean" "$dir/box-rust"
 echo 'box-v1 2048 comparisons agree'
-"$lean_bin/lean" witchyc/type-model/Effects.lean
+"$lean_bin/lean" -R witchyc/type-model -o "$dir/Effects.olean" witchyc/type-model/Effects.lean
 "$lean_bin/lean" -R witchyc/type-model -o "$dir/Origin.olean" witchyc/type-model/Origin.lean
 "$lean_bin/lean" -R witchyc/type-model -o "$dir/View.olean" witchyc/type-model/View.lean
 printf '%s\n' 'import View' 'def main := View.printGrid' >"$dir/RunView.lean"
@@ -30,6 +30,14 @@ grep '^view-v1 ' "$dir/view-test" >"$dir/view-rust"
 test "$(wc -l <"$dir/view-lean")" -eq 128
 diff -u "$dir/view-lean" "$dir/view-rust"
 echo 'view-v1 128 comparisons agree'
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Permissions.olean" witchyc/type-model/Permissions.lean
+printf '%s\n' 'import Permissions' 'def main := Permissions.printGrid' >"$dir/RunPermissions.lean"
+LEAN_PATH="$dir" "$lean_bin/lean" --run "$dir/RunPermissions.lean" >"$dir/permissions-lean"
+t/test rust --incremental --lib compiler::execution::interface_evidence::grid -- --ignored --exact --nocapture >"$dir/permissions-test" || { cat "$dir/permissions-test"; exit 1; }
+grep '^permission-v1 ' "$dir/permissions-test" >"$dir/permissions-rust"
+test "$(wc -l <"$dir/permissions-lean")" -eq 512
+diff -u "$dir/permissions-lean" "$dir/permissions-rust"
+echo 'permission-v1 512 comparisons agree'
 "$lean_bin/lean" witchyc/type-model/Rows.lean
 "$lean_bin/lean" --run witchyc/type-model/Refinement.lean >"$dir/refine-lean"
 t/test rust --incremental --lib compiler::traits_tests::refinement_grid -- --ignored --exact --nocapture >"$dir/refine-test" || { cat "$dir/refine-test"; exit 1; }

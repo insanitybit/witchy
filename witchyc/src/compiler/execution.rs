@@ -3,7 +3,7 @@
 use super::{
     caps, files,
     instances::Plan,
-    logical_body::{Expr, InstanceCall, Pointee, Stmt, Ty, Value, WorkerOp, WorkerTarget},
+    logical_body::{Expr, FunctionId, InstanceCall, Pointee, Stmt, Ty, Value, WorkerOp, WorkerTarget},
     logical_place::{Place, Projection},
     logical_visit::Visit,
     operations::{BoxOp as B, StorageOp},
@@ -119,6 +119,7 @@ fn inspect_file(
         })?;
         let (syntax, logical) = checked.into_parts();
         let held = caps::footprint(&logical, caps::main_grant(&syntax));
+        let interfaces = interface_permissions(&logical);
         let goals = super::source_vc::prepare_with_sites(&logical)?;
         let catalog = super::proof_reach::Catalog::of(&source, &syntax, &logical.functions, &logical.effects);
         let plan = super::instances::prepare(logical)?;
@@ -130,7 +131,7 @@ fn inspect_file(
         if let Some(p) = traps::Promises::prepare(&plan) {
             p.check(&proved, &sites)?;
         }
-        Ok(report(&plan, &held, &proved, &sites, check))
+        Ok(report(&plan, &held, &interfaces, &proved, &sites, check))
     })();
     if let Some(session) = session.as_mut() {
         if result.is_err() {
@@ -532,7 +533,9 @@ pub(super) fn check_selected<'a>(
     let mut flags = vec![0u8; bodies.len()];
     for (g, ids) in members.iter().enumerate() {
         for &i in ids {
-            flags[g] |= direct[i];
+            let f = bodies[i];
+            let permitted = facts[f.definition.0 as usize].interface_flags(f);
+            flags[g] |= direct[i] | permitted.unwrap_or(0);
             for &j in &edges[i] { flags[g] |= flags[groups[j]]; }
         }
     }
@@ -547,12 +550,20 @@ pub(super) fn check_selected<'a>(
     Ok(())
 }
 
+// The report runs after specialization. Keep just the relevant method
+// permissions while the logical program still owns the source facts.
+fn interface_permissions(program: &super::logical_body::Program) -> BTreeMap<FunctionId, u8> {
+    program.functions.iter().zip(&program.effects).filter_map(|(f, facts)|
+        facts.interface_flags(f).map(|flags| (f.definition, flags))).collect()
+}
+
 // Tarjan numbers callees before their callers. Compute the closure once per
 // recursive group. A breadth-first traversal then chooses shortest witnesses
 // and stops as soon as every reachable effect has been explained.
 fn report(
     plan: &Plan,
     held: &caps::Footprint,
+    interfaces: &BTreeMap<FunctionId, u8>,
     proved: &BTreeSet<u32>,
     sites: &super::scalar_vc::SiteMap,
     check: Option<(&str, Promise)>,
@@ -572,6 +583,13 @@ fn report(
                 deferred: BTreeSet::new(),
             };
             l.block(&i.function.body);
+            if let Some(&flags) = interfaces.get(&i.definition) {
+                let method = "dynamic method permission";
+                if flags & 1 != 0 { l.record(Effect::RuntimeAllocation, method); }
+                if flags & 2 != 0 { l.record(Effect::Block, method); }
+                if flags & 4 != 0 { l.record(Effect::Reenter, method); }
+                if i.function.suspends { l.record(Effect::Suspend, method); }
+            }
             let reasons = traps::local_reasons(i, proved, sites);
             for r in reasons.split(", ").filter(|s| !s.is_empty()) {
                 l.add(format!("trap {r}"), r);
@@ -683,6 +701,9 @@ fn report(
 }
 
 #[cfg(test)]
+mod interface_evidence;
+
+#[cfg(test)]
 mod tests {
     fn inspect(source: &str) -> String {
         checked(source, None).unwrap()
@@ -691,10 +712,12 @@ mod tests {
         let syntax = crate::compiler::parse(source).unwrap();
         let logical = crate::compiler::check::program(&syntax).unwrap();
         let held = super::caps::footprint(&logical, super::caps::main_grant(&syntax));
+        let interfaces = super::interface_permissions(&logical);
         let plan = crate::compiler::instances::prepare(logical).unwrap();
         super::report(
             &plan,
             &held,
+            &interfaces,
             &Default::default(),
             &Default::default(),
             check,

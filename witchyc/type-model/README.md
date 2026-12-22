@@ -92,6 +92,17 @@ of each filtered effect. The model assumes resolved dependencies and
 leaves primitive classification, fixed point construction, elaboration,
 cleanup and lowering open.
 
+`Permissions.lean` checks a borrowed view against the permissions of
+the selected method. It proves that a conforming implementation trace
+fits an accepted caller, including through a forwarding helper. The
+proof assumes that the implementation honors its declaration. The
+`permission-v1` comparison varies the method and caller promises in
+bits 0–2 and 3–5 (noalloc, noblock, noreentry). Bits 6–7 select a direct
+call, a generic helper, a static extension or a shared method of a mixed
+interface. Bit 8 allows the method to suspend. All callers enter a
+`nosuspend` block. On acceptance the comparison also checks the four
+reported guarantees of the selected caller.
+
 `SizeModel.branch_sound` derives definedness in the selected arm from
 definedness under each arm's guard. `infer_unique` proves uniqueness
 for a successful inversion of one nonnegative affine length. General

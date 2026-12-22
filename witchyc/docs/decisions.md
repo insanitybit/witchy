@@ -9368,6 +9368,17 @@ once and retain the array's loans. This lets a list of borrowed rules
 use the same helper as an individual rule, including through a closure.
 The separate rules for reborrowing a unique slot still apply.
 
+## Effects through borrowed dynamic views (2026-12-22)
+
+Check a caller against the declared permissions of the method it uses.
+An implementation can be quieter than its signature. Adding another
+conforming implementation must preserve the caller's guarantees. Include
+the method's permissions in generic summaries, selected calls and both
+target reports. This also covers static extensions that call through
+the view. Check each implementation independently against the declaration.
+The [source fixtures](../tests/fixtures/source-effects) include a quiet
+implementation behind an interface that makes no promises.
+
 ## Associated scalar constants (2026-12-20)
 
 A trait can declare required and overridable U64 and Bool constants.

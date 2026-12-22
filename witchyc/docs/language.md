@@ -505,6 +505,14 @@ a type parameter, rely only on the promises the bound makes available.
 For example, a callback parameter with no promise could allocate, even
 if today's callers all supply functions that do arithmetic alone.
 
+The same rule applies to a [borrowed dynamic view](../tests/fixtures/source-effects/view-promises.wy).
+Each method has its own promises. Passing the view through a generic
+helper or a static extension preserves those limits. A call on a
+[concrete receiver](../tests/fixtures/source-effects/view-concrete.wy)
+can have stronger guarantees. In an effect report, `dynamic method
+permission` marks an effect the interface allows even when every current
+implementation happens to avoid it.
+
 Run `witchyc native-effects FILE` for the local native target or
 `witchyc wasm-effects FILE` for Wasm. Both commands list each reachable specialization, the
 authority its parameters can carry, and a shortest call path to each modeled

@@ -1,0 +1,11 @@
+import console
+import "parts/promised.wy"
+
+fn apply(n: U64, call: fn(U64) -> U64 nosuspend noalloc noblock noreentry) -> U64 noalloc noblock noreentry:
+    return call(n)
+fn through(r: &dyn Read) -> U64 noalloc noblock noreentry:
+    nosuspend:
+        return apply(2, fn(n: U64) -> U64: get(r) + n)
+fn main(console: Console<Write>):
+    let m = Memory(40)
+    console.print_int(through(&m))
