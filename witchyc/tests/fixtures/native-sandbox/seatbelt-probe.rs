@@ -12,6 +12,10 @@ static witchy_entry_grants: u64 = cfg!(console) as u64;
 #[unsafe(no_mangle)]
 static witchy_launch_plan: [u8; 1] = [0];
 
+/// The probe calls the system itself, as C code would, so it has a profile.
+#[unsafe(no_mangle)]
+static witchy_foreign_code: u8 = 1;
+
 #[unsafe(no_mangle)]
 static witchy_secret_slots: u8 = 0;
 

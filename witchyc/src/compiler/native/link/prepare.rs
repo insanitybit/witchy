@@ -53,10 +53,13 @@ pub fn prepare(out: &Path, archive: &Path) -> io::Result<()> {
         ("directory", slots::DIRECTORY),
     ] {
         let zero = slots::ZERO;
+        // An object with C code never takes a prelinked image, so the flag the
+        // runtime reads is always zero in one.
         let source = format!(
             ".text\n.p2align 4\n.globl _witchy_entry_status\n_witchy_entry_status:\n.space {code}\n\
              .const\n.p2align 4\n.globl _witchy_entry_grants\n_witchy_entry_grants:\n.quad 0\n\
              .globl _witchy_launch_plan\n_witchy_launch_plan:\n.space {}\n\
+             .globl _witchy_foreign_code\n_witchy_foreign_code:\n.byte 0\n\
              .globl _witchy_application_storage\n.zerofill __DATA,__bss,_witchy_application_storage,{zero},4\n",
             data - 8
         );

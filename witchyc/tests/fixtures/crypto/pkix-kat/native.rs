@@ -4,6 +4,9 @@
 static witchy_crypto_requirements: u8 = 0;
 
 #[unsafe(no_mangle)]
+static witchy_foreign_code: u8 = 0;
+
+#[unsafe(no_mangle)]
 static witchy_entry_grants: u64 = 0;
 #[unsafe(no_mangle)]
 static witchy_launch_plan: u8 = 0;

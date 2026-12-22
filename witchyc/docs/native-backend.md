@@ -645,8 +645,14 @@ and [seccomp](https://docs.kernel.org/userspace-api/seccomp_filter.html).
 
 ### macOS ARM64
 
-The linked executable installs a deny-by-default Seatbelt profile in process,
-built from the grants. It allows the granted roots and files (paths taken
+A program with a package's C code installs a deny-by-default Seatbelt profile in
+process, built from the grants. Checked Witchy code reaches only what its
+capabilities name, so a program without C code installs none by default: the
+profile takes milliseconds of each launch. `[launch] seatbelt = true` or `false`
+in the manifest chooses for either kind. A build without a manifest takes the default.
+The stream checks and descriptor cleanup below apply to every program.
+
+The profile allows the granted roots and files (paths taken
 from the held descriptors), outbound connections when `Net` is granted (the
 endpoint list is checked in-process at connect), and binding when `Listener` is
 granted. Everything else is denied. A program granted `Exec` installs no
@@ -658,7 +664,7 @@ terminal for writing and verifies that it is the same terminal. For a duplex
 redirection, use a write-only pipe such as `./scalar --output | cat`.
 
 This uses the deprecated standalone custom-profile interface, tested on macOS
-27.2.1 with SDK 27.0. If the interface or required descriptor cleanup fails,
+27.2.1 with SDK 27.0. If a wanted profile or the descriptor cleanup fails,
 startup refuses execution. Apple's entitlement-based App Sandbox has different
 defaults. Seatbelt controls resources through its own policy hooks. Darwin
 memory allocation is available to the trusted runtime, with Witchy's checked

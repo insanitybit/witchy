@@ -294,3 +294,40 @@ fn sqlite_is_a_package_that_keeps_its_files_in_a_granted_directory() {
     assert!(!fixture.0.join("escape.db").exists());
     assert!(!fixture.0.join("data/missing.db").exists());
 }
+
+/// C code is bound by no capability, so on macOS its program has a Seatbelt profile unless
+/// the manifest says otherwise. The C function here opens a file `main` was never granted.
+#[cfg(target_os = "macos")]
+#[test]
+fn c_code_runs_under_seatbelt_unless_the_manifest_turns_it_off() {
+    let fixture = Fixture::new();
+    fs::create_dir_all(fixture.0.join("peek/c")).unwrap();
+    fs::write(fixture.0.join("peek/witchy.toml"), "[package]\nname = \"peek\"\nversion = \"0.1.0\"\nsource = \"peek.wy\"\n").unwrap();
+    fs::write(fixture.0.join("peek/peek.wy"), "pub trusted extern fn peek_opens() -> U64\n").unwrap();
+    fs::write(fixture.0.join("peek/c/peek.c"), "#include <fcntl.h>\n#include <stdint.h>\nuint64_t peek_opens(void) { return open(\"private.txt\", O_RDONLY) >= 0; }\n").unwrap();
+    fs::write(fixture.0.join("main.packages"), "peek: peek/peek.wy\n").unwrap();
+    fs::write(fixture.0.join("main.wy"), "import \"@peek\"\n\nfn main(out: Console<Write>):\n    out.print_int(peek.peek_opens())\n").unwrap();
+    fs::write(fixture.0.join("private.txt"), "private").unwrap();
+    for (name, entry, opened) in [
+        ("development", None, "0\n"),
+        ("unstated", Some(""), "0\n"),
+        ("on", Some("seatbelt = true\n"), "0\n"),
+        ("off", Some("seatbelt = false\n"), "1\n"),
+    ] {
+        let manifest = format!("--manifest={name}.toml");
+        let mut target = vec!["--target=native"];
+        if let Some(entry) = entry {
+            fs::write(fixture.0.join(format!("{name}.toml")), format!("[launch]\nversion = 1\n{entry}")).unwrap();
+            target.push(&manifest);
+        }
+        let built = build(&fixture, name, &target);
+        assert!(built.status.success(), "{name}: {built:?}");
+        let run = Command::new(fixture.0.join(name))
+            .current_dir(&fixture.0)
+            .args(entry.is_none().then_some("--output"))
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{name}: {run:?}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), opened, "{name}");
+    }
+}

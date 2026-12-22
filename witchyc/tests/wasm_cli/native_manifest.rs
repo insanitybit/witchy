@@ -872,3 +872,41 @@ fn manifest_identity_binds_a_checked_root() {
     refused(&run(&fixture, "bound", &[]), "data-id");
 }
 
+
+/// Whether macOS confines the running process `pid`.
+fn confined(pid: u32) -> bool {
+    unsafe extern "C" {
+        fn sandbox_check(pid: i32, operation: *const std::ffi::c_char, kind: i32, ...) -> i32;
+    }
+    // SAFETY: with no operation the call takes the process and a zero filter kind.
+    match unsafe { sandbox_check(pid as i32, std::ptr::null(), 0) } {
+        0 => false,
+        1 => true,
+        other => panic!("sandbox_check gave {other}"),
+    }
+}
+
+#[test]
+fn a_program_without_c_code_installs_seatbelt_only_when_its_manifest_asks() {
+    use std::io::{Read, Write};
+    let fixture = Fixture::new();
+    // The program answers one byte, so it is past its launch, then waits for the end of input.
+    let source = "fn main(input: Console<Read>, problem: Stderr):\n    problem.print_int(input.next_byte())\n    problem.print_int(input.next_byte())\n";
+    for (name, entry, expected) in [
+        ("unstated", "", false),
+        ("off", "seatbelt = false\n", false),
+        ("on", "seatbelt = true\n", true),
+    ] {
+        runtime_program(&fixture, name, source, &format!("[launch]\nversion = 1\n{entry}[input]\ninput = {{ stdin = true }}\n[stderr]\nproblem = true\n"));
+        let mut child = Command::new(fixture.0.join(name)).current_dir(&fixture.0)
+            .stdin(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().unwrap();
+        child.stdin.as_mut().unwrap().write_all(b"a").unwrap();
+        let mut first = [0; 3];
+        child.stderr.as_mut().unwrap().read_exact(&mut first).unwrap();
+        let found = confined(child.id());
+        drop(child.stdin.take());
+        assert!(child.wait().unwrap().success(), "{name}");
+        assert_eq!(&first, b"97\n", "{name}");
+        assert_eq!(found, expected, "{name}");
+    }
+}

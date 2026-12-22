@@ -107,9 +107,9 @@ unsafe extern "C" fn rust_eh_personality() -> ! {
 
 mod timers;
 
-/// Whether the program links a package's C code (docs/c-bindings.md), which the Linux
-/// sandbox allows the system calls of a C library such as SQLite.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+/// Whether the program links a package's C code (docs/c-bindings.md). The Linux sandbox
+/// allows it the system calls of a C library such as SQLite, and macOS installs a Seatbelt
+/// profile for it, since no capability binds C code.
 fn foreign_code() -> bool {
     unsafe extern "C" {
         // Read-only data emitted with the entry.
@@ -319,4 +319,6 @@ mod entry {
     static witchy_entry_grants: u64 = 262_144;
     #[unsafe(no_mangle)]
     static witchy_launch_plan: u8 = 0;
+    #[unsafe(no_mangle)]
+    static witchy_foreign_code: u8 = 0;
 }

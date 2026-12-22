@@ -9088,3 +9088,17 @@ there for another form:
   holds on itself is repeated in `r`, and stays.
 
 `compare-allowlist.txt` lists nothing.
+
+## Seatbelt is for programs with C code (2026-12-21)
+
+- **Context:** whoever runs a Witchy program trusts the program, and does not want to trust its
+  dependencies. A Witchy dependency reaches only the capabilities it is given. In a small C program
+  the Seatbelt call alone took about 4.7 ms (median of 60, on a busy M5 Pro), nearly half of the
+  process's life and most of what separates a small `wgrep` search from Blood's.
+- **Decision:** on macOS a launch installs a profile by default only when the program links a
+  package's C code, which no capability binds. `[launch] seatbelt = true` or `false` in the manifest
+  chooses otherwise. A program granted `Exec` still installs none, and `true` is refused beside it.
+- **Decision:** Linux is unchanged. Landlock stays for every program not granted `Exec`: its rules
+  name open directories, and a later layer can only narrow an earlier one.
+- **Given up:** on macOS a compiler or runtime bug in a program without C code is no longer held to
+  the granted roots and endpoints.

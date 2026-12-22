@@ -757,6 +757,18 @@ fn read_manifest(
                 }
             }
             b"test-time" => super::case_time::admit(),
+            // Linux installs its own sandbox whatever this says.
+            b"seatbelt" => {
+                let install = match record.field(1).map(CStr::to_bytes) {
+                    Some(b"on") => true,
+                    Some(b"off") => false,
+                    _ => return fail(),
+                };
+                #[cfg(target_os = "macos")]
+                super::seatbelt::choose(install);
+                #[cfg(target_os = "linux")]
+                let _ = install;
+            }
             b"args" | b"cli-args" => {
                 let parse = |value: Option<&CStr>, max: u64| -> Option<u32> {
                     let bytes = value?.to_bytes();

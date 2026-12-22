@@ -84,6 +84,14 @@ pub(in crate::compiler) fn plan(document: &Document, parameters: &[Parameter], d
         Some(launch) => if let Err(why) = launch_version(launch) { errors.push(why) },
         None => errors.push("a launch manifest starts with `[launch]` and `version = 1`".into()),
     }
+    // Unstated, the runtime decides: macOS installs a profile for a program with C code.
+    if let Some(Value::Bool(install)) = document.get("launch").and_then(|launch| launch.get("seatbelt")) {
+        records.push(vec!["seatbelt".into(), if *install { "on" } else { "off" }.into()]);
+        review.push(format!("on macOS, {} Seatbelt profile, whether or not the program has C code", if *install { "installs a" } else { "installs no" }));
+        if *install && parameters.iter().any(|p| p.ty == "Exec") {
+            errors.push("[launch].seatbelt = true: a program granted Exec installs no profile, since each program it starts would inherit it".into());
+        }
+    }
     // Native path grants never follow a link; `links = false` says so and changes nothing.
     for (key, value) in document.get("paths").into_iter().flatten() {
         if !(key == "links" && *value == Value::Bool(false)) {
@@ -735,6 +743,19 @@ mod tests {
     fn planned(text: &str, parameters: &[Parameter]) -> Result<String, String> {
         plan(&parse(text).map_err(|e| e.to_string())?, parameters, DIGEST)
             .map(|p| String::from_utf8(p.wire).unwrap()).map_err(|e| e.join("\n"))
+    }
+
+    #[test]
+    fn a_manifest_can_choose_the_macos_profile() {
+        let plan = |entry: &str, ty: &str, grant: &str| planned(&format!("[launch]\nversion = 1\n{entry}{grant}"), &[parameter("x", ty)]);
+        let out = |entry: &str| plan(entry, "Console<Write>", "");
+        assert_eq!(out("").unwrap(), "witchy-launch-plan\t1\t00\noutput\nend\n");
+        assert_eq!(out("seatbelt = true\n").unwrap(), "witchy-launch-plan\t1\t00\nseatbelt\ton\noutput\nend\n");
+        assert_eq!(out("seatbelt = false\n").unwrap(), "witchy-launch-plan\t1\t00\nseatbelt\toff\noutput\nend\n");
+        assert!(out("seatbelt = 1\n").unwrap_err().contains("[launch].seatbelt is a Bool"));
+        assert!(out("landlock = false\n").unwrap_err().contains("[launch].landlock"));
+        let exec = "[exec]\nx = \"/usr/bin\"\n";
+        assert!(plan("seatbelt = true\n", "Exec", exec).unwrap_err().contains("granted Exec installs no profile"));
     }
 
     #[test]

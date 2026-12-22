@@ -58,7 +58,10 @@ and parameter mapping that `wasm-grants` reads (`[dirs]`, `[files]`, `[input]`, 
 `[user_caps]`, `[paths]`).
 A manifest adds:
 
-- `[launch] version = 1`, required, the only entry of that section.
+- `[launch] version = 1`, required.
+- `[launch] seatbelt = BOOL`, optional: whether macOS installs a Seatbelt profile. Unstated, it
+  installs one only for a program with a package's C code. `true` is refused beside `Exec`.
+  Linux installs Landlock and seccomp whatever this says.
 - `[flags]`, the declared launch arguments: `NAME = { type = "path" | "fd", required = true,
   secret = BOOL }`. The flag is `--NAME`. Every declared argument is required (an optional one
   would need a default, which version 1 does not have). `secret = true` is a descriptor that
@@ -274,16 +277,16 @@ A manifest-bound executable has no development flag parser. Startup:
 4. Keeps every opened descriptor for the run (directories, files, the exec directory and its
    programs), places input on standard input, and binds secrets through the existing slot
    binder (a secret argument supplies only the descriptor number).
-5. Runs the shared startup checks and installs the sandbox (a Seatbelt profile built from the
-   grants on macOS; Landlock and seccomp on Linux), then enters Witchy code in the same
-   process. No other process is started.
+5. Runs the shared startup checks and installs the sandbox (Landlock and seccomp on Linux; on
+   macOS a Seatbelt profile built from the grants, when the program has one, see below), then
+   enters Witchy code in the same process. No other process is started.
 
 Any refusal exits with status 2 before entry; the kernel closes what was opened.
 Diagnostics name the argument and the reason, never a value.
 
 A directory's rights are the type's: a `Dir<Read>` grant has no writable root, the runtime
-traps a write operation on a read handle, and the sandbox allows writes only under writable
-grants.
+traps a write operation on a read handle, and an installed sandbox allows writes only under
+writable grants.
 `data-only` is the existing host policy: plain ASCII names, no dot components, protected names
 kept from writes.
 

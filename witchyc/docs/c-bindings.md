@@ -41,7 +41,7 @@ The runtime exports one function for C code:
 int64_t witchy_dir_descriptor(uint64_t handle, uint64_t writable);
 ```
 
-It returns a new descriptor for the directory a `&Dir<…>` names, which the caller must close, or -1. Pass `writable` for a `Dir<Write>`. A directory that is not writable refuses it. The sandbox already confines the process to the directories it was granted, so C code reaches no others, whatever paths it tries.
+It returns a new descriptor for the directory a `&Dir<…>` names, which the caller must close, or -1. Pass `writable` for a `Dir<Write>`. A directory that is not writable refuses it. The sandbox already confines the process to the directories it was granted, so C code reaches no others, whatever paths it tries. On macOS that is the Seatbelt profile, which `[launch] seatbelt = false` turns off: C code can then reach everything its user can.
 
 ### Standard streams
 
