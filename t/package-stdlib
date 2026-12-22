@@ -21,7 +21,7 @@ if [ "$mode" = auto ]; then
     mode=--typed
     if [ -n "${WITCHY_WASM_READY_BINDING:-}" ]; then
         mode=--proofs
-    elif [ "$(uname -sm)" = "Darwin arm64" ]; then
+    elif [ "$(uname -sm)" = "Darwin arm64" ] || [ "$(uname -sm)" = "Linux aarch64" ]; then
         binding="$(t/dev-cache-dir proof-checker)/ready-binding.txt"
         if [ -f "$binding" ]; then
             export WITCHY_WASM_READY_BINDING="$binding"

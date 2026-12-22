@@ -1,4 +1,4 @@
-//! Build the native helper that checks proofs with an installed Lean, on macOS ARM64. Run it from
+//! Build the native helper that checks proofs with an installed Lean, on ARM64 macOS or Linux. Run it from
 //! the repository's root. See witchyc/docs/wasm-proof-session-helper.md.
 //!
 //! The helper is `Resident.lean` compiled to C, the Rust adapter `native.rs`, and a runtime of its
@@ -6,9 +6,10 @@
 //! names the helper and its runtime by path and content, and the compiler reads it. The binding is
 //! a record of a build by whoever runs this, not a signature. The Lean SDK is only read.
 mod process;
+#[path = "../../proof-session/system.rs"]
+mod system;
 
 use process::{Scratch, run};
-use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -29,6 +30,7 @@ diagnostic helper that uses the SDK itself and has no binding. The paths must be
 
 const BUILDER: &str = "witchyc/tools/dev/src/proof_checker.rs";
 const ADAPTER: &str = "witchyc/tools/proof-session/native.rs";
+const SYSTEM: &str = "witchyc/tools/proof-session/system.rs";
 const PRELUDE: &str = "witchyc/src/compiler/proof_prelude.lean.in";
 const AUDIT: &str = "witchyc/src/compiler/proof_audit.lean.in";
 const BODY: &str = "witchyc/tools/proof-session-body/Resident.lean";
@@ -75,8 +77,11 @@ fn build(mode: &str, directory: &Path, compiler: &Path, sdk: &Path) -> Result<Pa
     builder.environment = vec![
         ("PATH", "/usr/bin:/bin:/usr/sbin:/sbin".to_owned()),
         ("LEAN_PATH", shown(&builder.sdk.join("lib/lean"))?),
-        ("LEAN_CC", "/usr/bin/clang".to_owned()),
     ];
+    // Lean's Linux SDK has a C compiler of its own.
+    if cfg!(target_os = "macos") {
+        builder.environment.push(("LEAN_CC", "/usr/bin/clang".to_owned()));
+    }
     let parent = canonical(if mode == "shared" { directory } else { directory.parent().ok_or(USAGE)? })?;
     if parent.starts_with(&builder.sdk) || parent.starts_with(&builder.repository) {
         return Err(format!("{}: the checker must be outside the SDK and the source tree", parent.display()));
@@ -121,24 +126,28 @@ impl Builder {
     }
 
     fn sources(&self) -> Vec<&'static str> {
-        if self.packed { vec![BUILDER, BODY, ADAPTER, PRELUDE, AUDIT] } else { vec![BUILDER, PLAIN, ADAPTER, PRELUDE] }
+        if self.packed { vec![BUILDER, BODY, ADAPTER, SYSTEM, PRELUDE, AUDIT] } else { vec![BUILDER, PLAIN, ADAPTER, PRELUDE] }
     }
 
     /// Everything a checker depends on but the SDK's content.
     fn inputs(&self) -> Result<Value> {
         let sources = self.sources().into_iter().map(|path| Ok((path.to_owned(), digest(&self.repository.join(path))?.into()))).collect::<Result<serde_json::Map<_, _>>>()?;
-        let sysroot = canonical(Path::new(text(self.command("/usr/bin/xcrun").arg("--show-sdk-path"))?.trim()))?;
-        let deployment = text(self.command("/usr/bin/sw_vers").arg("-productVersion"))?;
+        let (clang, sysroot, deployment) = if cfg!(target_os = "macos") {
+            let sysroot = canonical(Path::new(text(self.command("/usr/bin/xcrun").arg("--show-sdk-path"))?.trim()))?;
+            (PathBuf::from("/usr/bin/clang"), shown(&sysroot)?, text(self.command("/usr/bin/sw_vers").arg("-productVersion"))?)
+        } else {
+            (self.sdk.join("bin/clang"), String::new(), String::new())
+        };
         Ok(json!({
             "sources": sources,
             "sdk": shown(&self.sdk)?,
             "rustc": shown(&self.rustc)?,
             "rustc_sha256": digest(&self.rustc)?,
             "rustc_version": text(self.command(&self.rustc).arg("-vV"))?,
-            "clang": text(self.command("/usr/bin/clang").arg("--version"))?,
-            "sysroot": shown(&sysroot)?,
+            "clang": text(self.command(clang).arg("--version"))?,
+            "sysroot": sysroot,
             "deployment": deployment.trim(),
-            "shared_cache": shared_cache_uuid()?,
+            "shared_cache": system_libraries()?,
         }))
     }
 
@@ -201,6 +210,7 @@ impl Builder {
         write(&resident, &read(&self.repository.join(if self.packed { BODY } else { PLAIN }))?)?;
         write(&adapter, &read(&self.repository.join(ADAPTER))?)?;
         if self.packed {
+            write(&out.join("system.rs"), &read(&self.repository.join(SYSTEM))?)?;
             // Resident.lean compiles in the copy beside it.
             write(&out.join("proof_audit.lean.in"), &read(&self.repository.join(AUDIT))?)?;
         }
@@ -208,7 +218,10 @@ impl Builder {
         let (shared_cache, sysroot) = (field("shared_cache"), field("sysroot"));
         let command = |program: &Path| {
             let mut command = self.command(program);
-            command.current_dir(out).env("MACOSX_DEPLOYMENT_TARGET", field("deployment"));
+            command.current_dir(out);
+            if cfg!(target_os = "macos") {
+                command.env("MACOSX_DEPLOYMENT_TARGET", field("deployment"));
+            }
             if self.packed {
                 command.env("WITCHY_FIXED_HEADER", &shared_cache);
             }
@@ -251,7 +264,15 @@ impl Builder {
         let libraries = runtime.join("lib/lean");
         let mut link = command(&self.sdk.join("bin/leanc"));
         link.args(["-O2", "-leanshared"]).arg(format!("-Wl,-rpath,{}", shown(&libraries)?)).arg("-L").arg(self.sdk.join("lib"));
-        text(link.args(["-isysroot", &sysroot]).arg("-o").arg(&helper).arg(&generated).arg(out.join("native.o")))?;
+        if !sysroot.is_empty() {
+            link.args(["-isysroot", &sysroot]);
+        }
+        link.arg("-o").arg(&helper).arg(&generated).arg(out.join("native.o"));
+        if cfg!(target_os = "linux") {
+            // Here `-leanshared` names only the library that loads the others.
+            link.args(["-lleanshared_3", "-lleanshared_2", "-lleanshared_1", "-lleanshared", "-lInit_shared"]);
+        }
+        text(&mut link)?;
 
         let mut record = json!({ "inputs": inputs, "sdk_sha256": sdk });
         if self.packed {
@@ -275,7 +296,7 @@ impl Builder {
             check_links(&helper, &libraries, &shown(&libraries)?)?;
             write(&runtime.join("fixed-header.chunked-v1"), "")?;
             let mut source = Vec::new();
-            for (i, path) in [BODY, ADAPTER, AUDIT].into_iter().enumerate() {
+            for (i, path) in [BODY, ADAPTER, AUDIT, SYSTEM].into_iter().enumerate() {
                 if i != 0 {
                     source.push(0);
                 }
@@ -290,7 +311,7 @@ impl Builder {
                 "helper_mode=body-interface-v2".to_owned(),
                 format!("source_sha256={:x}", Sha256::digest(&source)),
                 "trust_policy=selected_readonly_generation_no_concurrent_mutation".to_owned(),
-                format!("darwin_shared_cache_uuid={shared_cache}"),
+                format!("{}{shared_cache}", system::FIELD),
             ];
             if fields.iter().any(|field| field.contains(['\n', '\r'])) {
                 return Err("a path in the binding has a line break".to_owned());
@@ -308,14 +329,14 @@ impl Builder {
         let mut copies = Vec::new();
         for entry in fs::read_dir(self.sdk.join("lib/lean")).map_err(|e| format!("{}: {e}", self.sdk.display()))? {
             let library = entry.map_err(|e| e.to_string())?.path();
-            if library.extension().is_some_and(|x| x == "dylib") {
+            if library.extension().is_some_and(|x| x == LIBRARY) {
                 let copy = libraries.join(library.file_name().unwrap());
                 copy_file(&library, &copy)?;
                 copies.push(copy);
             }
         }
         for copy in copies {
-            check_links(&copy, &libraries, "@loader_path")?;
+            check_links(&copy, &libraries, BESIDE)?;
         }
         Ok(runtime)
     }
@@ -351,48 +372,87 @@ fn reuse_modules(previous: &Previous, runtime: &Path, modules: &Value) -> bool {
 /// A library or the helper may load only system libraries and the runtime's own, which it must
 /// look for in one place.
 fn check_links(file: &Path, libraries: &Path, search: &str) -> Result<()> {
-    let linked = text(Command::new("/usr/bin/otool").arg("-L").arg(file))?;
-    if let Some(library) = unpackaged(&linked, |name| libraries.join(name).is_file()) {
+    let packaged = |name: &str| libraries.join(name).is_file();
+    let (stray, found) = if cfg!(target_os = "macos") {
+        let linked = text(Command::new("/usr/bin/otool").arg("-L").arg(file))?;
+        (macos::unpackaged(&linked, packaged).map(str::to_owned), macos::search_paths(&text(Command::new("/usr/bin/otool").arg("-l").arg(file))?))
+    } else {
+        let listed = text(Command::new("/usr/bin/readelf").args(["-W", "-d"]).arg(file))?;
+        (linux::unpackaged(&listed, packaged).map(str::to_owned), linux::search_paths(&listed))
+    };
+    if let Some(library) = stray {
         return Err(format!("{}: loads {library}, which is not in the runtime", file.display()));
     }
-    let found = search_paths(&text(Command::new("/usr/bin/otool").arg("-l").arg(file))?);
     // A library that loads nothing of the runtime's may have no search path.
-    if found.iter().any(|path| path != search) || (search != "@loader_path" && found.len() != 1) {
+    if found.iter().any(|path| path != search) || (search != BESIDE && found.len() != 1) {
         return Err(format!("{}: unexpected library search paths {found:?}", file.display()));
     }
     Ok(())
 }
 
-/// The first library `otool -L` lists that is neither the system's nor packaged.
-fn unpackaged(linked: &str, packaged: impl Fn(&str) -> bool) -> Option<&str> {
-    linked.lines().skip(1).map(|line| line.trim().split(" (compatibility version").next().unwrap_or_default()).find(|library| {
-        !library.starts_with("/usr/lib/") && !library.starts_with("/System/Library/") && !library.strip_prefix("@rpath/").is_some_and(|name| !name.contains('/') && packaged(name))
-    })
+/// Where Lean's own libraries look for each other. On Linux the first place is `lib`, which
+/// holds no file in a packed runtime: its identity allows none.
+const BESIDE: &str = if cfg!(target_os = "macos") { "@loader_path" } else { "$ORIGIN/..:$ORIGIN" };
+const LIBRARY: &str = if cfg!(target_os = "macos") { "dylib" } else { "so" };
+
+mod macos {
+    use regex::Regex;
+
+    /// The first library `otool -L` lists that is neither the system's nor packaged.
+    pub fn unpackaged(linked: &str, packaged: impl Fn(&str) -> bool) -> Option<&str> {
+        linked.lines().skip(1).map(|line| line.trim().split(" (compatibility version").next().unwrap_or_default()).find(|library| {
+            !library.starts_with("/usr/lib/") && !library.starts_with("/System/Library/") && !library.strip_prefix("@rpath/").is_some_and(|name| !name.contains('/') && packaged(name))
+        })
+    }
+
+    /// The search paths `otool -l` lists.
+    pub fn search_paths(commands: &str) -> Vec<String> {
+        let pattern = Regex::new(r"cmd LC_RPATH\s+cmdsize \d+\s+path (.*?) \(offset").unwrap();
+        pattern.captures_iter(commands).map(|m| m[1].to_owned()).collect()
+    }
 }
 
-/// The search paths `otool -l` lists.
-fn search_paths(commands: &str) -> Vec<String> {
-    let pattern = Regex::new(r"cmd LC_RPATH\s+cmdsize \d+\s+path (.*?) \(offset").unwrap();
-    pattern.captures_iter(commands).map(|m| m[1].to_owned()).collect()
+mod linux {
+    /// What an entry of the dynamic section `readelf -d` prints has between brackets.
+    fn entries<'a>(listed: &'a str, kinds: &'static [&'static str]) -> impl Iterator<Item = &'a str> {
+        listed.lines().filter(move |line| kinds.iter().any(|kind| line.contains(kind))).filter_map(|line| Some(line.split_once('[')?.1.rsplit_once(']')?.0))
+    }
+
+    /// The first library that is neither glibc's nor packaged. From glibc 2.34, which the builder
+    /// requires, `libpthread`, `libdl` and `librt` hold nothing: the identity names the others.
+    pub fn unpackaged(listed: &str, packaged: impl Fn(&str) -> bool) -> Option<&str> {
+        const GLIBC: [&str; 6] = ["libc.so.6", "libm.so.6", "ld-linux-aarch64.so.1", "libpthread.so.0", "libdl.so.2", "librt.so.1"];
+        entries(listed, &["(NEEDED)"]).find(|name| !GLIBC.contains(name) && (name.contains('/') || !packaged(name)))
+    }
+
+    pub fn search_paths(listed: &str) -> Vec<String> {
+        entries(listed, &["(RPATH)", "(RUNPATH)"]).map(str::to_owned).collect()
+    }
 }
 
 /// The exact system libraries: the packed imports hold addresses in them.
-#[cfg(target_os = "macos")]
-fn shared_cache_uuid() -> Result<String> {
-    unsafe extern "C" {
-        fn _dyld_get_shared_cache_uuid(uuid: *mut u8) -> bool;
+fn system_libraries() -> Result<String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::{CStr, c_char, c_int, c_void};
+        unsafe extern "C" {
+            fn gnu_get_libc_version() -> *const c_char;
+            fn dlopen(name: *const c_char, flags: c_int) -> *mut c_void;
+        }
+        let version = unsafe { CStr::from_ptr(gnu_get_libc_version()) }.to_string_lossy();
+        let mut parts = version.split('.').map(|part| part.parse::<u32>().unwrap_or(0));
+        if (parts.next().unwrap_or(0), parts.next().unwrap_or(0)) < (2, 34) {
+            return Err(format!("the proof checker needs glibc 2.34 or later, found {version}"));
+        }
+        // The helper loads it, and this program may not have.
+        const NOW: c_int = 2;
+        if unsafe { dlopen(c"libm.so.6".as_ptr(), NOW) }.is_null() {
+            return Err("libm.so.6 does not load".to_owned());
+        }
     }
-    let mut id = [0u8; 16];
-    if !unsafe { _dyld_get_shared_cache_uuid(id.as_mut_ptr()) } {
-        return Err("the system's shared library cache has no identity".to_owned());
-    }
-    let hex: String = id.iter().map(|byte| format!("{byte:02x}")).collect();
-    Ok([&hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]].join("-"))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn shared_cache_uuid() -> Result<String> {
-    Err("the native proof checker is built only on macOS".to_owned())
+    let mut out = [0; system::LONGEST];
+    let end = system::identity(&mut out).ok_or("the system's libraries have no identity")?;
+    Ok(String::from_utf8_lossy(&out[..end]).into_owned())
 }
 
 /// What a command that succeeds prints.
@@ -446,17 +506,40 @@ mod tests {
         let listed = |library: &str| format!("/x/helper:\n\t/usr/lib/libSystem.B.dylib (compatibility version 1.0.0, current version 1.0.0)\n\t{library} (compatibility version 0.0.0, current version 0.0.0)\n");
         let packaged = |name: &str| name == "libleanshared.dylib";
         for fine in ["@rpath/libleanshared.dylib", "/System/Library/Frameworks/A.framework/A"] {
-            assert_eq!(unpackaged(&listed(fine), packaged), None, "{fine}");
+            assert_eq!(macos::unpackaged(&listed(fine), packaged), None, "{fine}");
         }
         for bad in ["@rpath/other.dylib", "/opt/homebrew/lib/libgmp.dylib", "libleanshared.dylib", "@rpath/../libleanshared.dylib"] {
-            assert_eq!(unpackaged(&listed(bad), packaged), Some(bad));
+            assert_eq!(macos::unpackaged(&listed(bad), packaged), Some(bad));
         }
     }
 
     #[test]
     fn every_search_path_is_found() {
         let commands = "Load command 9\n          cmd LC_RPATH\n      cmdsize 32\n         path /a b/lib (offset 12)\nLoad command 10\n          cmd LC_RPATH\n      cmdsize 32\n         path @loader_path (offset 12)\n";
-        assert_eq!(search_paths(commands), ["/a b/lib", "@loader_path"]);
-        assert!(search_paths("Load command 1\n cmd LC_UUID\n").is_empty());
+        assert_eq!(macos::search_paths(commands), ["/a b/lib", "@loader_path"]);
+        assert!(macos::search_paths("Load command 1\n cmd LC_UUID\n").is_empty());
+    }
+
+    #[test]
+    fn a_linux_library_loads_only_glibc_and_the_runtime() {
+        let listed = |library: &str| format!(" 0x01d (RUNPATH)            Library runpath: [$ORIGIN/..:$ORIGIN]\n 0x001 (NEEDED)             Shared library: [libc.so.6]\n 0x001 (NEEDED)             Shared library: [{library}]\n");
+        let packaged = |name: &str| name == "libleanshared.so";
+        assert_eq!(linux::unpackaged(&listed("libleanshared.so"), packaged), None);
+        for bad in ["libgmp.so.10", "/x/libleanshared.so", "libc++.so.1"] {
+            assert_eq!(linux::unpackaged(&listed(bad), packaged), Some(bad));
+        }
+        assert_eq!(linux::search_paths(&listed("x")), ["$ORIGIN/..:$ORIGIN"]);
+    }
+
+    #[test]
+    fn an_image_is_for_the_libraries_it_was_made_with() {
+        let made = system_libraries().unwrap();
+        let mut out = [0; system::LONGEST];
+        let end = system::identity(&mut out).unwrap();
+        assert!(system::same(made.as_bytes(), &out[..end]));
+        assert!(system::same(b"aa-bb-cc", b"aa-bb"));
+        for other in ["aa-b", "aa-bc", "", "aa-bb-cc-dd"] {
+            assert!(!system::same(b"aa-bb-cc", other.as_bytes()), "{other}");
+        }
     }
 }

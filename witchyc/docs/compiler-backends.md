@@ -158,8 +158,9 @@ published an ELF executable with the expected output after a valid edit.
 
 Linux uses ELF and Landlock plus seccomp. macOS uses Mach-O and Seatbelt.
 Both native targets use 64-bit pointers. Wasm uses 32-bit linear memory and
-host capability imports. The native ready-binding helper is a macOS ARM64
-tool. Linux uses the standalone Lean checker for proof-bearing builds.
+host capability imports. The native ready-binding helper builds on
+ARM64 macOS and Linux. Without one, and on x86-64 Linux, proof-bearing builds
+use the standalone Lean checker.
 
 Two paired Linux timing runs compared `adb7a39` and `4c07aec` with 16 and 32
 samples per workload. The first and second median paired changes were

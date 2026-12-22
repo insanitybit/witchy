@@ -45,31 +45,28 @@ fn parse(text: &str) -> Result<([&str; 7], Option<&str>)> {
         return Err(error("ready binding identity/mode/policy refused"));
     }
     let abi = if packed {
-        let id = lines[8].strip_prefix("darwin_shared_cache_uuid=").unwrap_or("");
-        let valid = id.len() == 36 && id.bytes().enumerate().all(|(i, b)| {
-            if [8, 13, 18, 23].contains(&i) { b == b'-' } else { b.is_ascii_hexdigit() && !b.is_ascii_uppercase() }
-        });
+        let id = lines[8].strip_prefix(system::FIELD).unwrap_or("");
+        let valid = if cfg!(target_os = "macos") {
+            id.len() == 36 && id.bytes().enumerate().all(|(i, b)| if [8, 13, 18, 23].contains(&i) { b == b'-' } else { lower_hex(b) })
+        } else {
+            id.len() == 122 && id.split('-').count() == 3 && id.split('-').all(|part| part.len() == 40 && part.bytes().all(lower_hex))
+        };
         if !valid { return Err(error("invalid fixed-header ABI")); }
         Some(id)
     } else { None };
     Ok((values, abi))
 }
+fn lower_hex(b: u8) -> bool { b.is_ascii_digit() || (b'a'..=b'f').contains(&b) }
+
 // A serialized native closure also depends on the exact system libraries.
-#[cfg(target_os = "macos")]
-fn shared_cache_uuid() -> Option<String> {
-    unsafe extern "C" { fn _dyld_get_shared_cache_uuid(uuid: *mut u8) -> bool; }
-    let mut id = [0u8; 16];
-    if !unsafe { _dyld_get_shared_cache_uuid(id.as_mut_ptr()) } { return None; }
-    let mut text = String::with_capacity(36);
-    use std::fmt::Write;
-    for (i, b) in id.iter().enumerate() {
-        if [4, 6, 8, 10].contains(&i) { text.push('-'); }
-        write!(&mut text, "{b:02x}").ok()?;
-    }
-    Some(text)
+#[path = "../../tools/proof-session/system.rs"]
+mod system;
+/// Whether this process runs with the libraries an image was made with. The helper checks again,
+/// with every library it loads.
+fn same_libraries(made: &str) -> bool {
+    let mut text = [0; system::LONGEST];
+    system::identity(&mut text).is_some_and(|end| system::same(made.as_bytes(), &text[..end]))
 }
-#[cfg(not(target_os = "macos"))]
-fn shared_cache_uuid() -> Option<String> { None }
 
 const VARIABLE: &str = "WITCHY_WASM_READY_BINDING";
 
@@ -102,12 +99,13 @@ impl Binding {
     pub(super) fn load(path: &Path) -> Result<Self> {
         let text = contents(path)?;
         let (v, abi) = parse(&text)?;
-        if abi.is_some() && abi != shared_cache_uuid().as_deref() {
-            return Err(error("Darwin shared cache changed; reinstall the fixed-header checker"));
+        if abi.is_some_and(|made| !same_libraries(made)) {
+            return Err(error("the system libraries changed; reinstall the fixed-header checker"));
         }
         let source = [include_bytes!("../../tools/proof-session-body/Resident.lean").as_slice(), b"\0",
             include_bytes!("../../tools/proof-session/native.rs").as_slice(), b"\0",
-            include_bytes!("proof_audit.lean.in").as_slice()].concat();
+            include_bytes!("proof_audit.lean.in").as_slice(), b"\0",
+            include_bytes!("../../tools/proof-session/system.rs").as_slice()].concat();
         // Existing installed v2 helpers have the same wire and admission checks.
         const SERIAL_V2: &str = "3a03a52e04eff6139819aa3a189794d47418ca7afec1e1320512c07136932ea8";
         const STARTUP_QUEUE_V2: &str = "674bb49b734b8efd17f3c7708ca8e83020defa51864175f93b4d38a17d90df22";
@@ -117,10 +115,11 @@ impl Binding {
         const LOCAL_INVENTORY_QUEUE_V2: &str = "9f0d3379e246a7799793ac586998c544ff371fc5337724e877058f9773f369e0";
         const LOCAL_INVENTORY_EIGHT_WORKER_V2: &str = "01f4d40b730ea927f5b60ca6d9e443afd7a3398f46c24638ecca68a83d368f26";
         const QUEUE_EIGHT_WORKER_V2: &str = "75b35cf56f9f7c6a64cd68f5a0193c4735e5f8f5d58ca075d1383104f62d2c9b";
+        const MACOS_ONLY_V2: &str = "8d0383338f327cf02ee9e1c64881664cb3ac1e67f92c8726fddda07f4d2f1768";
         let current = digest::bytes(&source).map_err(|_| error("ready helper source identity I/O"))? == v[5];
         if !current && !matches!(v[5], SERIAL_V2 | STARTUP_QUEUE_V2 | WAVE_QUEUE_V2 | EIGHT_WORKER_V2
             | REUSABLE_MODULES_V2 | LOCAL_INVENTORY_QUEUE_V2 | LOCAL_INVENTORY_EIGHT_WORKER_V2
-            | QUEUE_EIGHT_WORKER_V2) {
+            | QUEUE_EIGHT_WORKER_V2 | MACOS_ONLY_V2) {
             return Err(error("ready helper source differs from this compiler"));
         }
         Ok(Self { fixed_header: abi.is_some(), path: path.into(), identity: digest::bytes(text.as_bytes()).map_err(|_| error("ready binding identity I/O"))?,
