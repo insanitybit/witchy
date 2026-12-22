@@ -1,1 +1,1 @@
-reached through `&`
+cannot reborrow this `&mut` as mutable: it is reached through `&`, which permits only shared access

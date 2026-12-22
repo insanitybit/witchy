@@ -1748,13 +1748,15 @@ wake races and bounded searches over interleavings.
 They bound input length, and say nothing of the code that calls these functions. The crate
 includes most of the runtime's files to reach these functions, so a file that gains a dependency
 on one not listed in its `lib.rs` stops the crate from building until that file is added. The
-whole run takes about twelve minutes; the slowest harness takes under three.
+whole run takes about fifteen minutes; the slowest harness takes under three.
 
 `tools/native-sandbox-kani` (run the same way; `linux_sandbox.rs` and macOS's `seatbelt.rs` export
 the same symbol, so it has its own crate) checks the three seccomp programs the Linux runtime
 builds, at the point where it would install them: for every grant and every descriptor, the
 program is at most 256 instructions, ends by returning, and every jump lands inside it; a rule
-made by the builder's `syscall` helper has a body no longer than its one-byte skip. It does not
+made by the builder's `syscall` helper has a body no longer than its one-byte skip. It builds
+the x86-64 rules on any host, and takes about four minutes. The files `linux_sandbox.rs` asks
+for a launch's grants are stand-ins in its `lib.rs`, since no proof reaches them. It does not
 check what the programs allow, or that a hand-counted skip lands on the start of the next rule.
 The endpoint and argument harnesses bound their input to ten and seven bytes, so they do not
 reach the length limits those functions also apply (63-byte labels, 253-byte hosts, 4096-byte

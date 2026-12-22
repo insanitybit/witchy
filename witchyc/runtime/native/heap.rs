@@ -431,14 +431,18 @@ fn fill_accepts_a_source_in_the_destination_allocation() {
 #[kani::proof]
 #[kani::unwind(6)]
 fn filling_copies_an_aliased_element_within_the_target() {
-    let original: [u16; 4] = kani::any();
-    let count: usize = kani::any_where(|count| *count <= original.len());
-    let from: usize = kani::any_where(|from| *from < original.len());
-    let mut actual = original;
-    let base = actual.as_mut_ptr();
-    unsafe { witchy_fill_array(base.cast(), count, size_of::<u16>(), base.add(from).cast()); }
-    for (index, word) in actual.into_iter().enumerate() {
-        assert_eq!(word, if index < count { original[from] } else { original[index] });
+    // Each length and source is a case of its own, over any contents: Kani 0.68 reports a
+    // false counterexample for a copy whose length is symbolic.
+    for count in 0..=4 {
+        for from in 0..4 {
+            let original: [u16; 4] = kani::any();
+            let mut actual = original;
+            let base = actual.as_mut_ptr();
+            unsafe { witchy_fill_array(base.cast(), count, size_of::<u16>(), base.add(from).cast()); }
+            for (index, word) in actual.into_iter().enumerate() {
+                assert_eq!(word, if index < count { original[from] } else { original[index] });
+            }
+        }
     }
 }
 
