@@ -1,0 +1,7 @@
+import console
+import "parts/merged.wy"
+
+fn main(c: Console<Write>):
+    let x = One(42)
+    c.print_int(same(&x, 3, 4))
+    c.print_int(reversed(&x, 3, 4))

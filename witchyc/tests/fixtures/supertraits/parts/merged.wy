@@ -1,0 +1,27 @@
+pub trait Select<K>:
+    type Item
+
+pub type One:
+    n: U64
+
+impl Select<U64> for One:
+    type Item = U64
+
+impl Select<Bool> for One:
+    type Item = Bool
+
+pub trait Via<K>: Select<K>:
+    fn look(self: &Self, key: K) -> U64
+
+impl Via<U64> for One:
+    fn look(self: &One, key: U64) -> U64:
+        return self.n
+
+pub fn pair<A, B, T: Via<A, Item = U64> + Select<B, Item = Bool>>(x: &T, a: A, b: B) -> (T as Select<A>).Item:
+    return x.look(a)
+
+pub fn same<A, B, T: Via<A, Item = U64> + Select<B, Item = U64>>(x: &T, a: A, b: B) -> (T as Select<A>).Item:
+    return x.look(a)
+
+pub fn reversed<A, B, T: Select<B, Item = U64> + Via<A, Item = U64>>(x: &T, a: A, b: B) -> (T as Select<A>).Item:
+    return x.look(a)

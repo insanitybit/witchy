@@ -664,6 +664,13 @@ routes to the same `Read<U64>` count once. An alias in the input or
 output must meet its own bounds even when both routes name the same
 underlying type.
 
+When two trait applications become one at a call, their associated
+outputs must agree. For example, if `Via<K>` extends `Select<K>`,
+then `T: Via<A, Item = U64> + Select<B, Item = Bool>` requires
+different keys for `A` and `B`. See [distinct inputs](../tests/fixtures/supertraits/merged-distinct.wy),
+[consistent repeated inputs](../tests/fixtures/supertraits/merged-coincident.wy)
+and a [conflicting generic call](../tests/fixtures/supertraits/merged-forward.refused.wy).
+
 These same premises apply to generic method contracts. The implementation
 can rename a method lifetime in all its uses, including in a `where`
 clause. A transparent alias can spell an input or the receiver of a

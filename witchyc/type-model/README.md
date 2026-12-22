@@ -879,3 +879,42 @@ including the branches on which a cleanup is registered. The theorem
 does not establish that the compiler inserts the right registrations,
 that a Rust host operation meets its contract, or that a real scheduler
 resumes a paused operation. The independent comparison runs offline.
+
+## Instantiation and inherited obligations
+
+[Instantiation](Instantiation.lean) proves how renaming and simultaneous
+substitution compose below lifetime binders. A term needs agreement of
+the two substitutions only on slots in its context. For a formed type,
+substituting the arguments and discharging the substituted premises gives
+the substituted result. Normalization of a transparent alias and equality
+of two such signature parts survive the same change of context at the
+same fuel bound. An example has two nested binders and an outer borrow.
+Binding the borrow to the innermost lifetime loses the required premise.
+
+[Inherited](Inherited.lean) checks a subtle case of this operation. With
+`T: Via<A, Item = U64> + Select<B, Item = Bool>` and a parent
+`Via<K>: Select<K>`, the two outputs belong to different applications
+in the declaration. A caller passing one key for both parameters
+identifies the applications. The conflicting answers must then make the
+call fail. A caller passing equal outputs can reuse the old expansion
+depth. The proof covers arbitrary inheritance paths in well-kinded
+templates, preserves the declaring head and accounts for all equations
+even when substitution changes their order or multiplicity.
+`recheck_iff` characterizes success at the original depth. An actual
+conflict precludes success with any amount of fuel.
+
+[Forward](Forward.lean) checks a generic call against its caller's
+bounds. It requires each head and each equation separately, so two
+paths to one application can supply complementary information. A
+consistent caller cannot supply conflicting outputs. The result
+assumes the typing of input slots, the declared templates and one
+receiver. It leaves concrete implementation selection, body validity
+and translation to separate judgments.
+
+[ForwardGrid](ForwardGrid.lean) reconstructs the forwarding example.
+The `forward-v1` transcript gives the seed and either `refuse` or
+`accept` with the two argument slots and receiver slot in declaration
+order. The [Rust comparison](../src/compiler/premises_tests.rs) reads
+these slots from the checked call and verifies which definition was
+selected. It refuses unexpected error classes. The eight mutations
+change a key, receiver, order, conflict, success, version or row count.

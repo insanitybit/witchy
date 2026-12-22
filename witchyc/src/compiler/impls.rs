@@ -446,8 +446,8 @@ pub(super) fn bound_mismatch(types: &Types, of: Ty, name: &str, actual: Ty, boun
     bound_mismatch_in(types, of, name, actual, bound, None)
 }
 
-/// A declaration can have a known output on a receiver that still
-/// mentions its binders. Render them in that declaration's scope.
+/// A known output can still mention the enclosing declaration's
+/// binders. At a forwarding call these names belong to the caller.
 pub(super) fn bound_mismatch_in(types: &Types, of: Ty, name: &str, actual: Ty, bound: Ty,
     scope: Option<(FunctionId, &[String])>) -> String {
     let shown = |t: Ty| {

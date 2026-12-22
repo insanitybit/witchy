@@ -10895,3 +10895,19 @@ the position of the call in a recursive pair, and a console write
 during disposal. The `source-effects/recursive-*` fixtures check
 execution with a borrowed counter or console and reject a forbidden
 effect or reuse of the guard after a move.
+
+## Recheck inherited equations after substitution (2026-12-22)
+
+Two applications of a trait can have different inputs in a declaration
+and the same input at a call. Compare their equations on the complete
+substituted head. A contradiction still fails through a generic caller.
+Use that caller's scope for the diagnostic when its receiver is abstract.
+The shared module in `supertraits/parts/merged.wy` exercises both orders
+and a call with distinct inputs.
+
+The offline model proves composition under lifetime binders, preservation
+of transparent formation and a criterion for reusing the original
+inheritance depth. Its `forward-v1` comparison reads the actual argument
+slots of a checked call. A proof that a generic caller can supply a bound
+leaves the validity of concrete implementations and their behavior as
+separate obligations.

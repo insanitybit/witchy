@@ -91,3 +91,73 @@ fn closure_grid() {
         }
     }
 }
+
+// Use the actual substituted arguments of the checked call. The
+// caller can identify two requirements, swap them or leave them
+// apart. Its two premises are independently quantified.
+fn forwarded(seed: u32) -> String {
+    let bit = |n: u32| seed & (1u32 << n) != 0;
+    let output = |n| if bit(n) { "Bool" } else { "U64" };
+    let second = if bit(7) { "Via" } else { "Select" };
+    let mut required = [
+        format!("Via<A, Item = {}>", output(0)),
+        format!("{second}<B, Item = {}>", output(1)),
+    ];
+    let mut provided = [
+        format!("Via<X, Item = {}>", output(2)),
+        format!("Via<Y, Item = {}>", output(3)),
+    ];
+    if bit(6) { required.reverse(); }
+    if bit(8) { provided.reverse(); }
+    let (needs, available) = (required.join(" + "), provided.join(" + "));
+    let argument = |n| if bit(n) { "r" } else { "l" };
+    let (left, right) = (argument(4), argument(5));
+    format!("trait Select<K>:
+    type Item
+trait Via<K>: Select<K>:
+    fn read(self: &Self, key: K) -> U64
+fn pair<A, B, T: {needs}>(x: &T, a: A, b: B) -> U64:
+    return Via<A>.read(x, a)
+fn relay<X, Y, Table: {available}>(x: &Table, l: X, r: Y) -> U64:
+    let choice = pair(x, {left}, {right})
+    return choice
+fn main():
+    return
+")
+}
+
+fn checked_arguments(source: &str) -> String {
+    use super::logical_body::{Stmt, Ty, Value};
+    let parsed = super::parse(source).unwrap_or_else(|e| panic!("{}\n{source}", e.message));
+    let program = match super::check::program(&parsed) {
+        Ok(p) => p,
+        Err(e) if e.message.starts_with("`Table` gives ") && e.message.contains(" as its `Item`") => {
+            return "refuse".into();
+        }
+        Err(e) => panic!("{}\n{source}", e.message),
+    };
+    let relay = program.functions.iter().find(|f| f.name == "relay").unwrap();
+    let call = relay.body.iter().find_map(|s| match s {
+        Stmt::Set(i, e) if relay.local_names.get(i).is_some_and(|n| n == "choice") => {
+            let Value::Call(call) = &e.kind else { panic!("expected a call") };
+            Some(call)
+        }
+        _ => None,
+    }).unwrap();
+    assert_eq!(program.functions[call.definition.0 as usize].name, "pair");
+    assert_eq!(call.substitutions.len(), 3);
+    let slots: Vec<_> = call.substitutions.iter().map(|&t| match t {
+        Ty::Param { owner, index } if owner == relay.definition => index.to_string(),
+        _ => panic!("unexpected argument {t:?}\n{source}"),
+    }).collect();
+    format!("accept {}", slots.join(" "))
+}
+
+#[test]
+#[ignore = "offline comparison of inherited equations after substitution"]
+fn forwarded_grid() {
+    for seed in 0..512 {
+        let answer = checked_arguments(&forwarded(seed));
+        println!("forward-v1 {seed} {answer}");
+    }
+}
