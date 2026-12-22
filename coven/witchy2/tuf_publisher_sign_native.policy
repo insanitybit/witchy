@@ -11,11 +11,11 @@
 <standard>/wasm-simd.wy: nothing ; no unchecked ; digest sha384:a7baf13f52cad7a486755f9fbb541759e7f0f833aaee6e91a140c06883cdd9b9a5dab377224483d5afc119b6e8c39548
 <standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:3f8f98a0759f7d9d35837472cd6abf122202d737b238986ca015c75d1813c7c18b2b283a2c3181aa9e5b5ec42fe252d0
 tuf/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62
-tuf/package_paths.wy: nothing ; no unchecked ; digest sha384:3c0680050748344959cca77f4692291a6e8a5b082b5f108e75123af3e991e6fb40914c4655a2fa356e7ff96caef57c14
+tuf/package_paths.wy: nothing ; no unchecked ; digest sha384:b93945cec3fc7ffedb939076fa72459bc448d0998ad02d4ff025a6fc58085202262269f8c3d14825b48ecdc5f481284a
 <standard>/wasm-crypto.wy: nothing ; no unchecked ; digest sha384:7e8c3843a829efecbc029bd8ab2830a753eeab0021272f0a075bce78c72e693add4ce27a3f6996d5f614899830fbf271
 <standard>/wasm-encoding.wy: Allocator ; no unchecked ; digest sha384:2a015630addd180a8edc48c62d6ed0daac49a303f171851a718a2a011db04a23b544e0fbc9ee694ab2c54541e9f6fe88
-tuf/package_record.wy: Allocator ; no unchecked ; digest sha384:a68822fa950d460b30016d5b273d3699a45cf311846562182c8b55fbd294ef4d80b8c32250dc793aa662a9a6c0d9557b
-tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:aea3ecf852b22de8098e74e308fe30aed0ecc836743e140f48bbae897fbc5b6247e1942e6bad0ca6e2639776cf55e5a3
+tuf/package_record.wy: Allocator ; no unchecked ; digest sha384:976fd989471214ba826e13101930689802324defe5544a3550021d4b32c83a9ac8941c2d85287a382e227c9ef1f250d7
+tuf/package_imports.wy: Allocator ; no unchecked ; digest sha384:1b2367a7e083bc25846812a3b665ee57e0e6ce7e4757b5517d636170a9adaf5708c651e203b2076b46c68ce0d5d0f3a6
 tuf/package.wy: Allocator ; no unchecked ; digest sha384:1a74d6912c83952ae6bd29cc986c1a48a284358d312c9b1c93ee48fe2f4ba5aad301f21fee0752e1f8a2b87b428f6589
 tuf/base64url.wy: nothing ; no unchecked ; digest sha384:5a623366b4f3acb1c8a87e409399f21429d5456122cd84673b15ff588cf8f4a0976122d84464e5216d53240462464d2b
 <standard>/wasm-json.wy: Allocator ; no unchecked ; digest sha384:424b279eb0ad03f883bae1a9c8f54a962624f0693cbd56d213cac04a8a7413db8a178352eb1765a8e274f018d9806e49
@@ -35,7 +35,7 @@ tuf/webauthn.wy: nothing ; no unchecked ; digest sha384:ddc36d3d63b0a46678b74391
 tuf/attestations.wy: Allocator ; no unchecked ; digest sha384:1c0b0fa74c1b314f4a201adf85414777680832c472314090869c1fec1510b697a8c3a9df6f6e084d9948f17bf124d11f
 <standard>/wasm-mldsa-signer.wy: Mldsa87Signer ; no unchecked ; digest sha384:3f91bfa47063437c0dba35879b7e294a0fd4ea277d56b6c70eb9da80519c0e745a4cc70f52e94df1d402270f62d12d3c
 <standard>/wasm-args.wy: Allocator, Args ; no unchecked ; digest sha384:61155c4a00e1961059e3c7655d51e664e0d0caa1244764cc4f33cff9bc0791d5f3dea36f827f0d7ddacd85dae376cab7
-<standard>/wasm-fs.wy: Allocator, File<Read>, File<Write> ; no unchecked ; digest sha384:9aab6e3539497962c8a8c8e42f608af26a73cfd580ca957bbc2878b5abe9932f073c60f54f0b21a08d74949bab826c24
+<standard>/wasm-fs.wy: Allocator, File<Read>, File<Write> ; no unchecked ; digest sha384:f878355e6dcf0cdb580ece4079da01fbce309cb580c206eec76b320e59e60032ea923d6c92e183f5be0062d582aed24d
 <standard>/wasm-option.wy: nothing ; no unchecked ; digest sha384:78451d690601eac085a8c2b5a811c30c0052b670bc38478cde183f3bf30d24af68a485adbdd86f968c92eb8dd4f538de
 tuf_publisher_sign_native.wy: Allocator, Args, File<Read>, File<Write>, Mldsa87Signer, Stderr ; no unchecked
 <standard>/wasm-slots.wy: nothing ; no unchecked ; digest sha384:8c209cdd3adc9a08e05ea5fe76b369e6f19f1780ca313ae89e23b25c60515dc84bf053b8d50260694968dd680c81a535

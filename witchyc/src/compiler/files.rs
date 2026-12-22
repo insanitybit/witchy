@@ -24,7 +24,25 @@ pub(super) struct Part {
     /// The package this file belongs to, when it came in through `import "@name"`: what a policy
     /// names it by (`@name`, and `@name/PATH` for its own files), wherever it is on disk.
     pub(super) edges: Vec<(String, u32)>,
+    /// The files its `embed NAME = "path"` lines read.
+    pub(super) embeds: Vec<Embed>,
     package: Option<Package>,
+}
+
+/// A file a source embeds as text. Its contents are in the bundle, as a constant.
+#[derive(Clone, PartialEq)]
+pub(super) struct Embed {
+    /// The path as the line writes it.
+    written: String,
+    identity: PathBuf,
+    pin: String,
+}
+
+impl Part {
+    /// Whether this file, or one it embeds, is the file at `path`.
+    pub(super) fn reads(&self, path: &Path) -> bool {
+        self.identity == path || self.embeds.iter().any(|embed| embed.identity == path)
+    }
 }
 
 /// A package by name: its first file (what `import "@name"` resolved to) and the directory that
@@ -81,7 +99,7 @@ pub(super) fn input_key(parts: &[Part], policy: Option<&str>, checker: Option<&s
         data.extend_from_slice(&(v.len() as u64).to_be_bytes());
         data.extend_from_slice(v);
     };
-    field(b"witchy.input.v1");
+    field(b"witchy.input.v2");
     field(&(parts.len() as u64).to_be_bytes());
     for part in parts {
         field(part.path.as_os_str().as_encoded_bytes());
@@ -89,6 +107,12 @@ pub(super) fn input_key(parts: &[Part], policy: Option<&str>, checker: Option<&s
         field(part.raw.as_bytes());
         field(&(part.imports.len() as u64).to_be_bytes());
         for path in &part.imports { field(path.as_os_str().as_encoded_bytes()); }
+        field(&(part.embeds.len() as u64).to_be_bytes());
+        for embed in &part.embeds {
+            field(embed.written.as_bytes());
+            field(embed.identity.as_os_str().as_encoded_bytes());
+            field(embed.pin.as_bytes());
+        }
         field(&[u8::from(part.package.is_some())]);
         if let Some(package) = &part.package {
             field(package.name.as_bytes());
@@ -361,8 +385,18 @@ impl Part {
         self.path == Path::new(STANDARD_ROOT).join(format!("wasm-{}.wy", name.replace('_', "-")))
             && standard(&self.path).is_some()
     }
+    /// Whether this is the entry of a package with C code.
+    pub(super) fn has_c(&self) -> bool {
+        self.package.as_ref().is_some_and(|package| package.entry == self.identity && package.c_digest().is_some())
+    }
     pub(super) fn package_name(&self) -> Option<&str> { self.package.as_ref().map(|p| p.name.as_str()) }
     pub(super) fn local(&self) -> bool { self.package.is_none() && standard(&self.path).is_none() }
+}
+/// `caps::file_uses` of a bundle, with the packages whose C code it takes.
+pub(super) fn uses(logical: &super::logical_body::Program, main_parameters: usize, parts: &[Part], base: &Path) -> Vec<super::caps::FileUse> {
+    let mut uses = super::caps::file_uses(logical, main_parameters, &names(parts, base));
+    for (used, part) in uses.iter_mut().zip(parts) { used.c = part.has_c(); }
+    uses
 }
 fn declares_c(part: &Part) -> bool {
     part.raw.lines().any(|line| {
@@ -398,6 +432,108 @@ fn package_c_pin(source: &str, c: &str) -> Result<String, String> {
     bytes.extend_from_slice(&(c.len() as u64).to_be_bytes());
     bytes.extend_from_slice(c.as_bytes());
     super::proof_digest::pin(&bytes).map_err(|e| e.to_string())
+}
+
+/// `embed NAME = "path"`, without its line ending. None for any other line.
+fn embed_line(line: &str) -> Option<Result<(&str, &str), &'static str>> {
+    let rest = line.strip_prefix("embed ")?;
+    let parsed = rest.split_once(" = \"").and_then(|(name, path)| Some((name, path.strip_suffix('"')?)));
+    Some(match parsed {
+        Some((name, path)) if name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            && !path.is_empty() && !path.contains(['"', '\\', '\0']) => Ok((name, path)),
+        _ => Err("an embedded file is written `embed NAME = \"relative/path\"`"),
+    })
+}
+
+/// A line that can come before a file's `embed` lines, or between them.
+fn header_line(line: &str) -> bool {
+    line.is_empty() || line.starts_with("//") || line.starts_with("from ") || line.starts_with("import ") || line.starts_with("embed ")
+}
+
+/// The paths a source embeds, as written.
+fn embedded_paths(source: &str) -> impl Iterator<Item = &str> {
+    source.lines().map(str::trim_end).take_while(|line| header_line(line))
+        .filter_map(|line| embed_line(line)?.ok().map(|(_, path)| path))
+}
+
+/// The constant an `embed` line stands for, on one line. The name keeps its column: `embed `
+/// and `const ` have the same width.
+fn embedded_constant(name: &str, contents: &str) -> Result<String, &'static str> {
+    let mut line = String::with_capacity(contents.len() + contents.len() / 16 + name.len() + 32);
+    line.push_str(&format!("const {name}: &'static str = \""));
+    for c in contents.chars() {
+        match c {
+            '\n' => line.push_str("\\n"),
+            '\r' => line.push_str("\\r"),
+            '\t' => line.push_str("\\t"),
+            '\0' => line.push_str("\\0"),
+            '\\' => line.push_str("\\\\"),
+            '"' => line.push_str("\\\""),
+            '$' => line.push_str("\\$"),
+            crate::lexer::ESCAPED_DOLLAR => return Err("it contains U+FDD0, which text in a program cannot hold"),
+            c => line.push(c),
+        }
+    }
+    line.push('"');
+    Ok(line)
+}
+
+/// A source's pin together with what it embeds. A source with no embeds keeps its own.
+fn embedding_pin<'a>(source: String, embeds: impl ExactSizeIterator<Item = (&'a str, &'a str)>) -> Result<String, String> {
+    if embeds.len() == 0 { return Ok(source); }
+    let mut bytes = b"witchy.embeds.v1\0".to_vec();
+    let mut field = |text: &str| {
+        bytes.extend_from_slice(&(text.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+    };
+    field(&source);
+    for (written, pin) in embeds { field(written); field(pin); }
+    super::proof_digest::pin(&bytes).map_err(|e| e.to_string())
+}
+
+/// Whether a path written in the file at `from` leaves `base`, goes through a symbolic link or
+/// enters another project.
+fn crosses(from: &Path, relative: &str, base: &Path) -> bool {
+    // Imports above checked every step of the importer's own path, so its
+    // `..` may be resolved by name: `tests/../review` is `review`.
+    let mut walk = PathBuf::new();
+    for component in from.parent().unwrap_or(Path::new("")).components() {
+        if component == std::path::Component::ParentDir { walk.pop(); } else { walk.push(component); }
+    }
+    if Path::new(relative).is_absolute() { return true; }
+    for component in Path::new(relative).components() {
+        match component {
+            std::path::Component::Normal(name) => walk.push(name),
+            std::path::Component::ParentDir if walk != base => { walk.pop(); }
+            std::path::Component::CurDir => (),
+            _ => return true,
+        }
+        if observed::kind(&walk).is_symlink() || (walk != base && observed::kind(&walk.join("witchy.toml")).exists()) { return true; }
+    }
+    false
+}
+
+/// Read the file an `embed` line of `path` names, held to the same owner as an import.
+fn read_embed(path: &Path, written: &str, owner: Option<&Package>, scope: Option<BundleScope<'_>>) -> Result<(Embed, String), String> {
+    if Path::new(written).is_absolute() { return Err("the path is relative to the file that embeds it".into()); }
+    let target = path.parent().unwrap_or(Path::new(".")).join(written);
+    let identity = observed::canonicalize(&target).map_err(|e| e.to_string())?;
+    if let Some(owner) = owner && !identity.starts_with(&owner.root) {
+        return Err(format!("package @{} may embed only files in its own directory", owner.name));
+    }
+    if let Some(BundleScope::Test(root, _) | BundleScope::Frozen(root)) = scope {
+        let base = owner.map_or(root, |p| p.root.as_path());
+        let foreign = matches!(scope, Some(BundleScope::Test(_, Some(packages))) if owner.is_none()
+            && packages.0.values().any(|package| package.entry.parent().is_some_and(|dir| identity.starts_with(dir))));
+        if foreign || crosses(path, written, base) || !identity.starts_with(base) {
+            return Err("it crosses its resolved owner or a symbolic link".into());
+        }
+    }
+    let bytes = super::read_control_bytes(&target, super::MAX_PROGRAM_BYTES, "an embedded file", true)?;
+    let pin = super::proof_digest::pin(&bytes).map_err(|e| e.to_string())?;
+    let contents = String::from_utf8(bytes).map_err(|_| "an embedded file is UTF-8 text")?;
+    Ok((Embed { written: written.into(), identity, pin }, contents))
 }
 
 const MAX_PACKAGE_C_BYTES: usize = 32 << 20;
@@ -718,8 +854,10 @@ pub(super) fn frozen_release_digests(program: &Path) -> Result<Vec<(String, Stri
         let mut scan = ReleaseScan {
             root: &root, entry, name, found: false, entries: 0,
             source_left: 1 << 20, c_left: MAX_PACKAGE_C_BYTES as u64, c_files: Vec::new(),
+            sources: Vec::new(), pins: BTreeMap::new(), data: Default::default(),
         };
-        scan.visit(Path::new(""), 0, &mut digests)?;
+        scan.visit(Path::new(""), 0)?;
+        scan.finish(&mut digests)?;
         if !scan.found { return Err(format!("@{name} is missing its staged entry")); }
         if let Some(c) = c_tree_digest(&mut scan.c_files)? {
             let entry = digests.iter_mut().find(|(alias, _)| alias == &format!("@{name}"))
@@ -739,10 +877,43 @@ fn require_release_dir(path: &Path) -> Result<(), String> {
 struct ReleaseScan<'a> {
     root: &'a Path, entry: &'a Path, name: &'a str, found: bool, entries: usize,
     source_left: u64, c_left: u64, c_files: Vec<(PathBuf, Vec<u8>)>,
+    /// Each Witchy source: its name in a policy, its path and its text.
+    sources: Vec<(String, PathBuf, String)>,
+    /// Every file's pin.
+    pins: BTreeMap<PathBuf, String>,
+    /// Files that are neither Witchy nor C, so some source must embed them.
+    data: std::collections::BTreeSet<PathBuf>,
 }
 
 impl ReleaseScan<'_> {
-    fn visit(&mut self, relative: &Path, depth: usize, digests: &mut Vec<(String, String)>) -> Result<(), String> {
+    /// Each source's pin, with what it embeds.
+    fn finish(&mut self, digests: &mut Vec<(String, String)>) -> Result<(), String> {
+        for (alias, path, text) in &self.sources {
+            let mut embeds = Vec::new();
+            for written in embedded_paths(text) {
+                let mut target = path.parent().unwrap_or(Path::new("")).to_path_buf();
+                for component in Path::new(written).components() {
+                    let inside = match component {
+                        std::path::Component::Normal(name) => { target.push(name); true }
+                        std::path::Component::ParentDir => target.pop(),
+                        std::path::Component::CurDir => true,
+                        _ => false,
+                    };
+                    if !inside { return Err(format!("{alias} embeds a file outside its release")); }
+                }
+                let pin = self.pins.get(&target).ok_or_else(|| format!("{alias} embeds {written}, which is not in its release"))?;
+                self.data.remove(&target);
+                embeds.push((written, pin.as_str()));
+            }
+            digests.push((alias.clone(), embedding_pin(self.pins[path].clone(), embeds.into_iter())?));
+        }
+        if let Some(path) = self.data.first() {
+            return Err(format!("@{}: no source embeds the staged file {}", self.name, path.display()));
+        }
+        Ok(())
+    }
+
+    fn visit(&mut self, relative: &Path, depth: usize) -> Result<(), String> {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
         let directory = self.root.join(relative);
         let fail = |e: std::io::Error| format!("{}: {e}", directory.display());
@@ -753,7 +924,7 @@ impl ReleaseScan<'_> {
             if self.entries > 512 || depth >= 8 { return Err("staged release exceeds its path limits".into()); }
             let kind = child.file_type().map_err(fail)?;
             if kind.is_dir() {
-                self.visit(&path, depth + 1, digests)?;
+                self.visit(&path, depth + 1)?;
                 continue;
             }
             let c_name = path.strip_prefix("c").ok().filter(|name| !name.as_os_str().is_empty());
@@ -762,9 +933,8 @@ impl ReleaseScan<'_> {
             // contribute to the C snapshot. Read it once within both limits.
             let left = match (name, c_name) {
                 (Some(_), Some(_)) => self.source_left.min(self.c_left),
-                (Some(_), None) => self.source_left,
+                (_, None) => self.source_left,
                 (None, Some(_)) => self.c_left,
-                (None, None) => return Err("invalid staged release source path".into()),
             };
             if !kind.is_file() { return Err(format!("{} must be a regular file", child.path().display())); }
             let file = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -774,15 +944,18 @@ impl ReleaseScan<'_> {
             let mut bytes = Vec::new();
             file.take(left + 1).read_to_end(&mut bytes).map_err(fail)?;
             if bytes.len() as u64 > left { return Err(format!("@{} exceeds the release size limit", self.name)); }
+            self.pins.insert(path.clone(), super::proof_digest::pin(&bytes).map_err(fail)?);
+            if name.is_some() || c_name.is_none() { self.source_left -= bytes.len() as u64; }
+            if name.is_none() && c_name.is_none() { self.data.insert(path.clone()); }
             if let Some(name) = name {
-                self.source_left -= bytes.len() as u64;
                 let alias = if path == self.entry {
                     self.found = true;
                     format!("@{}", self.name)
                 } else {
                     format!("@{}/{name}", self.name)
                 };
-                digests.push((alias, super::proof_digest::pin(&bytes).map_err(fail)?));
+                let text = String::from_utf8(bytes.clone()).map_err(|_| format!("{alias} is not UTF-8"))?;
+                self.sources.push((alias, path.clone(), text));
             }
             if let Some(c_name) = c_name {
                 self.c_left -= bytes.len() as u64;
@@ -822,6 +995,7 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
     let mut body = String::with_capacity(source.len());
     let mut offset = 0;
     let mut edges = Vec::new();
+    let mut embeds = Vec::new();
     let mut imported: Vec<PathBuf> = Vec::new();
     for (index, line) in source.split_inclusive('\n').enumerate() {
         let line_start = offset;
@@ -835,6 +1009,22 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
         // `import json-tree`: a module is named with `_` (its file's `-` reads as a minus).
         if let Some(name) = trimmed.strip_prefix("import ") && name.contains('-') && !name.starts_with('"') {
             return Err(format!("{}{}import {name}: a module is named with `_`, as `import {}`", path.display(), import_at(number), name.replace('-', "_")));
+        }
+        if let Some(embed) = embed_line(trimmed).filter(|_| standard(path).is_none()) {
+            let refuse = |message: &str| format!("{}{}{trimmed}: {message}", path.display(), import_at(number));
+            let (name, written) = embed.map_err(refuse)?;
+            // The embedding file's own identity bounds nothing else, so no import is needed first.
+            let (embed, contents) = read_embed(path, written, owner, scope).map_err(|e| refuse(&e))?;
+            if (text.len() + body.len() + contents.len()) as u64 > limit {
+                return Err(refuse(&format!("bundled source exceeds {} bytes", super::MAX_PROGRAM_BYTES)));
+            }
+            body.push_str(&embedded_constant(name, &contents).map_err(refuse)?);
+            body.push_str(&line[trimmed.len()..]);
+            embeds.push(embed);
+            continue;
+        }
+        if import.is_some() && !embeds.is_empty() {
+            return Err(format!("{}{}{trimmed}: imports come before every `embed` line", path.display(), import_at(number)));
         }
         match import {
             Some((relative, named)) => {
@@ -889,22 +1079,7 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
                     }
                     if let Some(BundleScope::Test(root, _) | BundleScope::Frozen(root)) = scope {
                         let base = owner.map_or(root, |p| p.root.as_path());
-                        // Imports above checked every step of the importer's own path, so its
-                        // `..` may be resolved by name: `tests/../review` is `review`.
-                        let mut walk = PathBuf::new();
-                        for component in path.parent().unwrap().components() {
-                            if component == std::path::Component::ParentDir { walk.pop(); } else { walk.push(component); }
-                        }
-                        let mut escaped = Path::new(&relative).is_absolute();
-                        for component in Path::new(&relative).components() {
-                            match component {
-                                std::path::Component::Normal(name) => walk.push(name),
-                                std::path::Component::ParentDir if walk != base => { walk.pop(); }
-                                std::path::Component::CurDir => (),
-                                _ => { escaped = true; break; }
-                            }
-                            if observed::kind(&walk).is_symlink() || (walk != base && observed::kind(&walk.join("witchy.toml")).exists()) { escaped = true; break; }
-                        }
+                        let mut escaped = crosses(path, &relative, base);
                         if let Some(BundleScope::Test(_, Some(packages))) = scope {
                             if owner.is_some() && package_test_member(&identity) {
                                 return Err("a local dependency cannot import a package test member".into());
@@ -980,7 +1155,7 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
     }
     if depth > 0 && !body.ends_with('\n') { body.push('\n'); }
     if text.len() as u64 + body.len() as u64 > limit { return Err(format!("{}: bundled source exceeds {} bytes", path.display(), super::MAX_PROGRAM_BYTES)); }
-    parts.push(Part { start: text.len(), path: path.to_path_buf(), identity: identity.to_path_buf(), raw: source, imports: imported, edges, package: owner.cloned() });
+    parts.push(Part { start: text.len(), path: path.to_path_buf(), identity: identity.to_path_buf(), raw: source, imports: imported, edges, embeds, package: owner.cloned() });
     text.push_str(&body);
     Ok(())
 }
@@ -994,6 +1169,7 @@ fn include(path: &Path, identity: &Path, owner: Option<&Package>, scope: Option<
 pub(super) fn digests(parts: &[Part], base: &Path) -> Result<Vec<(String, String)>, String> {
     names(parts, base).into_iter().zip(parts).map(|(name, part)| {
         let source = super::proof_digest::pin(part.raw.as_bytes()).map_err(|e| format!("{}: {e}", part.path.display()))?;
+        let source = embedding_pin(source, part.embeds.iter().map(|e| (e.written.as_str(), e.pin.as_str())))?;
         let digest = if let Some(c) = part.package.as_ref().filter(|package| package.entry == part.identity).and_then(Package::c_digest) {
             package_c_pin(&source, c)
         } else {
@@ -1100,6 +1276,8 @@ pub(super) fn render(text: &str, parts: &[Part], e: &crate::diagnostic::Diagnost
             let column = before.rsplit('\n').next().unwrap_or("").chars().count() + 1;
             let begin = part.start + before.rfind('\n').map_or(0, |i| i + 1);
             let shown = text[begin..].lines().next().unwrap_or("");
+            // An `embed` line holds the whole file in the bundle: show it as written.
+            let shown = part.raw.lines().nth(line - 1).filter(|raw| raw.starts_with("embed ")).unwrap_or(shown);
             if crate::diagnostic::offsets_shown() { format!("{}:{line}:{column}: {} {:?}: {message}\n  {}", part.path.display(), e.code, e.span, shown.trim_end()) }
             else { format!("{}:{line}:{column}: {}: {message}\n  {}", part.path.display(), e.code, shown.trim_end()) }
         }
@@ -1238,7 +1416,7 @@ pub(super) fn policy_gate_with_releases(input: &Path, snapshot: &BuildInput, rel
     move |syntax: &crate::ast::Program, logical: &super::logical_body::Program| -> Result<(), String> {
         check_modules(parts, &syntax.imports, &syntax.key_roots)?;
         let Some(rules) = rules else { return Ok(()) };
-        let uses = super::caps::file_uses(logical, super::caps::main_grant(syntax), &names(&parts, &base));
+        let uses = uses(logical, super::caps::main_grant(syntax), parts, &base);
         let mut violations = super::caps::check_policy(&uses, rules)?;
         let pins = merge_release_digests(digests(&parts, &base)?, releases)?;
         violations.extend(super::caps::check_digests(&pins, rules)?);
@@ -1446,11 +1624,113 @@ mod tests {
         assert_eq!(places("open ⟪at 3 never closed", None), "open ⟪at 3 never closed");
         assert_eq!(places("⟪at x⟫ and ⟪at 1⟫", None), "earlier and earlier");
         let text = "fn a():\n    ()\nfn a():\n";
-        let parts = vec![Part { start: 0, path: std::path::PathBuf::from("dir/prog.wy"), identity: std::path::PathBuf::from("dir/prog.wy"), raw: String::new(), imports: Vec::new(), edges: Vec::new(), package: None }];
+        let parts = vec![Part { start: 0, path: std::path::PathBuf::from("dir/prog.wy"), identity: std::path::PathBuf::from("dir/prog.wy"), raw: String::new(), imports: Vec::new(), edges: Vec::new(), embeds: Vec::new(), package: None }];
         let second = text.rfind("fn a").unwrap();
         assert_eq!(places(&format!("again; first at ⟪at 0⟫, this at ⟪at {second}⟫"), Some((text, &parts))), "again; first at prog.wy:1, this at prog.wy:3");
         let error = crate::diagnostic::Diagnostic::new("W0403", 0..0, "first at ⟪at 0⟫");
         assert_eq!(render(text, &parts, &error), "W0403 (whole program, no single line): first at prog.wy:1");
         assert_eq!(display(&error), "W0403 (whole program, no single line): first at earlier");
+    }
+
+    struct Tree(PathBuf);
+    impl Tree {
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("witchy-embed-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(&root).unwrap();
+            Self(root.canonicalize().unwrap())
+        }
+        fn write(&self, name: &str, text: impl AsRef<[u8]>) {
+            let path = self.0.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        fn read(&self) -> Result<(String, Vec<Part>), String> { read_bundle(&self.0.join("main.wy")) }
+        fn refused(&self, part: &str) {
+            let said = self.read().err().unwrap_or_else(|| panic!("refused: {part}"));
+            assert!(said.contains(part), "{said}");
+        }
+        fn key(&self) -> String { input_key(&self.read().unwrap().1, None, None).unwrap() }
+    }
+    impl Drop for Tree { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+
+    #[test]
+    fn an_embedded_file_is_a_constant_on_its_own_line() {
+        let tree = Tree::new("text");
+        let contents = "a \"b\" \\ ${n} \\${n} $\r\n\t\0\u{1}\u{2028}\u{e9}\n";
+        tree.write("data/words.txt", contents);
+        tree.write("main.wy", "import console\n// words\nembed WORDS = \"data/words.txt\"\n\nfn main():\n    return\n\nfn words() -> &'static str:\n    return WORDS\n");
+        let (text, parts) = tree.read().unwrap();
+        let main = &text[parts.last().unwrap().start..];
+        assert_eq!(main.lines().count(), 9);
+        assert!(main.lines().nth(2).unwrap().starts_with("const WORDS: &'static str = \"a "));
+        let program = crate::parser::parse(&main.replace("import console", "// import").replace(|c: char| c == '\u{0}', "")).unwrap();
+        assert!(format!("{program:?}").contains(&format!("{contents:?}")), "{program:?}");
+        // A diagnostic on the line shows it as written.
+        let at = text.find("WORDS").unwrap();
+        let shown = render(&text, &parts, &crate::diagnostic::Diagnostic::new("W0100", at..at + 5, "bad"));
+        assert!(shown.ends_with(":3:7: W0100: bad\n  embed WORDS = \"data/words.txt\""), "{shown}");
+        let before = tree.key();
+        tree.write("data/words.txt", "other");
+        assert_ne!(tree.key(), before);
+    }
+
+    #[test]
+    fn an_embedded_file_is_refused_when_it_is_not_plain_text_beside_the_source() {
+        let tree = Tree::new("refused");
+        tree.write("data.txt", "x");
+        tree.write("raw.bin", [0xff, 0xfe]);
+        std::os::unix::fs::symlink(tree.0.join("data.txt"), tree.0.join("link.txt")).unwrap();
+        let embed = |line: &str| tree.write("main.wy", format!("{line}\nfn main():\n    return\n"));
+        embed("embed A = \"none.txt\""); tree.refused("main.wy:1:1: W0100: embed A");
+        embed(&format!("embed A = \"{}\"", tree.0.join("data.txt").display())); tree.refused("the path is relative");
+        embed("embed A = \"raw.bin\""); tree.refused("UTF-8");
+        embed("embed A = \"link.txt\""); tree.refused("link.txt");
+        embed("embed A = \".\""); tree.refused("regular file");
+        embed("embed A data.txt"); tree.refused("an embedded file is written");
+        embed("embed A = \"data.txt\"\nimport console"); tree.refused("imports come before");
+        tree.write("data.txt", "\u{FDD0}");
+        embed("embed A = \"data.txt\""); tree.refused("U+FDD0");
+        tree.write("data.txt", vec![b'x'; 1 << 20]);
+        embed("embed A = \"data.txt\""); tree.refused("bundled source exceeds");
+    }
+
+    #[test]
+    fn a_package_embeds_only_its_own_files_and_its_digest_covers_them() {
+        let tree = Tree::new("package");
+        tree.write("main.packages", "words: deps/words/words.wy\n");
+        tree.write("main.wy", "import \"@words\"\n\nfn main():\n    return\n");
+        tree.write("deps/words/list.txt", "one");
+        let package = "embed LIST = \"list.txt\"\npub const WORDS: &'static str = LIST\n";
+        tree.write("deps/words/words.wy", package);
+        let digest = || digests(&tree.read().unwrap().1, &tree.0).unwrap()[0].clone();
+        let first = digest();
+        assert_eq!(first.0, "@words");
+        tree.write("deps/words/list.txt", "two");
+        assert_ne!(first, digest());
+        tree.write("deps/words/words.wy", package.replace("list.txt", "../../secret.txt"));
+        tree.write("secret.txt", "x");
+        tree.refused("may embed only files in its own directory");
+        // With nothing embedded, a digest is of the source alone.
+        tree.write("deps/words/words.wy", "pub const N = 1\n");
+        assert_eq!(digest().1, crate::compiler::proof_digest::pin(b"pub const N = 1\n").unwrap());
+    }
+
+    #[test]
+    fn a_staged_release_holds_the_files_it_embeds_and_no_others() {
+        let tree = Tree::new("release");
+        tree.write("main.packages", "words 1.0.0: packages/words/files/words.wy ; requires\n");
+        tree.write("main.wy", "import \"@words\"\n\nfn main():\n    return\n");
+        tree.write("packages/words/files/words.wy", "import \"in/more.wy\"\nembed LIST = \"list.txt\"\npub const WORDS: &'static str = LIST\n");
+        tree.write("packages/words/files/in/more.wy", "embed MORE = \"../in/more.txt\"\npub const M: &'static str = MORE\n");
+        tree.write("packages/words/files/list.txt", "one");
+        tree.write("packages/words/files/in/more.txt", "two");
+        let main = tree.0.join("main.wy");
+        let staged = frozen_release_digests(&main).unwrap();
+        let bundled = digests(&read_bundle_under(&main, Some(BundleScope::Frozen(&tree.0))).unwrap().1, &tree.0).unwrap();
+        // What the inventory pins is what the build reads.
+        assert!(merge_release_digests(bundled, Some(&staged)).is_ok());
+        tree.write("packages/words/files/extra.txt", "x");
+        assert!(frozen_release_digests(&main).unwrap_err().contains("no source embeds the staged file extra.txt"));
     }
 }

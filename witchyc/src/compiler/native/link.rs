@@ -1,3 +1,4 @@
+mod confine;
 #[cfg(witchy_prelinked_runtime)]
 mod prelinked;
 
@@ -326,9 +327,13 @@ fn stage_runtime(path: &Path, object: &NativeObject) -> io::Result<()> {
 /// Objects stay in the private link directory and are freshly compiled from the build snapshot.
 fn compile_c(stage: &Path, sources: &[std::sync::Arc<super::super::files::PackageC>]) -> Result<Vec<PathBuf>, String> {
     let mut objects = Vec::new();
+    // The confinement names real paths.
+    let stage = &stage.canonicalize().map_err(|e| e.to_string())?;
     for (package_index, source) in sources.iter().enumerate() {
         let directory = stage.join(format!("c-{package_index}"));
-        fs::create_dir(&directory).map_err(|e| e.to_string())?;
+        // The compiler writes here only, away from the program's own object.
+        let outputs = PathBuf::from(format!("c-{package_index}-objects"));
+        fs::create_dir(&directory).and_then(|()| fs::create_dir(stage.join(&outputs))).map_err(|e| e.to_string())?;
         for (name, bytes) in &source.files {
             let path = directory.join(name);
             if let Some(parent) = path.parent() { fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
@@ -345,9 +350,10 @@ fn compile_c(stage: &Path, sources: &[std::sync::Arc<super::super::files::Packag
         for (relative, _) in source.files.iter().filter(|(file, _)| file.parent().is_none_or(|parent| parent.as_os_str().is_empty()) && file.extension().is_some_and(|e| e == "c")) {
             let source_path = directory.join(relative);
             let name = relative.file_stem().and_then(|stem| stem.to_str()).unwrap_or("c");
-            let staged_name = PathBuf::from(std::format!("{package_index}-{name}.o"));
+            let staged_name = outputs.join(format!("{name}.o"));
             let staged = stage.join(&staged_name);
-            let compiled = Command::new(if cfg!(target_os = "macos") { "/usr/bin/clang" } else { "cc" })
+            let compiled = confine::compiler(&directory, &stage.join(&outputs))
+                .map_err(|e| format!("confine the C compiler: {e}"))?
                 .args(["-c", "-O2", "-fPIC", "-I"])
                 .arg(&directory)
                 .args(&flags)
@@ -358,6 +364,9 @@ fn compile_c(stage: &Path, sources: &[std::sync::Arc<super::super::files::Packag
                 .map_err(|e| format!("start the C compiler: {e}"))?;
             if !compiled.status.success() {
                 return Err(format!("{}: the C compiler refused it: {}", source.directory.join(relative).display(), String::from_utf8_lossy(&compiled.stderr).trim()));
+            }
+            if !fs::symlink_metadata(&staged).is_ok_and(|made| made.is_file()) {
+                return Err(format!("{}: the C compiler made no object file", source.directory.join(relative).display()));
             }
             validate_c_object(&staged, &source.directory.join(relative))?;
             objects.push(staged_name);

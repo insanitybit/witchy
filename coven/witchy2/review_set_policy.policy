@@ -33,7 +33,7 @@ tuf/webauthn.wy: nothing ; no unchecked ; digest sha384:ddc36d3d63b0a46678b74391
 review/challenge_bindings.wy: Allocator ; no unchecked ; digest sha384:e298f0d718b3f9e9d5f7055313dfc552be74cda091feab1e25f5db56f66afdbcfc6fadb4aa85680956f3910546d2a757
 review/policy_document.wy: Allocator ; no unchecked ; digest sha384:1662d7055a1457c94c7a89f9c37ab9b2c30d9bc3452f086174edec9f0bd1e5bfa6ffea29026a4c14c46bfa479cb5fb5e
 review/policy_plan.wy: Allocator ; no unchecked ; digest sha384:acfdc565f15bf6cfecb7320d7d88b7403bf519318e0f837f959936917d1268b1c76be0262be7fdbecc896d280f024efc
-@sqlite3: Dir<Write> ; digest sha384:6648915aaa874c261b59c5cd68d13e31153f2d805d006deb4ff0068e73397bc24397964646c05486ba2b06fb1c68409b
+@sqlite3: Dir<Write> ; c ; digest sha384:6648915aaa874c261b59c5cd68d13e31153f2d805d006deb4ff0068e73397bc24397964646c05486ba2b06fb1c68409b
 sqlite_transaction.wy: Dir<Write> ; no unchecked ; digest sha384:08947deabdb8758daa9542490cfb8a6dea256d8fda3a600f9203f86e2798e4ab09865b8e512b584a862bda7b757288e2
 sqlite_reply.wy: Allocator, Console<Write> ; no unchecked ; digest sha384:eb2ae0f31edcfb095f0bfd6e05d0b1e8ef0bddfd3c2e6e48933170112e00ee6f5787cd40c0d40742dc76b43403dd207f
 review/policy_install.wy: Allocator, Console<Write> ; no unchecked ; digest sha384:68a989e7a5ed45cc928bc0d9fd4728e2fb9bbe352280c088c8cf8e0dc6d163e67f33ce019e70c6128a2a6c015def477d

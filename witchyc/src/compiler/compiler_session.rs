@@ -628,7 +628,7 @@ impl Session {
             ["wasm-caps", "--by-file", input, cwd] => {
                 let (source, parts) = files::read_bundle(input.as_ref())?;
                 let (logical, params) = super::checked_bundle(&source, &parts)?;
-                reply.stdout = caps::by_file(&logical, params, &files::names(&parts, cwd.as_ref()));
+                reply.stdout = caps::by_file(&files::uses(&logical, params, &parts, cwd.as_ref()));
             }
             ["wasm-caps", "--draft-policy", input] => {
                 reply.stdout = super::caps_draft_policy(input.as_ref())?

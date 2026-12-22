@@ -1,0 +1,143 @@
+// The files below a project path, listed with their digests and copied when asked.
+import fs
+import span
+import string
+import vec
+import "digest.wy"
+
+pub type Tree:
+    // `dir PATH` and `file PATH DIGEST` lines, in the order of a walk that takes names sorted.
+    listing: String
+    // The path the walk is at, for a message when it fails.
+    at: String
+    files: U64
+    bytes: U64
+    most_files: U64
+    most_bytes: U64
+
+pub type TreeError:
+    // Not a regular file or a directory, or not readable.
+    Unreadable
+    TooManyFiles
+    TooManyBytes
+    NotCopied
+    NoMemory
+
+impl From<U64> for TreeError:
+    fn from(code: U64) -> TreeError:
+        return NoMemory
+
+pub fn empty_tree(most_files: U64, most_bytes: U64, allocator: &Allocator) -> Result<Tree, U64>:
+    let listing = String.new(allocator)?
+    let at = String.new(allocator)?
+    return Ok(Tree(listing, at, 0, 0, most_files, most_bytes))
+
+fn stand_at(tree: &mut Tree, path: &str, allocator: &Allocator) -> Result<(), TreeError>:
+    tree.at.clear()
+    tree.at.push_text(allocator, path)?
+    return Ok(())
+
+fn read_file(tree: &mut Tree, root: &Dir<Read>, path: &str, allocator: &Allocator) -> Result<Vec<U8>, TreeError>:
+    let Ok(file): File<Read> = root.open_snapshot(path) else Err(_):
+        return Err(Unreadable)
+    let size = file.snapshot_remaining()
+    if size > tree.most_bytes - tree.bytes:
+        file.close()
+        return Err(TooManyBytes)
+    let Ok(made): Vec<U8> = Vec.filled(allocator, size, 0) else Err(_):
+        file.close()
+        return Err(NoMemory)
+    let mut bytes = made
+    let read = file.read_to_end_into(bytes.as_mut_slice())
+    file.close()
+    let Ok(length) = read else Err(_):
+        return Err(Unreadable)
+    if length != size:
+        return Err(Unreadable)
+    tree.bytes += size
+    return Ok(bytes)
+
+fn copy_file(stage: &Dir<Write>, path: &str, bytes: &[U8]) -> Result<(), TreeError>:
+    let Ok(file): File<Write> = stage.create_new(path) else Err(_):
+        return Err(NotCopied)
+    if let Err(_) = file.write_bytes(bytes):
+        file.abandon()
+        return Err(NotCopied)
+    if let Err(_) = file.finish():
+        return Err(NotCopied)
+    return Ok(())
+
+// Make a directory that may be there already.
+pub fn ensure_dir(stage: &Dir<Write>, path: &str) -> Bool:
+    match stage.make_dir(path):
+        Ok(_):
+            return true
+        Err(AlreadyExists):
+            return true
+        Err(_):
+            return false
+
+// Make the directories that hold `path`.
+pub fn ensure_parents(stage: &Dir<Write>, path: &str) -> Bool:
+    let whole = Span.of(path.as_bytes())
+    for index in 0..whole.len():
+        if whole.byte_or_end(index) == 47:
+            let Ok(parent): &str = whole.part(0, index).as_str() else Err(_):
+                return false
+            if !ensure_dir(stage, parent):
+                return false
+    return true
+
+pub fn add_file(tree: &mut Tree, root: &Dir<Read>, stage: &Dir<Write>, copies: Bool, path: &str, allocator: &Allocator) -> Result<(), TreeError>:
+    stand_at(tree, path, allocator)?
+    if tree.files == tree.most_files:
+        return Err(TooManyFiles)
+    tree.files += 1
+    let bytes = read_file(tree, root, path, allocator)?
+    if copies:
+        copy_file(stage, path, bytes.as_slice())?
+    let pin = digest.sha384_pin(bytes.as_slice(), allocator)?
+    tree.listing.push_text(allocator, "file ")?
+    tree.listing.push_text(allocator, path)?
+    tree.listing.push_text(allocator, " ")?
+    tree.listing.push_text(allocator, pin.as_str())?
+    tree.listing.push_text(allocator, "\n")?
+    return Ok(())
+
+// Everything below `path`, or below the root when it is empty.
+pub fn add_directory(tree: &mut Tree, root: &Dir<Read>, stage: &Dir<Write>, copies: Bool, path: &str, depth: U64, allocator: &Allocator) -> Result<(), TreeError>:
+    stand_at(tree, path, allocator)?
+    if depth > 64:
+        return Err(Unreadable)
+    let top = path.byte_len() == 0
+    let opened = if top: root.try_clone() else: root.dir(path)
+    let Ok(folder): Dir<Read> = opened else Err(_):
+        return Err(Unreadable)
+    if !top:
+        if copies && !ensure_dir(stage, path):
+            folder.close()
+            return Err(NotCopied)
+        tree.listing.push_text(allocator, "dir ")?
+        tree.listing.push_text(allocator, path)?
+        tree.listing.push_text(allocator, "\n")?
+    let listed = folder.list(allocator)
+    folder.close()
+    let Ok(names): String = listed else Err(_):
+        return Err(Unreadable)
+    let mut lines = names.span().lines()
+    while let Some(line) = lines.next():
+        if line.is_empty():
+            continue
+        let folder_line = line.ends_with_text("/")
+        let end = if folder_line: line.len() - 1 else: line.len()
+        let name = line.part(0, end)
+        let mut below = String.new(allocator)?
+        if !top:
+            below.push_text(allocator, path)?
+            below.push_text(allocator, "/")?
+        below.push_utf8_slice(allocator, name.as_bytes())?
+        if folder_line:
+            add_directory(tree, root, stage, copies, below.as_str(), depth + 1, allocator)?
+        else:
+            add_file(tree, root, stage, copies, below.as_str(), allocator)?
+    return Ok(())

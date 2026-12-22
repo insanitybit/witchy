@@ -1,6 +1,7 @@
 // The `grimoire` command. Each subcommand reads its arguments here and runs the workers and the
 // compiler installed beside this executable.
 import "../../coven/witchy2/cli/shell.wy"
+import "cli/generate.wy"
 import "cli/run.wy"
 import "cli/test.wy"
 import exec
@@ -9,7 +10,7 @@ import text
 import vec
 
 fn command_usage() -> Text:
-    return "usage: grimoire new NAME [--lib|--exe|--service|--tool] or grimoire lock [PROJECT] or grimoire build [PROJECT] or grimoire run [PROJECT] [-- ARGS...] or grimoire test [--package|--projects] [PROJECT] or grimoire review [PROJECT] [--accept | --write-policy [--replace]]"
+    return "usage: grimoire new NAME [--lib|--exe|--service|--tool] or grimoire lock [PROJECT] or grimoire generate [PROJECT] [--check] or grimoire build [PROJECT] or grimoire run [PROJECT] [-- ARGS...] or grimoire test [--package|--projects] [PROJECT] or grimoire review [PROJECT] [--accept | --write-policy [--replace]]"
 
 fn dispatch(shell: &Shell) -> Result<(), U64>:
     let given = shell.words(0)?
@@ -29,6 +30,8 @@ fn selected(shell: &Shell, given: &Vec<String>, rest: &Vec<String>) -> Result<()
         return test(shell, rest)
     if name.equals_text("lock"):
         return lock(shell, rest)
+    if name.equals_text("generate"):
+        return generate(shell, rest)
     if name.equals_text("review"):
         return review(shell, rest)
     if name.equals_text("--help") || name.equals_text("-h"):

@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 import time
 
 from blocked_worker import wait_for_worker
+from witchy_release import pack
 
 
 def wire(value):
@@ -130,6 +131,17 @@ def exercise(extractor, library, export=None, *, payload_size=1 << 20, witness_s
         source = b"witchy-package 1\nname lib\nversion 1.0.0\n\npub fn answer() -> U64:\n    return 42\n//"
         assert len(source) <= payload_size <= (1 << 20)
         payload = source + b"x" * (payload_size - len(source))
+        if payload_size < (1 << 20):
+            # A release of two files: a source, and the text it embeds.
+            def embedding(padding):
+                return pack("lib", "1.0.0", {}, "main.wy", {
+                    "main.wy": b'embed ANSWER = "data/answer.txt"\n\npub fn answer() -> U64:\n'
+                               b"    return ANSWER.byte_len()\n//" + b"x" * padding,
+                    "data/answer.txt": b"a" * 42,
+                })
+            padding = payload_size - len(embedding(payload_size // 2)) + payload_size // 2
+            payload = embedding(padding)
+            assert len(payload) == payload_size
         base = {"registry": "test", "name": "lib", "version": "1.0.0", "digest": pin(payload)}
         now = int(time.time()) - 3
         envelope = {"intent": {**base, "expires": now + 180, "operation": "release", "policy": pin(wire(policy))},

@@ -34,8 +34,7 @@ MAX_FILES = 64
 MAX_COMPONENTS = 8
 MAX_PATH_BYTES = 255
 MAX_COMPONENT_BYTES = 64
-# The only kind of file a release holds. Nothing else is allowed: every file must be reached
-# by the entry's imports, and only a source can be.
+# A source. Any other file of a release is text that a source embeds.
 SUFFIX = ".wy"
 NAME = re.compile(r"[a-z][a-z0-9-]{0,63}")
 VERSION = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
@@ -94,8 +93,12 @@ def checked_path(path):
             refuse(f"a component is at most {MAX_COMPONENT_BYTES} bytes")
         if not COMPONENT.fullmatch(part):
             refuse("a component is `a-z`, `0-9` and `_`, with single `.` or `-` between them")
-    if not parts[-1].endswith(SUFFIX) or parts[-1] == SUFFIX:
-        refuse(f"a release holds only `{SUFFIX}` sources")
+    return path
+
+
+def checked_source(path):
+    if not checked_path(path).endswith(SUFFIX):
+        raise ReleaseError(f"release path {shown(path)}: a source is named `*{SUFFIX}`")
     return path
 
 
@@ -164,9 +167,12 @@ class Release:
         return [(path, len(data), digest_of(data)) for path, data in self.files]
 
 
+EMBED = re.compile(r'embed [A-Za-z][A-Za-z0-9_]* = "([^"\\\\\\0]+)"')
+
+
 def imports(source):
-    """The files and packages a source's header imports, as written: the text of each
-    `import "..."` line before the first declaration, read as the compiler reads it."""
+    """What a source's header names, as written: (text, embedded) of each `import "..."` and
+    `embed NAME = "..."` line before the first declaration, read as the compiler reads it."""
     try:
         text = source.decode("utf-8")
     except UnicodeDecodeError:
@@ -175,7 +181,11 @@ def imports(source):
     for line in text.split("\n"):
         trimmed = line.rstrip(WHITE_SPACE)
         if trimmed.startswith('import "') and len(trimmed) > len('import "') and trimmed.endswith('"'):
-            found.append(trimmed[len('import "'):-1])
+            found.append((trimmed[len('import "'):-1], False))
+            continue
+        embed = EMBED.fullmatch(trimmed)
+        if embed:
+            found.append((embed.group(1), True))
             continue
         named = trimmed[len("import "):] if trimmed.startswith("import ") else ""
         if named and all(c in "abcdefghijklmnopqrstuvwxyz_-" for c in named):
@@ -185,10 +195,10 @@ def imports(source):
     return found
 
 
-def resolved_import(importer, written):
+def resolved_import(importer, written, embedded=False):
     """The release path `import "written"` in the file `importer` means, or None for a
     package imported by name. Resolved by text alone: an unpacked release holds no link."""
-    if written.startswith("@"):
+    if written.startswith("@") and not embedded:
         return None
     if written == "" or written.startswith("/"):
         raise ReleaseError(f"{shown(importer)} imports {shown(written)}: a package's file imports a path relative to itself, inside the package")
@@ -211,17 +221,24 @@ def check_closure(requires, entry, files):
     reached, queue = {entry}, [entry]
     while queue:
         importer = queue.pop()
-        for written in imports(files[importer]):
-            target = resolved_import(importer, written)
+        for written, embedded in imports(files[importer]) if importer == entry or importer.endswith(SUFFIX) else []:
+            target = resolved_import(importer, written, embedded)
             if target is None:
                 if written[1:] not in requires:
                     raise ReleaseError(f"{shown(importer)} imports the package {shown(written)}, which the release does not require")
                 continue
             if target not in files:
                 raise ReleaseError(f"{shown(importer)} imports {shown(written)}, which is not a file of the release")
+            if not embedded:
+                checked_source(target)
             if target not in reached:
                 reached.add(target)
                 queue.append(target)
+    for path in files:
+        try:
+            files[path].decode("utf-8")
+        except UnicodeDecodeError:
+            raise ReleaseError(f"{shown(path)} is not UTF-8") from None
     unreached = sorted(set(files) - reached)
     if unreached:
         raise ReleaseError(f"the release holds {shown(unreached[0])}, which nothing in it imports: a release is the files its entry reaches")
@@ -250,6 +267,24 @@ def pack(name, version, requires, entry, files):
         raise ReleaseError(f"the package record and source are {len(payload)} bytes, more than a version holds ({PAYLOAD_BYTES})")
     parse_payload(payload, name, version)
     return payload
+
+
+def policy_pins(files):
+    """{path: digest} as a policy names each source of `files`: that of its bytes or, when it
+    embeds files, of its bytes and theirs. Embedded files have no line of their own."""
+    pins = {}
+    for path, data in files.items():
+        if not path.endswith(SUFFIX):
+            continue
+        embeds = [text for text, embedded in imports(data) if embedded]
+        pins[path] = digest_of(data)
+        if embeds:
+            fields = [pins[path]]
+            for text in embeds:
+                fields += [text, digest_of(files[resolved_import(path, text, True)])]
+            pins[path] = digest_of(b"witchy.embeds.v1\0" + b"".join(
+                len(field.encode()).to_bytes(8, "big") + field.encode() for field in fields))
+    return pins
 
 
 def split(payload):
@@ -392,12 +427,12 @@ def read_package(root, entry, excluded=lambda path: False):
     files, queue = {entry: read_file(root, entry)}, [entry]
     while queue:
         importer = queue.pop()
-        for written in imports(files[importer]):
-            target = resolved_import(importer, written)
+        for written, embedded in imports(files[importer]) if importer == entry or importer.endswith(SUFFIX) else []:
+            target = resolved_import(importer, written, embedded)
             if target is None or target in files:
                 continue
-            checked_path(entry)
-            checked_path(target)
+            checked_source(entry)
+            checked_path(target) if embedded else checked_source(target)
             if excluded(target):
                 raise ReleaseError(f"{shown(importer)} imports {shown(written)}: a release contains the production source, not a package test member")
             if len(files) >= MAX_FILES:

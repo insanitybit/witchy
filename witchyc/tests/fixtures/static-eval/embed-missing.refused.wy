@@ -1,0 +1,4 @@
+embed FIELDS = "parts/absent.fields"
+
+fn main():
+    return

@@ -13,10 +13,10 @@
 <standard>/wasm-hashmap.wy: Allocator ; no unchecked ; digest sha384:c24bf270d10eade5988711b404c2af81d114cf5392e63f3a9f7ecdb0a852e812f17bb7be25af947c1442a501ed9d0d17
 <standard>/wasm-int.wy: nothing ; no unchecked ; digest sha384:a31f8f67916be6da82d52d098d2a91c54091bb54238dfd591e742eb422b40d7e7583e446ac734ec9396577f7bfc215b8
 <standard>/wasm-span.wy: Allocator ; no unchecked ; digest sha384:3f8f98a0759f7d9d35837472cd6abf122202d737b238986ca015c75d1813c7c18b2b283a2c3181aa9e5b5ec42fe252d0
-@package-paths: nothing ; no unchecked ; digest sha384:3c0680050748344959cca77f4692291a6e8a5b082b5f108e75123af3e991e6fb40914c4655a2fa356e7ff96caef57c14
+@package-paths: nothing ; no unchecked ; digest sha384:b93945cec3fc7ffedb939076fa72459bc448d0998ad02d4ff025a6fc58085202262269f8c3d14825b48ecdc5f481284a
 <standard>/wasm-args.wy: Allocator, Args ; no unchecked ; digest sha384:61155c4a00e1961059e3c7655d51e664e0d0caa1244764cc4f33cff9bc0791d5f3dea36f827f0d7ddacd85dae376cab7
 <standard>/wasm-exec.wy: Allocator, Dir<Write>, Exec, Run ; no unchecked ; digest sha384:eb00aa75bde2087676bac481d8fcbdda91ebe2091c74ab33eab8512df02e8805aa1b95c9460281ed917e08adb3738689
-<standard>/wasm-fs.wy: Allocator, Dir<Read>, Dir<Write>, File<Read> ; no unchecked ; digest sha384:9aab6e3539497962c8a8c8e42f608af26a73cfd580ca957bbc2878b5abe9932f073c60f54f0b21a08d74949bab826c24
+<standard>/wasm-fs.wy: Allocator, Dir<Read>, Dir<Write>, File<Read> ; no unchecked ; digest sha384:f878355e6dcf0cdb580ece4079da01fbce309cb580c206eec76b320e59e60032ea923d6c92e183f5be0062d582aed24d
 <standard>/wasm-ops.wy: nothing ; no unchecked ; digest sha384:a7f9b607e8960923834f1a9734b7427e83c3916e8ed12dbeb90a8a78f47aed6fe3152c869758e369c794c86466914901
 <standard>/wasm-sort.wy: nothing ; no unchecked ; digest sha384:411b379eb236f34e082251a69a0cc3a05b4ee7f88ee8d5b702bcda2f48101b64ee06bc8f415d2df378c65eaf3f442d4d
 <standard>/wasm-time.wy: nothing ; no unchecked ; digest sha384:9c551ef995986b2ee2165670da8b3113b3ba3d5beacb0ce733c3e7b4b715a6a11d624ce48d8c36b8439e7bc3aacdfa54

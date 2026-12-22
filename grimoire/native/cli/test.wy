@@ -2,6 +2,7 @@
 // executable cases.
 import "../../../coven/witchy2/cli/shell.wy"
 import "frozen.wy"
+import "generate.wy"
 import "project.wy"
 import "run.wy"
 import exec
@@ -177,6 +178,7 @@ pub fn test(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
     let proofs = proof_cache(shell, request.fresh)?
     let Project(root, invocation, none) = project
     let caching = Project(root, invocation, proofs)
+    refresh(shell, &caching)?
     shell.private()
     return requested(shell, &caching, &request)
 

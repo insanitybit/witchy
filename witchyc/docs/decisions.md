@@ -10366,3 +10366,37 @@ type. A captured brand already exists at closure creation. It stays
 a brand inside the call. The closure must still justify each use and
 the caller must supply the enclosing premises. Ordinary loan rules
 apply [through the last call](../tests/fixtures/closures/where-write.refused.wy).
+
+## Build inputs (2026-12-21)
+
+What a build takes in besides Witchy source. The whole design, with build scripts and releases, is
+`witchy-generic/BUILD-INPUTS-DESIGN.md`.
+
+- **`embed NAME = "path"` is a header line that becomes a text constant.** The bundler writes the constant on the
+  same line, so nothing after it moves, and `embed ` and `const ` have one width, so the name does not either. The
+  text is thus in the snapshot, the proofs' source and every cache key with no second path for it. Text only:
+  read-only bytes would need a data path of their own.
+- **A package file's pin covers what it embeds** (`embedding_pin`), as a package's covers its `c/` tree. A file that
+  embeds nothing keeps the pin it had. A staged release may hold a file that is neither Witchy nor C only if
+  one of its sources embeds it.
+- **One initializer may take 50,000,000 steps, from 2,000,000.** The old limit was for patterns: it stopped a
+  scan of a 300 KB file. The evaluator runs about 115 million steps a second, so the most one can take is half a second.
+- **Constant results are not kept on disk.** At that speed a store saves less than it risks: it could hand a build a wrong value.
+- **The C compiler is confined, and there is no fallback.** `.incbin` of any readable file put it in the program. A
+  package's C now reads the toolchain and its own staged tree (`native/link/confine.rs`). A dependency list
+  (`-MD`) was not enough: it leaves out `.incbin`.
+- **`; c` on a policy line approves a package's C code.** The pin covered the tree but nothing said it was
+  there. `review --accept` changes pins, never this flag. A flag on a package with no C code is refused, so that
+  approval does not wait for code added later. The native worker is told names only, so a program with package C code is judged and built in process.
+- **A release may hold files its sources embed.** They are `file` rows of format 2 whose names need not end in
+  `.wy`. The closure check follows embeds as it does imports, so an unused file is still refused, and data names no
+  other file. A release without them keeps its bytes. Tools from before this refuse one that has them.
+- **A build script's `main` is fixed, and Grimoire writes its launch manifest.** Letting the project grant it more
+  would make a clone's first build as risky as running the program. It reads copies of the listed inputs, so what
+  it can read is what the key covers. A dependency's script never runs.
+- **The key is of contents, not times, and output is part of the check.** `program-key` names the script's program:
+  this compiler, the target and every file the build reads. The stamp is in `target/build-script`, and only
+  digests of variables are used.
+- **Output is replaced as a whole, but a file nobody generated stops it.** `output = "src"` in a mistaken manifest
+  would otherwise delete a project's source. Paths the manifest names are refused before the script runs.
+- **`grimoire generate --check` ignores the stamp.** A skipped run cannot show that a script is reproducible.

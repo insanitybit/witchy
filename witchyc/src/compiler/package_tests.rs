@@ -1535,10 +1535,11 @@ fn build_snapshot(
                     todo.extend(parts[i].edges.iter().map(|(_, to)| *to as usize));
                 }
             }
-            let mut target_uses = crate::compiler::caps::file_uses(
+            let mut target_uses = files::uses(
                 &checked.logical,
                 crate::compiler::caps::main_grant(&checked.syntax),
-                &policy_names,
+                parts,
+                base,
             );
             target_uses.retain(|u| allowed.contains(&u.file));
             let mut pins: BTreeMap<_, _> =

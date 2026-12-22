@@ -1,0 +1,170 @@
+// `grimoire generate`, and the run of a project's build script before a command that needs what
+// it makes. `build_script.wy` does what concerns files; this compiles the script and starts it.
+import "../../../coven/witchy2/cli/shell.wy"
+import "../digest.wy"
+import "project.wy"
+import exec
+import span
+import string
+import text
+import vec
+
+const STALE: U64 = 3
+
+type Plan:
+    source: String
+    output: String
+    names: Vec<String>
+    // The value of each variable, and its digest or `unset`.
+    values: Vec<String>
+    pins: Vec<String>
+
+fn generate_usage() -> Text:
+    return "usage: grimoire generate [PROJECT] [--check]"
+
+fn helper(shell: &Shell, project: &Project, mode: &str) -> Command:
+    return worker(shell, project, "grimoire-build-script").arg(mode)
+
+fn with_key(command: Command, program: &str, plan: &Plan) -> Command:
+    let mut next = command.arg(program)
+    for index in 0..plan.pins.len():
+        next = next.arg(plan.pins.cell(index).as_str())
+    return next
+
+fn read_variable(shell: &Shell, plan: &mut Plan, index: U64) -> Result<(), U64>:
+    let Reply(code, bytes) = shell.quiet(shell.command("/usr/bin/printenv").arg(plan.names.cell(index).as_str()))?
+    if code != 0:
+        let none = shell.text("")?
+        shell.add(&mut plan.values, none)?
+        let unset = shell.text("unset")?
+        return shell.add(&mut plan.pins, unset)
+    let Ok(value): String = shell.without_newline(bytes) else Err(_):
+        let message = shell.text("the variable ${plan.names.cell(index).as_str()} is not UTF-8")?
+        shell.complain(message.as_str())
+        return Err(1)
+    let pin = digest.sha384_pin(value.as_bytes(), shell.memory())?
+    shell.add(&mut plan.values, value)?
+    return shell.add(&mut plan.pins, pin)
+
+// The project's build script, or None when it has none.
+fn planned(shell: &Shell, project: &Project) -> Result<Option<Plan>, U64>:
+    // A key can only be `build` if the manifest has that word or an escape. Looking for them
+    // costs a project with no script less than starting the worker does.
+    let manifest = shell.text("${project.root.as_str()}/witchy.toml")?
+    let looked = shell.start(shell.system("grep").arg("-qs").arg("-e").arg("build").arg("-e").arg("[\\]").arg("--").arg(manifest.as_str()))?
+    if looked == 1:
+        return Ok(None)
+    let answer = shell.answer(helper(shell, project, "plan"))?
+    if answer.byte_len() == 0:
+        return Ok(None)
+    let mut lines: Vec<String> = Vec.new()
+    let mut from: U64 = 0
+    for at in 0..answer.byte_len() + 1:
+        if at == answer.byte_len() || answer.byte_or_end(at) == 10:
+            let line = shell.part(&answer, from, at)?
+            shell.add(&mut lines, line)?
+            from = at + 1
+    if lines.len() < 2:
+        return Err(1)
+    let source = shell.text("${lines.cell(0).as_str()}")?
+    let output = shell.text("${lines.cell(1).as_str()}")?
+    let mut names: Vec<String> = Vec.new()
+    for index in 2..lines.len():
+        let name = shell.text("${lines.cell(index).as_str()}")?
+        shell.add(&mut names, name)?
+    let mut plan = Plan(source, output, names, Vec.new(), Vec.new())
+    for index in 0..plan.names.len():
+        read_variable(shell, &mut plan, index)?
+    return Ok(Some(plan))
+
+// What the compiler says of the script: its key, then the target, a line each.
+fn program_key(shell: &Shell, project: &Project, plan: &Plan) -> Result<String, U64>:
+    return shell.answer(worker(shell, project, "witchyc").arg("program-key").arg(plan.source.as_str()))
+
+fn run_script(shell: &Shell, project: &Project, plan: &Plan, key: &String, target: &str, work: &str) -> Result<(), U64>:
+    let program = shell.text("${work}/program")?
+    let manifest = shell.text("--manifest=${work}/launch.toml")?
+    shell.run(worker(shell, project, "witchyc").arg("build").arg(plan.source.as_str()).arg("-o").arg(program.as_str()).arg("--target=native").arg(manifest.as_str()))?
+    let after = program_key(shell, project, plan)?
+    if !after.eq(key):
+        shell.complain("the build script changed while it was being built")
+        return Err(1)
+    let inputs = shell.text("${work}/inputs")?
+    let output = shell.text("${work}/output")?
+    let mut command = shell.bare(program.as_str()).arg("--inputs-root").arg(inputs.as_str()).arg("--output-root").arg(output.as_str()).env("WITCHY_TARGET", target)
+    for index in 0..plan.names.len():
+        if !plan.pins.cell(index).equals_text("unset"):
+            command = command.env(plan.names.cell(index).as_str(), plan.values.cell(index).as_str())
+    match command.cwd_path(work).share_error().deadline_ms(60000).run():
+        Ok(run):
+            if run.code() == 0:
+                return Ok(())
+            let message = shell.text("${plan.source.as_str()} failed; ${plan.output.as_str()} is unchanged")?
+            shell.complain(message.as_str())
+            return Err(1)
+        Err(Stopped(signal)):
+            return Err(128 + signal)
+        Err(TimedOut):
+            let message = shell.text("${plan.source.as_str()} ran for more than 60 seconds and was stopped; ${plan.output.as_str()} is unchanged")?
+            shell.complain(message.as_str())
+            return Err(1)
+        Err(_):
+            let message = shell.text("could not run ${plan.source.as_str()}")?
+            shell.complain(message.as_str())
+            return Err(1)
+
+fn run_in(shell: &Shell, project: &Project, plan: &Plan, key: &String, checks: Bool, work: &String) -> Result<(), U64>:
+    let program = first_line(shell, key)?
+    let target = shell.part(key, program.byte_len() + 1, key.byte_len())?
+    let name = leaf(shell, work)?
+    let place = shell.text("target/${name.as_str()}")?
+    shell.run(with_key(helper(shell, project, "stage").arg(place.as_str()), program.as_str(), plan))?
+    run_script(shell, project, plan, key, target.as_str(), work.as_str())?
+    let mode: Text = if checks: "compare" else: "publish"
+    return shell.run(helper(shell, project, mode).arg(place.as_str()))
+
+fn update(shell: &Shell, project: &Project, plan: &Plan, checks: Bool) -> Result<(), U64>:
+    let key = program_key(shell, project, plan)?
+    if !checks:
+        let program = first_line(shell, &key)?
+        let code = shell.start(with_key(helper(shell, project, "current"), program.as_str(), plan))?
+        if code == 0:
+            return Ok(())
+        if code != STALE:
+            return Err(code)
+    let target = target_directory(shell, project)?
+    let work = shell.scratch_in(target.as_str(), ".grimoire-generate")?
+    let result = run_in(shell, project, plan, &key, checks, &work)
+    shell.remove(work.as_str())
+    return result
+
+// Bring what the project's build script makes up to date, if it has one.
+pub fn refresh(shell: &Shell, project: &Project) -> Result<(), U64>:
+    let found = planned(shell, project)?
+    let Some(plan) = found else None:
+        return Ok(())
+    return update(shell, project, &plan, false)
+
+pub fn generate(shell: &Shell, given: &Vec<String>) -> Result<(), U64>:
+    let mut checks = false
+    let mut named: U64 = given.len()
+    for index in 0..given.len():
+        let word = given.cell(index)
+        if word.equals_text("-h") || word.equals_text("--help"):
+            shell.line(generate_usage())
+            return Ok(())
+        if word.equals_text("--check") && !checks:
+            checks = true
+        else:
+            if word.starts_with_text("-") || word.byte_len() == 0 || named != given.len():
+                return shell.invalid(generate_usage())
+            named = index
+    let chosen = named != given.len()
+    let project = enter(shell, if chosen: given.cell(named).as_str() else: ".")?
+    let found = planned(shell, &project)?
+    let Some(plan) = found else None:
+        shell.complain("witchy.toml has no [build]")
+        return Err(2)
+    update(shell, &project, &plan, checks)?
+    shell.line(plan.output.as_str())
+    return Ok(())

@@ -2,4 +2,10 @@
 prepare_frozen.wy: Allocator, Args, Console<Write>, Dir<Read>, Dir<Write>, File<Read>, File<Write>, Stderr
 diagnostics.wy: Stderr
 project.wy: Allocator, Dir<Read>, File<Read>
+digest.wy: Allocator
+build_tree.wy: Dir<Write>
+@package-imports/package_paths.wy: nothing ; no unchecked ; digest sha384:b93945cec3fc7ffedb939076fa72459bc448d0998ad02d4ff025a6fc58085202262269f8c3d14825b48ecdc5f481284a
+@package-imports/coordinate.wy: nothing ; no unchecked ; digest sha384:f9fc5a5f564c5511338a9e1bce78055c123feda6495377545a31b7a9a0dc1f16246e7e8d5e1f4d4bde4999ef18720b62
+@package-imports/package_record.wy: nothing ; no unchecked ; digest sha384:976fd989471214ba826e13101930689802324defe5544a3550021d4b32c83a9ac8941c2d85287a382e227c9ef1f250d7
+@package-imports: nothing ; no unchecked ; digest sha384:1b2367a7e083bc25846812a3b665ee57e0e6ce7e4757b5517d636170a9adaf5708c651e203b2076b46c68ce0d5d0f3a6
 @toml: Allocator ; no unchecked ; digest sha384:21c4e6c63e35c4f717bf2159d88278f4eb2ad8d00171e57c65a4b17f94294f214448452fb869fe7d5e5c38f9f1108416

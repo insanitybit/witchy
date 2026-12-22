@@ -72,4 +72,4 @@ with the independently provisioned pin before reporting readiness.
 entry and its imports within the package directory, and writes the canonical
 release. Pass `--manifest-pin` to require the exact bytes of the manifest.
 
-Use `coven inspect RELEASE.coven` on the output of `coven pack PACKAGE`. It prints the package name and version, exact dependencies and the SHA-384 content digest. For a release of several files it also prints the entry and each file's path, length and SHA-384, after checking each against the bytes. Publisher identity and admission are established separately by signed fetch.
+Use `coven inspect RELEASE.coven` on the output of `coven pack PACKAGE`. It prints the package name and version, exact dependencies and the SHA-384 content digest. For a release of several files, which include any file a source embeds, it also prints the entry and each file's path, length and SHA-384, after checking each against the bytes. Publisher identity and admission are established separately by signed fetch.

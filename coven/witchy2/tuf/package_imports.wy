@@ -1,3 +1,4 @@
+import "package_paths.wy"
 import "package_record.wy"
 import span
 import vec
@@ -28,23 +29,44 @@ fn file_imports(payload: Span, requirements: Span, file: &PackageFile, files: &V
     let body = file_content(payload, file)
     if !body.is_utf8():
         return Err(InvalidImports)
+    // Data names no other file, whatever it says.
+    if !source_path(name):
+        return Ok(0)
     let mut imports: U64 = 0
     let mut lines = body.lines()
-    while let Ok(written) = next_quoted_import(&mut lines):
-        if written.starts_with_text("@"):
+    while let Ok(reference) = next_reference(&mut lines):
+        let written = reference.path
+        if !reference.embedded && written.starts_with_text("@"):
             if !declares_dependency(requirements, written.part(1, written.len())):
                 return Err(InvalidImports)
         else:
             let next = imported_file(payload, files, name, written, allocator)?
+            if !reference.embedded && !source_file(payload, files, next):
+                return Err(InvalidImports)
             imports = imports | (1 << next)
     return Ok(imports)
 
+fn source_file(payload: Span, files: &Vec<PackageFile>, index: U64) -> Bool:
+    let Ok(file): &PackageFile = files.at(index) else Err(code):
+        return false
+    return source_path(file_name(payload, file))
+
+// A file a source's header names: `import "PATH"`, or `embed NAME = "PATH"`.
+pub type HeaderFile<'a>:
+    path: Span<'a>
+    embedded: Bool
+
 // Use the same header scan when capturing and verifying a release.
-pub fn next_quoted_import<'lines>(lines: &mut Lines<'lines>) -> Result<Span<'lines>, U64>:
+pub fn next_reference<'lines>(lines: &mut Lines<'lines>) -> Result<HeaderFile<'lines>, U64>:
     while let Some(line) = lines.next():
         let text = trim_end(line)
         if text.len() >= 9 && text.starts_with_text("import \"") && text.ends_with_text("\""):
-            return Ok(text.part(8, text.len() - 1))
+            return Ok(HeaderFile(text.part(8, text.len() - 1), false))
+        if text.starts_with_text("embed "):
+            let at = text.find_text(" = \"", 6)?
+            if at + 5 > text.len() || !text.ends_with_text("\""):
+                return Err(1)
+            return Ok(HeaderFile(text.part(at + 4, text.len() - 1), true))
         if !text.is_empty() && !text.starts_with_text("//") && !text.starts_with_text("from ") && !standard_import(text):
             return Err(1)
     return Err(1)

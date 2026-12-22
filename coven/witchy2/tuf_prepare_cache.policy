@@ -13,7 +13,7 @@
 tuf/cache_cursor.wy: nothing ; no unchecked ; digest sha384:bda93d682886f586a7fe0cb5983cf7f8245ba3df1f5200eb729a2bc886dfc4a9011e873fe76044b920d9cf825634444a
 <standard>/wasm-args.wy: nothing ; no unchecked ; digest sha384:61155c4a00e1961059e3c7655d51e664e0d0caa1244764cc4f33cff9bc0791d5f3dea36f827f0d7ddacd85dae376cab7
 <standard>/wasm-exec.wy: nothing ; no unchecked ; digest sha384:eb00aa75bde2087676bac481d8fcbdda91ebe2091c74ab33eab8512df02e8805aa1b95c9460281ed917e08adb3738689
-<standard>/wasm-fs.wy: Allocator, Dir<Read>, Dir<Write>, File<Read>, File<Write> ; no unchecked ; digest sha384:9aab6e3539497962c8a8c8e42f608af26a73cfd580ca957bbc2878b5abe9932f073c60f54f0b21a08d74949bab826c24
+<standard>/wasm-fs.wy: Allocator, Dir<Read>, Dir<Write>, File<Read>, File<Write> ; no unchecked ; digest sha384:f878355e6dcf0cdb580ece4079da01fbce309cb580c206eec76b320e59e60032ea923d6c92e183f5be0062d582aed24d
 <standard>/wasm-url.wy: nothing ; no unchecked ; digest sha384:56ecdd57a7e150aff96d9183ad966b9833e939f6eda9baaa48d788d100e7b7b940ba9f3b1b86c96080b95a9ab06320d5
 <standard>/wasm-option.wy: nothing ; no unchecked ; digest sha384:78451d690601eac085a8c2b5a811c30c0052b670bc38478cde183f3bf30d24af68a485adbdd86f968c92eb8dd4f538de
 tuf/root_download.wy: Allocator, Dir<Write> ; no unchecked ; digest sha384:7a963f963d591dba64f9b1e2650e5d65ce3dd952acd911cd37539257ba627dd68878669f5ea043cc4dc79270cf900260

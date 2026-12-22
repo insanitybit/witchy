@@ -8,7 +8,7 @@ const CUMULATIVE: usize = 16 * 1024 * 1024;
 const CELLS: usize = 256 * 1024;
 const ALLOCATIONS: usize = 65_536;
 const OUTPUT: usize = 4 * 1024 * 1024;
-const WORK: usize = 2_000_000;
+const WORK: usize = 50_000_000;
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Cost {

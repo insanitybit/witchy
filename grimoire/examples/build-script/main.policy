@@ -1,0 +1,3 @@
+<standard>/: *
+main.wy: Console<Write>
+generated/user.wy: nothing

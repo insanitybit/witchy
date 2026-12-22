@@ -1,7 +1,11 @@
 import span
 
 pub fn source_path(path: Span) -> Bool:
-    if path.len() > 255 || !path.ends_with_text(".wy"):
+    return path.ends_with_text(".wy") && release_path(path)
+
+// A file of a release: a source, or data a source embeds.
+pub fn release_path(path: Span) -> Bool:
+    if path.len() > 255:
         return false
     let mut components: U64 = 1
     let mut width: U64 = 0

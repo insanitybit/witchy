@@ -1,4 +1,4 @@
-// Keep one captured byte sequence per reachable production source.
+// Keep one captured byte sequence per reachable production source and file it embeds.
 import "package_encode.wy"
 import "package_imports.wy"
 import "package_paths.wy"
@@ -14,7 +14,7 @@ pub fn pack_sources(source: &Dir<Read>, entry: &String, exclude_tests: Bool, all
         capture(source, first, &mut files, exclude_tests, &mut remaining, allocator)?
         let mut cursor: U64 = 0
         while cursor < files.len():
-            using mut paths: Vec<String> = local_imports(&files, cursor, allocator)?:
+            using mut paths: Vec<String> = local_files(&files, cursor, allocator)?:
                 while let Ok(path) = paths.take_last_mut():
                     capture(source, path, &mut files, exclude_tests, &mut remaining, allocator)?
             cursor += 1
@@ -52,19 +52,23 @@ fn source_bytes(source: &File<Read>, remaining: U64, allocator: &Allocator) -> R
             return Err(1)
         return Ok(bytes)
 
-fn local_imports(files: &Vec<ReleaseSource>, index: U64, allocator: &Allocator) -> Result<Vec<String>, U64>:
+fn local_files(files: &Vec<ReleaseSource>, index: U64, allocator: &Allocator) -> Result<Vec<String>, U64>:
     let Ok(file): &ReleaseSource = files.at(index) else Err(_):
         return Err(1)
     let source = Span.of(file.contents.as_slice())
     let importer = file.path.span()
     using mut imports: Vec<String> = Vec.with_capacity(allocator, 4)?:
+        // The entry of a single-file release may have any name. Data names no other file.
+        if index != 0 && !source_path(importer):
+            return Ok(imports)
         let mut lines = source.lines()
-        while let Ok(written) = next_quoted_import(&mut lines):
-            if !written.starts_with_text("@"):
-                resolve_local(files, &mut imports, importer, written, allocator)?
+        while let Ok(reference) = next_reference(&mut lines):
+            if reference.embedded || !reference.path.starts_with_text("@"):
+                resolve_local(files, &mut imports, importer, reference, allocator)?
         return Ok(imports)
 
-fn resolve_local(files: &Vec<ReleaseSource>, imports: &mut Vec<String>, importer: Span, written: Span, allocator: &Allocator) -> Result<(), U64>:
+fn resolve_local(files: &Vec<ReleaseSource>, imports: &mut Vec<String>, importer: Span, reference: HeaderFile, allocator: &Allocator) -> Result<(), U64>:
+    let written = reference.path
     using mut buffer: Vec<U8> = Vec.filled(allocator, importer.len() + written.len() + 1, 0)?:
         let Ok(length) = resolve_import(importer, written, buffer.as_mut_slice()) else Err(_):
             return Err(1)
@@ -75,7 +79,8 @@ fn resolve_local(files: &Vec<ReleaseSource>, imports: &mut Vec<String>, importer
         for known in imports.as_slice():
             if known.span().same(path):
                 return Ok(())
-        if !source_path(importer) || !source_path(path) || files.len() + imports.len() >= 64:
+        let allowed = if reference.embedded: release_path(path) else: source_path(path)
+        if !source_path(importer) || !allowed || files.len() + imports.len() >= 64:
             return Err(1)
         let name = String.from_utf8_bytes(allocator, path.as_bytes())?
         if let Err(rejected) = imports.push_mut(allocator, name):

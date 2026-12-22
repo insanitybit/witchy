@@ -130,7 +130,7 @@ fn add_file(payload: Span, row: Span, path_at: U64, data_at: U64, previous: Span
     let Ok(length): Halves = names.tail.split(32) else Err(rest):
         return Err(InvalidRecord)
     let path = names.head
-    if !source_path(path) || !precedes_bytes(previous, path):
+    if !release_path(path) || !precedes_bytes(previous, path):
         return Err(InvalidFiles)
     for file in files:
         if directory_prefix(file_name(payload, file), path):
