@@ -1,0 +1,25 @@
+// The blanket Wrap<X> applies only when its input carries the receiver.
+import console
+
+import "parts/routes.wy"
+import "parts/blanket-routes.wy"
+
+impl Route<Wrap<Row>, Bool> for Table:
+    fn cost(self: &Table, a: &Wrap<Row>, b: &Bool) -> U64:
+        return 10
+
+fn main(c: Console<Write>):
+    let table = Table(5)
+    let row = Row(7)
+    let wt = Wrap(table)
+    let wr = Wrap(row)
+    let number: U64 = 40
+    let flag = false
+    let tiny: U8 = 7
+    c.print_int(send(&row, &tiny, &flag))
+    c.print_int(send(&table, &number, &flag))
+    c.print_int(send(&table, &wt, &flag))
+    c.print_int(send(&table, &wr, &flag))
+    c.print_int(send(&table, &table, &number))
+    c.print_int(send(&row, &table, &flag))
+    c.print_int(send(&row, &row, &number))

@@ -1,0 +1,37 @@
+import "routes.wy"
+
+impl Route<U64, Bool> for Wrap<U8>:
+    fn cost(self: &Wrap<U8>, a: &U64, b: &Bool) -> U64:
+        return 1
+
+impl Route<U64, Bool> for Wrap<U16>:
+    fn cost(self: &Wrap<U16>, a: &U64, b: &Bool) -> U64:
+        return 2
+
+impl Route<U64, Bool> for Wrap<U32>:
+    fn cost(self: &Wrap<U32>, a: &U64, b: &Bool) -> U64:
+        return 3
+
+impl Route<U64, Bool> for Wrap<U64>:
+    fn cost(self: &Wrap<U64>, a: &U64, b: &Bool) -> U64:
+        return 4
+
+impl Route<U64, Bool> for Wrap<Bool>:
+    fn cost(self: &Wrap<Bool>, a: &U64, b: &Bool) -> U64:
+        return 5
+
+impl Route<U64, Bool> for Wrap<Row>:
+    fn cost(self: &Wrap<Row>, a: &U64, b: &Bool) -> U64:
+        return 6
+
+impl Route<U64, Bool> for Wrap<Table>:
+    fn cost(self: &Wrap<Table>, a: &U64, b: &Bool) -> U64:
+        return 7
+
+impl Route<U64, Bool> for Wrap<Wrap<Row>>:
+    fn cost(self: &Wrap<Wrap<Row>>, a: &U64, b: &Bool) -> U64:
+        return 8
+
+impl Route<U64, Bool> for Wrap<Wrap<Table>>:
+    fn cost(self: &Wrap<Wrap<Table>>, a: &U64, b: &Bool) -> U64:
+        return 9

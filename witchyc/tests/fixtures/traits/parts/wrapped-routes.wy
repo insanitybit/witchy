@@ -1,0 +1,38 @@
+// The first column shares one closed input and one open slot.
+import "routes.wy"
+
+impl<X> Route<Wrap<Bool>, Wrap<U8>> for X:
+    fn cost(self: &X, a: &Wrap<Bool>, b: &Wrap<U8>) -> U64:
+        return 1
+
+impl<X> Route<Wrap<Bool>, Wrap<U16>> for X:
+    fn cost(self: &X, a: &Wrap<Bool>, b: &Wrap<U16>) -> U64:
+        return 2
+
+impl<X> Route<Wrap<Bool>, Wrap<U32>> for X:
+    fn cost(self: &X, a: &Wrap<Bool>, b: &Wrap<U32>) -> U64:
+        return 3
+
+impl<X> Route<Wrap<X>, Wrap<X>> for X:
+    fn cost(self: &X, a: &Wrap<X>, b: &Wrap<X>) -> U64:
+        return 4
+
+impl<X> Route<Wrap<Bool>, Wrap<U64>> for X:
+    fn cost(self: &X, a: &Wrap<Bool>, b: &Wrap<U64>) -> U64:
+        return 5
+
+impl<X> Route<Wrap<Bool>, Wrap<I64>> for X:
+    fn cost(self: &X, a: &Wrap<Bool>, b: &Wrap<I64>) -> U64:
+        return 6
+
+impl<X> Route<Wrap<Bool>, Wrap<Wrap<U8>>> for X:
+    fn cost(self: &X, a: &Wrap<Bool>, b: &Wrap<Wrap<U8>>) -> U64:
+        return 7
+
+impl<X> Route<Wrap<Bool>, Wrap<Wrap<U64>>> for X:
+    fn cost(self: &X, a: &Wrap<Bool>, b: &Wrap<Wrap<U64>>) -> U64:
+        return 8
+
+impl<X> Route<Wrap<Bool>, Wrap<Row>> for X:
+    fn cost(self: &X, a: &Wrap<Bool>, b: &Wrap<Row>) -> U64:
+        return 9

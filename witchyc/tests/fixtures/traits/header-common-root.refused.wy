@@ -1,0 +1,9 @@
+import "parts/routes.wy"
+import "parts/blanket-routes.wy"
+
+impl Route<Wrap<Table>, Bool> for Table:
+    fn cost(self: &Table, a: &Wrap<Table>, b: &Bool) -> U64:
+        return 10
+
+fn main():
+    return

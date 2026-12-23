@@ -128,6 +128,18 @@ arguments), never the bounds, and no impl is chosen over another as more specifi
 and an impl for every type overlaps a type's own impl with arguments both can have. An alias
 is the type it names.
 
+Repeated occurrences of a parameter have to agree. In the
+[routing example](../tests/fixtures/traits/header-groups.wy),
+`impl<X> Route<Wrap<X>, Bool> for X` can serve a `Table` with
+`Wrap<Table>`. It cannot serve a `Table` with `Wrap<Row>`, so a
+separate impl can serve that call. A second impl for `Table` with
+`Wrap<Table>` [would overlap](../tests/fixtures/traits/header-common-root.refused.wy).
+These rules also apply to impls declared in different modules.
+For example, [a route with two wrapped inputs](../tests/fixtures/traits/header-nested.wy)
+can use `impl<X> Route<Wrap<X>, Wrap<X>> for X` only when both
+inputs wrap the receiver type. A separate impl for `Row` with
+two `Wrap<Row>` inputs [would overlap](../tests/fixtures/traits/header-nested-open.refused.wy).
+
 Each impl's methods are functions of their own, `Type.method#n`, a name no source spells
 (`src/compiler/methods.rs`); the impl is found by its trait and type, and then by its
 arguments being the ones asked for (`Impls::select`). A message, a proof failure, `wasm-caps`

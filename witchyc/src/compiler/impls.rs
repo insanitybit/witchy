@@ -148,6 +148,7 @@ impl Associated {
 }
 
 mod family;
+mod index;
 pub(super) use family::Family;
 
 #[derive(Clone, Debug, PartialEq, witchy_library_image::Image)]
@@ -267,7 +268,7 @@ pub(super) struct Own<'a> { pub definition: FunctionId, pub projections: &'a [As
 #[derive(witchy_library_image::Image)]
 pub(super) struct Impls {
     pub constants: BTreeMap<String, AssociatedValue>,
-    by_trait: BTreeMap<String, BTreeMap<String, Vec<Impl>>>,
+    by_trait: BTreeMap<String, BTreeMap<String, index::Group>>,
     /// Per type, the traits with type parameters it implements: its methods of those are each
     /// impl's own function. Under `#`, every trait with an impl for every type.
     found_by_trait: BTreeMap<String, Vec<String>>,
@@ -279,29 +280,29 @@ impl Impls {
             let traits = self.found_by_trait.entry(filed.clone()).or_default();
             if !traits.contains(&entry.trait_name) { traits.push(entry.trait_name.clone()); }
         }
-        self.by_trait.entry(entry.trait_name.clone()).or_default().entry(filed).or_default().push(entry);
+        self.by_trait.entry(entry.trait_name.clone()).or_default().entry(filed).or_default().extend([entry]);
     }
     /// Files a type's impls under another name, as its record was renamed (a closure, for a report).
     pub fn rename_owner(&mut self, old: &str, new: &str) {
         for types in self.by_trait.values_mut() {
             if let Some(mut impls) = types.remove(old) {
-                for entry in &mut impls { entry.owner = new.to_string(); }
-                types.entry(new.to_string()).or_default().extend(impls);
+                for entry in &mut impls.entries { entry.owner = new.to_string(); }
+                types.entry(new.to_string()).or_default().extend(impls.entries);
             }
         }
         if let Some(traits) = self.found_by_trait.remove(old) { self.found_by_trait.insert(new.to_string(), traits); }
     }
-    pub fn all(&self) -> impl Iterator<Item = &Impl> { self.by_trait.values().flat_map(|types| types.values().flatten()) }
-    pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Impl> { self.by_trait.values_mut().flat_map(|types| types.values_mut().flatten()) }
+    pub fn all(&self) -> impl Iterator<Item = &Impl> { self.by_trait.values().flat_map(|types| types.values().flat_map(|group| &group.entries)) }
+    pub fn all_mut(&mut self) -> impl Iterator<Item = &mut Impl> { self.by_trait.values_mut().flat_map(|types| types.values_mut().flat_map(|group| &mut group.entries)) }
     /// The impls of a trait, each list one type's (or, under `#`, those for every type).
-    pub fn of_trait(&self, trait_name: &str) -> impl Iterator<Item = &[Impl]> { self.by_trait.get(trait_name).into_iter().flat_map(|types| types.values().map(Vec::as_slice)) }
+    pub fn of_trait(&self, trait_name: &str) -> impl Iterator<Item = &[Impl]> { self.by_trait.get(trait_name).into_iter().flat_map(|types| types.values().map(|group| group.entries.as_slice())) }
     /// The traits with type parameters that the type filed under `owner` implements; under `#`,
     /// the traits with an impl for every type.
     pub fn found_by_trait(&self, owner: &str) -> &[String] { self.found_by_trait.get(owner).map_or(&[], Vec::as_slice) }
     /// How many type parameters a trait has, read from an impl of it.
     pub fn inputs(&self, trait_name: &str) -> Option<usize> { self.of_trait(trait_name).find_map(|impls| impls.first()).map(|i| i.arguments.len()) }
     /// A type's own impls of a trait, whatever their arguments.
-    pub fn own(&self, trait_name: &str, owner: &str) -> &[Impl] { self.by_trait.get(trait_name).and_then(|types| types.get(owner)).map_or(&[], Vec::as_slice) }
+    pub fn own(&self, trait_name: &str, owner: &str) -> &[Impl] { self.by_trait.get(trait_name).and_then(|types| types.get(owner)).map_or(&[], |group| &group.entries) }
     /// A trait's impls for every type.
     pub fn blankets(&self, trait_name: &str) -> &[Impl] { self.own(trait_name, "#") }
     /// The impl of `trait_name<arguments>` for `ty`, with what its parameters are for that type.
@@ -314,13 +315,13 @@ impl Impls {
         let Some(ty) = types.opaque_trait_representation(ty, trait_name) else { return Ok(None) };
         let Some(of_trait) = self.by_trait.get(trait_name) else { return Ok(None) };
         if let Some(owner) = types.impl_owner(ty).map(std::borrow::Cow::into_owned) && let Some(candidates) = of_trait.get(owner.as_str()) {
-            for candidate in candidates {
+            for candidate in candidates.matching(types, ty, arguments) {
                 let Some(given) = candidate.inputs_for(types, ty, arguments) else { continue };
                 if let Some(given) = self.fits(types, candidate, given, arguments, own, depth)? { return Ok(Some((candidate, given))); }
             }
         }
         if let Some(candidates) = of_trait.get("#") {
-            for candidate in candidates {
+            for candidate in candidates.matching(types, ty, arguments) {
                 if let Some(given) = self.fits(types, candidate, vec![ty], arguments, own, depth)? { return Ok(Some((candidate, given))); }
             }
         }

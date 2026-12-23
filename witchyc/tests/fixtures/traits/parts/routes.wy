@@ -1,0 +1,14 @@
+pub trait Route<A, B>:
+    fn cost(self: &Self, a: &A, b: &B) -> U64
+
+pub type Table:
+    key: U64
+
+pub type Row:
+    key: U64
+
+pub type Wrap<T>:
+    data: T
+
+pub fn send<A, B, T: Route<A, B>>(t: &T, a: &A, b: &B) -> U64:
+    return t.cost(a, b)

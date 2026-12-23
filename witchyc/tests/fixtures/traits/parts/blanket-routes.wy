@@ -1,0 +1,38 @@
+// The open argument must remain visible between distinct rigid heads.
+import "routes.wy"
+
+impl<X> Route<U8, Bool> for X:
+    fn cost(self: &X, a: &U8, b: &Bool) -> U64:
+        return 1
+
+impl<X> Route<U16, Bool> for X:
+    fn cost(self: &X, a: &U16, b: &Bool) -> U64:
+        return 2
+
+impl<X> Route<U32, Bool> for X:
+    fn cost(self: &X, a: &U32, b: &Bool) -> U64:
+        return 3
+
+impl<X> Route<X, U64> for X:
+    fn cost(self: &X, a: &X, b: &U64) -> U64:
+        return 9
+
+impl<X> Route<U64, Bool> for X:
+    fn cost(self: &X, a: &U64, b: &Bool) -> U64:
+        return 4
+
+impl<X> Route<Bool, Bool> for X:
+    fn cost(self: &X, a: &Bool, b: &Bool) -> U64:
+        return 5
+
+impl<X> Route<Wrap<X>, Bool> for X:
+    fn cost(self: &X, a: &Wrap<X>, b: &Bool) -> U64:
+        return 6
+
+impl<X> Route<Row, Bool> for X:
+    fn cost(self: &X, a: &Row, b: &Bool) -> U64:
+        return 7
+
+impl<X> Route<Table, Bool> for X:
+    fn cost(self: &X, a: &Table, b: &Bool) -> U64:
+        return 8

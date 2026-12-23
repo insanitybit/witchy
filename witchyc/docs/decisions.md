@@ -11213,6 +11213,36 @@ positive and negative outcomes against the Rust checker and
 instantiated plan. Ordinary checking uses the existing header
 algorithm. No change to source dispatch or the loan model.
 
+### Indexing impls by a known input (2026-12-23)
+
+Keep the owner and blanket groups. For groups of eight or more
+impls, consider the inputs of the trait and the parameters of a
+nominal receiver. Choose one column that minimizes the largest
+matching set including all open entries. If none splits the group,
+try the parameters of a nominal input in declaration order. Take the
+first useful split at that depth. Never descend further or unfold
+an opaque type. If no split succeeds, keep the original scan. The
+choice affects work only.
+
+Use the defining record or sum, the scalar kind or a closed constant
+as the key. Keep an open parameter, hidden projection, unevaluated
+constant, structural type or opaque type available to every query.
+A query with no usable head sees every entry. Merge the selected
+list and the open list by their original positions. Rebuild the index
+only after completing the headers. Discard it on extension or renaming.
+
+Compare a declaration with the retained earlier declarations of
+the same owner and with every applicable blanket declaration.
+Use the ordinary intersection test for every retained pair. For
+lookup, match the entire header including repeated parameters and
+complete the selected impl's projections as before. Same-head cases
+can still require pairwise work. The [reference rule](../type-model/OrderedHeaders.lean)
+proves preservation of order, including strict prefixes, and that
+each skipped pair is disjoint under the chosen input. A parameter
+visible in a nominal application stays at that position under
+substitution, including inside a receiver parameter. A slot whose
+contents become visible only after substitution stays open.
+
 ## Check recursive calls before computing effects
 
 An effect summary can mention the arguments to a generic trait

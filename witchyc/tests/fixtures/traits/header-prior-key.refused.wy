@@ -1,0 +1,9 @@
+import "parts/routes.wy"
+import "parts/record-routes.wy"
+
+impl Route<U64, Bool> for Wrap<U8>:
+    fn cost(self: &Wrap<U8>, a: &U64, b: &Bool) -> U64:
+        return 10
+
+fn main():
+    return

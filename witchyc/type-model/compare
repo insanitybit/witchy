@@ -592,6 +592,31 @@ LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/StructuralGrid.lean "
     "$dir/structural-binders" "$dir/structural-priority" "$dir/structural-route" "$dir/structural-nested" \
     "$dir/structural-fallback" "$dir/structural-shadow" "$dir/structural-identical" "$dir/structural-linear" \
     "$dir/structural-extra" "$dir/structural-missing"
+t/test rust --incremental --lib compiler::impls::index::evidence::grid -- --ignored --exact --nocapture >"$dir/impl-index-test" || { tail -40 "$dir/impl-index-test"; exit 1; }
+grep '^impl-index-v1 ' "$dir/impl-index-test" >"$dir/impl-index-rust"
+test "$(wc -l <"$dir/impl-index-rust")" -eq 1152
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/OrderedHeaders.olean" witchyc/type-model/OrderedHeaders.lean
+sed '/^impl-index-v1 0 /s/\[0,1,2,3,4,5,6\]/[0,1,2,3,4,5]/' "$dir/impl-index-rust" >"$dir/impl-index-ordinary"
+sed '/^impl-index-v1 179 /s/ missing/ 2/' "$dir/impl-index-rust" >"$dir/impl-index-missing"
+sed '/^impl-index-v1 169 /s/\[1,2\] 7/[2,1] 7/' "$dir/impl-index-rust" >"$dir/impl-index-order"
+sed '/^impl-index-v1 174 /s/\[2,6,7\]/[6,7]/' "$dir/impl-index-rust" >"$dir/impl-index-open"
+sed '/^impl-index-v1 175 /s/4 \[2\]/4 [2,6]/' "$dir/impl-index-rust" >"$dir/impl-index-prefix"
+sed '/^impl-index-v1 189 /s/\] 2$/] 7/' "$dir/impl-index-rust" >"$dir/impl-index-slot"
+sed '/^impl-index-v1 192 /s/\[0,2\] 6/[0,1,2] 6/' "$dir/impl-index-rust" >"$dir/impl-index-column"
+sed '/^impl-index-v1 505 /s/\[6\] 1/[1] 1/' "$dir/impl-index-rust" >"$dir/impl-index-reversed"
+sed '/^impl-index-v1 631 /s/\[0,1,2,3\] 9/[0,1] 9/' "$dir/impl-index-rust" >"$dir/impl-index-receiver"
+sed '/^impl-index-v1 719 /s/\[\] 9/[0] 9/' "$dir/impl-index-rust" >"$dir/impl-index-empty"
+sed '/^impl-index-v1 840 /s/\[0,2\] 6/[0] 6/' "$dir/impl-index-rust" >"$dir/impl-index-inner-open"
+sed '/^impl-index-v1 842 /s/ missing/ 2/' "$dir/impl-index-rust" >"$dir/impl-index-inner-missing"
+sed '/^impl-index-v1 889 /s/\[1\] 0/[0,1] 0/' "$dir/impl-index-rust" >"$dir/impl-index-inner-receiver"
+sed '/^impl-index-v1 1149 /s/\[0,1,2,3\] 7/[0,1,2,3,7] 7/' "$dir/impl-index-rust" >"$dir/impl-index-inner-prefix"
+sed '$d' "$dir/impl-index-rust" >"$dir/impl-index-short"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/ImplIndexGrid.lean "$dir/impl-index-rust" --reject \
+    "$dir/impl-index-ordinary" "$dir/impl-index-missing" "$dir/impl-index-order" "$dir/impl-index-open" \
+    "$dir/impl-index-prefix" "$dir/impl-index-slot" "$dir/impl-index-column" "$dir/impl-index-reversed" \
+    "$dir/impl-index-receiver" "$dir/impl-index-empty" "$dir/impl-index-short" \
+    "$dir/impl-index-inner-open" "$dir/impl-index-inner-missing" "$dir/impl-index-inner-receiver" \
+    "$dir/impl-index-inner-prefix"
 sed '1s/overlap/apart/' "$dir/selection-rust" >"$dir/selection-overlap"
 sed '/^selection-v1 0 3 apart$/s/apart/overlap/' "$dir/selection-rust" >"$dir/selection-cycle"
 sed '/^selection-v1 0 3 0 0 /s/body 0/body 3/' "$dir/selection-rust" >"$dir/selection-method"

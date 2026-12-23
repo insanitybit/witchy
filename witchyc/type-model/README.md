@@ -1364,3 +1364,45 @@ examples use no external operations. The model leaves source effect
 inference, conditional fallback effects, coverage of reachable
 instantiations, task scheduling, loans across a suspension and the
 two runtimes to separate checks.
+
+## Ordered impl candidates
+
+[OrderedHeaders](OrderedHeaders.lean) derives the original-order
+filter from two lists of positions. One list contains entries for a
+known head and the other contains open entries. A query without a
+head examines the entire group. The proof includes the strict prefix
+used when checking for a conflict with an earlier declaration.
+Separate columns may be used for the direct and blanket groups.
+`childInput` and `childReceiver` allow a position below one more
+constructor. The proofs use `argument_fixed` and `child_fixed` to
+establish that a known head at that position survives substitution.
+The model numbers application arguments from the outside inward.
+Translating the positions of multi-argument constructors remains
+part of the source translation obligation.
+
+`lookup_same` and `lookup_both` hold at every fuel and before any
+coherence assumption. `checked_pairs` covers both sources of earlier
+impls. `clear_valid` proves soundness of the indexed coherence check.
+A rigid mismatch settles a pair even when the full unifier would
+exhaust its budget. `complete` proves eventual success for a valid
+table and a supplied result. `present` and `absent` justify positive
+and negative answers. Failure to instantiate is insufficient to
+prove absence. Every remaining candidate needs a conflict.
+
+The [Rust test](../src/compiler/impls/index/evidence.rs) obtains
+declaration positions, a prefix and the selected impl from checked
+programs. [ImplIndexGrid](ImplIndexGrid.lean) independently constructs
+the headers, query and expected evidence. Each `impl-index-v1` line
+carries a seed, ordered positions, prefix length, retained positions
+in the prefix and the selected position or `missing`. The 1,152 calls
+exercise groups of seven, eight and ten declarations in both orders,
+with a varying first input, second input or receiver parameter.
+The last 432 calls share an outer constructor. They include an
+open blanket input repeated across two wrapped arguments and
+the receiver. Fifteen altered transcripts test order, omission,
+prefix limits, repeated heads, the selected slot and absence.
+
+This model assumes correct constructor labels, header grouping
+and normalized input terms. It leaves the representation of tables,
+the choice of a column in Rust, image reuse, the translation of
+bounds, value contracts and executable bodies to separate checks.

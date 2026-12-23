@@ -1,0 +1,9 @@
+import "parts/routes.wy"
+import "parts/wrapped-routes.wy"
+
+impl Route<Wrap<Row>, Wrap<Row>> for Row:
+    fn cost(self: &Row, a: &Wrap<Row>, b: &Wrap<Row>) -> U64:
+        return 10
+
+fn main():
+    return

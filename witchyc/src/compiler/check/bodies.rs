@@ -279,6 +279,7 @@ fn implementation(program: &a::Program, layouts: &mut Types, i: &a::Implements) 
 pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut Types) -> Result<Impls> {
     let mut impls = impl_constants(program);
     for i in &program.implements { impls.add(implementation(program, layouts, i)?); }
+    impls.index(layouts);
     layouts.forget_impl_bounds();
     layouts.formation_module(None);
     Ok(impls)
@@ -398,17 +399,8 @@ fn headers(
     // Their headers are compared, never their bounds, so an impl for every type overlaps a
     // type's own with the same arguments whether or not the type meets its bounds.
     for trait_name in program.implements.iter().map(|i| i.trait_name.as_str()).collect::<BTreeSet<_>>() {
-        let blankets = impls.blankets(trait_name);
-        for of_type in impls.of_trait(trait_name) {
-            let direct = !of_type.first().is_some_and(|i| i.blanket);
-            for (index, later) in of_type.iter().enumerate() {
-                let earlier = of_type[..index].iter().chain(blankets.iter().filter(|_| direct));
-                for earlier in earlier {
-                    if !layouts.headers_intersect(earlier, later) { continue; }
-                    let (first, second) = if earlier.at <= later.at { (earlier, later) } else { (later, earlier) };
-                    return Err(Diagnostic::new("W0401", second.at..second.at + 4, crate::compiler::methods::overlaps(trait_name, first.at)));
-                }
-            }
+        if let Some((first, second)) = impls.overlap(&layouts, trait_name) {
+            return Err(Diagnostic::new("W0401", second.at..second.at + 4, crate::compiler::methods::overlaps(trait_name, first.at)));
         }
     }
     // With a projected interface, the hidden slots are outputs. Complete

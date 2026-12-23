@@ -1,0 +1,18 @@
+import console
+import "parts/routes.wy"
+import "parts/wrapped-routes.wy"
+
+fn main(c: Console<Write>):
+    let table = Table(5)
+    let n: U64 = 8
+    let tiny: U8 = 4
+    let flag = Wrap(true)
+    let number = Wrap(n)
+    let wt = Wrap(table)
+    let small = Wrap(tiny)
+    let nested = Wrap(number)
+    c.print_int(send(&table, &flag, &small))
+    c.print_int(send(&n, &number, &number))
+    c.print_int(send(&table, &flag, &number))
+    c.print_int(send(&table, &flag, &nested))
+    c.print_int(send(&table, &wt, &wt))

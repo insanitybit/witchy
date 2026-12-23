@@ -1,0 +1,18 @@
+// These receivers include two nested instances with the same outer name.
+import console
+
+import "parts/routes.wy"
+import "parts/record-routes.wy"
+
+fn main(c: Console<Write>):
+    let n: U64 = 4
+    let n8: U8 = 3
+    let flag = false
+    let a = Wrap(n8)
+    let b = Wrap(n)
+    let d = Wrap(Wrap(Table(n)))
+    let e = Wrap(Wrap(Row(n)))
+    c.print_int(send(&a, &n, &flag))
+    c.print_int(send(&b, &n, &flag))
+    c.print_int(send(&d, &n, &flag))
+    c.print_int(send(&e, &n, &flag))
