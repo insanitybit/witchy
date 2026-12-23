@@ -1,0 +1,63 @@
+// A field reached through the reference a method gives is the field itself: what is written
+// through it stays written. (It was lent as a copy, and the write was lost.)
+import console
+import interior
+
+type Seat:
+    number: U64
+    taken: Cell<U64>
+
+type Row:
+    seat: Seat
+    count: U64
+
+type Tally:
+    count: U64
+
+impl Tally:
+    fn bump(self: &mut Tally):
+        self.count += 1
+
+type Desk:
+    tally: Tally
+    row: Row
+
+impl Desk:
+    fn row(self: &Desk) -> &Row:
+        return &self.row
+
+    fn all(self: &mut Desk) -> &mut Desk:
+        return self
+
+impl Row:
+    fn first(self: &Row) -> &Seat:
+        return &self.seat
+
+type Holder<T>:
+    value: T
+
+impl<T: Any> Holder<T>:
+    fn get(self: &Holder<T>) -> &T:
+        return &self.value
+
+fn write(cell: &Cell<U64>, value: U64):
+    cell.set(value)
+
+fn main(out: Console<Write>):
+    let mut desk = Desk(Tally(0), Row(Seat(7, Cell.new(0)), 0))
+    // A method's result, a method's result of that, and a field of a field.
+    desk.row().first().taken.set(1)
+    out.print_int(desk.row.seat.taken.get())
+    desk.row().seat.taken.set(2)
+    out.print_int(desk.row().first().taken.get())
+    write(&desk.row().seat.taken, 3)
+    out.print_int(desk.row.seat.taken.get())
+    // Lent `&mut`.
+    desk.all().tally.bump()
+    desk.all().all().tally.bump()
+    out.print_int(desk.tally.count)
+    // Through a generic method.
+    let holder = Holder(Seat(9, Cell.new(0)))
+    holder.get().taken.set(4)
+    out.print_int(holder.get().taken.get())
+    out.print_int(holder.get().number)

@@ -11312,3 +11312,13 @@ This check runs with the [offline model](../type-model/README.md#discovering-eff
 The facts and positive equations are inputs to the proof. Extracting
 them from source and checking every operational effect remain
 separate obligations.
+
+## A field of a method's result is lent in place (2026-12-22)
+
+- **Context:** `desk.row().taken.set(1)`, where `row` gives a `&Row`, wrote to a copy of `taken` that
+  nothing read again. So did `desk.all().tally.bump()` through a `&mut`. The program built, and the
+  write was lost on both targets. A plain function's result (`row(&desk).taken`) was lent in place.
+- **Cause:** `held_reference` asked `hint` whether the field's owner is a reference. `hint` has no
+  type for a method call, so the field was taken for part of a value with no name, and copied.
+- **Decision:** it asks inference (`call_hint`) as well, as `held_array` did already.
+  `interior/method-part.wy` covers shared, unique, chained and generic methods.

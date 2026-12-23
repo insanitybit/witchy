@@ -620,7 +620,9 @@ impl Checker<'_> {
     /// The reference a read or write goes through when no name holds it, and the fields from what
     /// it points at to the place meant: `*view.item`, `(*v.cell(0)).size`, and `view.item.size`,
     /// where the field `item` is itself a reference. `None` where a name alone reaches the place.
-    pub(super) fn held_reference<'e>(&self, expr: &'e a::Expr) -> Option<(&'e a::Expr, Vec<&'e str>)> {
+    /// A method's result (`view.item().size`) has its type from inference. Without it the field
+    /// would be taken for a value's own, and what is written through it lost with the copy.
+    pub(super) fn held_reference<'e>(&mut self, expr: &'e a::Expr) -> Option<(&'e a::Expr, Vec<&'e str>)> {
         let mut fields = Vec::new();
         let mut at = expr;
         loop {
@@ -628,7 +630,7 @@ impl Checker<'_> {
                 a::Expression::Unary("*", reference) if !matches!(reference.kind, a::Expression::Name(_)) => { fields.reverse(); return Some((reference, fields)); }
                 a::Expression::Field(inner, name) => {
                     fields.push(name.as_str());
-                    if matches!(inner.kind, a::Expression::Field(..) | a::Expression::Index(..) | a::Expression::Call(..)) && matches!(self.hint(inner), Some(Ty::Borrow { .. })) { fields.reverse(); return Some((inner, fields)); }
+                    if matches!(inner.kind, a::Expression::Field(..) | a::Expression::Index(..) | a::Expression::Call(..)) && matches!(self.hint(inner).or_else(|| self.call_hint(inner)), Some(Ty::Borrow { .. })) { fields.reverse(); return Some((inner, fields)); }
                     at = inner;
                 }
                 _ => return None,
