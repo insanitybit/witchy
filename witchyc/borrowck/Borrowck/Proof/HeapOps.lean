@@ -28,7 +28,7 @@ theorem cell_tok_home {K : List Nat} {m : Mem} (hT : TokBase K m) {b : Addr} {t 
     cases hv : al.cells[b.idx]? with
     | none => simp [hal, hv] at hc
     | some v =>
-      refine (hT.homes b.aid hb al hal v (List.mem_of_getElem? hv)).2 t ?_
+      refine (hT.homes b.aid (Or.inl hb) al hal v (List.mem_of_getElem? hv)).2 t ?_
       cases hf : b.fld with
       | none => simp [hal, hv, hf] at hc; subst hc; simp [Val.toks]
       | some i =>
@@ -71,7 +71,7 @@ theorem cell_tok_overlap {K : List Nat} {m : Mem} (hT : TokBase K m)
     cases v with
     | con tg fs =>
       simp at h1 h2
-      have hnd := (hT.homes b.aid hb _ hal _ (List.mem_singleton_self _)).1
+      have hnd := (hT.homes b.aid (Or.inl hb) _ hal _ (List.mem_singleton_self _)).1
       rw [toks_con] at hnd
       have hf : f < fs.length := (List.getElem?_eq_some_iff.mp h1).1
       have hg : g < fs.length := (List.getElem?_eq_some_iff.mp h2).1
@@ -83,8 +83,8 @@ theorem cell_tok_overlap {K : List Nat} {m : Mem} (hT : TokBase K m)
 
 /-! The access to the heap cell. -/
 
-/-- A token an access to a heap cell goes through: a `PointsTo`, or a counted handle for a read. -/
-def HeapTok (tr : TokR) (w : Bool) : Prop := tr.kind = .pt ∨ (tr.kind = .counted ∧ w = false)
+/-- A token an access to a heap cell goes through: a `PointsTo`, or a handle for a read. -/
+def HeapTok (tr : TokR) (w : Bool) : Prop := tr.kind = .pt ∨ (Handle tr.kind ∧ w = false)
 
 /-- The heap cell a `PointsTo` token or a counted handle names. -/
 def tokCell (tr : TokR) : Addr := { aid := tr.aid, idx := tr.lo, fld := none }
@@ -136,7 +136,7 @@ theorem spare_heap {K K' : List Nat} {m : Mem} (ht : LoanTree m) (hh : HeapInv m
   have hkk : tr.kind = .pt ∧ tr'.kind = .pt := by
     rcases hk with hk | ⟨hk, hwf⟩ <;> rcases c3 with c3 | ⟨c3, hrx'⟩
     · exact ⟨hk, c3⟩
-    · exact absurd e1 (hT.counts.ne htr (by rw [hk]; simp) t' tr' c2 c3)
+    · exact absurd e1 (hT.counts.ne htr (by rw [hk]; simp) t' tr' c2 (Or.inl c3))
     · exact absurd e1.symm (hT.counts.ne c2 (by rw [c3]; simp) t tr htr hk)
     · subst hwf
       have hjm : rj.kind = .mut := by simpa using hwk

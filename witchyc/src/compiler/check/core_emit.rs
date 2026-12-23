@@ -520,7 +520,7 @@ impl<'p> Emitter<'p> {
                 _ => {}
             }
         }
-        let used = ["int", "raw", "pt", "range", "atok", "alloc", "Parts", "Halves", "CellSplit", "static"].iter().map(|s| s.to_string()).collect();
+        let used = ["int", "raw", "pt", "range", "atok", "alloc", "counted", "node", "Parts", "Halves", "CellSplit", "Contents", "static"].iter().map(|s| s.to_string()).collect();
         Emitter { layouts, brands: BTreeMap::new(), shapes, signatures, functions, records, sums, aliases, adts: Default::default(), building: Default::default(), adt_text: Vec::new(), used, kept: BTreeMap::new(), handed: Default::default(), accepted: false, externs: BTreeMap::new(), bodies: BTreeMap::new(), guards, grown, early, settled, packed: BTreeMap::new() }
     }
 

@@ -31,6 +31,7 @@ inductive Base where
   | atok    -- `AllocationToken<Int>`: the allocation as a whole
   | alloc   -- `Allocation<Int>`: the owner in owner mode
   | counted -- `Rc<Int>`: one of the handles of a counted allocation
+  | node    -- `Rc<Cell<Option<Node>>>`: a handle of a counted cell that holds another such handle
   deriving DecidableEq, Repr, Inhabited
 
 /-- What a reference points at. -/
@@ -85,6 +86,7 @@ inductive Builtin where
   | split | join | cell | unsplit
   | borrow | borrowMut | init | take
   | counted | share | get | finish
+  | node | nodeShare | nodeSet | nodeTake | nodeEnd
   deriving DecidableEq, Repr, Inhabited
 
 inductive Callee where
@@ -170,6 +172,7 @@ structure Program where
 def adtParts : Nat := 0
 def adtHalves : Nat := 1
 def adtCellSplit : Nat := 2
+def adtContents : Nat := 3
 
 def builtinAdts : List AdtDecl :=
   [ { name := "Parts", nparams := 0,
@@ -180,7 +183,10 @@ def builtinAdts : List AdtDecl :=
                      fieldNames := ["low", "high"] }] },
     { name := "CellSplit", nparams := 0,
       variants := [{ name := "CellSplit", fields := [.base .range, .base .pt, .base .range],
-                     fieldNames := ["low", "cell", "high"] }] } ]
+                     fieldNames := ["low", "cell", "high"] }] },
+    { name := "Contents", nparams := 0,
+      variants := [{ name := "Empty", fields := [], fieldNames := [] },
+                   { name := "Holds", fields := [.base .node], fieldNames := ["node"] }] } ]
 
 def tInt : Ty := .leaf (.base .int)
 def tBase (b : Base) : Ty := .leaf (.base b)
@@ -212,6 +218,14 @@ def builtinSig : Builtin → Sig
   | .get => { nlts := 1, params := [.leaf (.ref .shr (.v 0) (.base .counted))],
               result := .leaf (.ref .shr (.v 0) (.base .int)) }
   | .finish => { nlts := 0, params := [tBase .counted], result := tInt }
+  | .node => { nlts := 0, params := [], result := tBase .node }
+  | .nodeShare => { nlts := 1, params := [.leaf (.ref .shr (.v 0) (.base .node))],
+                    result := tBase .node }
+  | .nodeSet => { nlts := 1, params := [.leaf (.ref .shr (.v 0) (.base .node)), tBase .node],
+                  result := .adt adtContents [] }
+  | .nodeTake => { nlts := 1, params := [.leaf (.ref .shr (.v 0) (.base .node))],
+                   result := .adt adtContents [] }
+  | .nodeEnd => { nlts := 0, params := [tBase .node], result := .adt adtContents [] }
 
 def Builtin.name : Builtin → String
   | .alloc => "alloc" | .free => "free" | .intoParts => "into_parts"
@@ -219,10 +233,12 @@ def Builtin.name : Builtin → String
   | .join => "join" | .cell => "cell" | .unsplit => "unsplit" | .borrow => "borrow"
   | .borrowMut => "borrow_mut" | .init => "init" | .take => "take"
   | .counted => "counted" | .share => "counted_share" | .get => "counted_get"
-  | .finish => "counted_end"
+  | .finish => "counted_end" | .node => "node" | .nodeShare => "node_share"
+  | .nodeSet => "node_set" | .nodeTake => "node_take" | .nodeEnd => "node_end"
 
 def allBuiltins : List Builtin :=
   [.alloc, .free, .intoParts, .fromParts, .release, .split, .join, .cell, .unsplit,
-   .borrow, .borrowMut, .init, .take, .counted, .share, .get, .finish]
+   .borrow, .borrowMut, .init, .take, .counted, .share, .get, .finish,
+   .node, .nodeShare, .nodeSet, .nodeTake, .nodeEnd]
 
 end Borrowck

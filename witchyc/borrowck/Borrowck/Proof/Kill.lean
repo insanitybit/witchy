@@ -282,7 +282,7 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
   have hxK : fr.la[x] ∈ allLa fr stk := List.mem_append_left _ (List.getElem_mem hx')
   have htok : TokInv (allLa (killFrame fr x m.nextA) stk) (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 := by
     have ht := hI.tok
-    refine ⟨⟨?_, ht.fresh, ?_, ?_, ht.uniq⟩, ht.ivl, ht.heap.of fun b hb hl => ?_,
+    refine ⟨⟨?_, ht.fresh, ?_, ?_, ht.uniq⟩, ht.ivl, ht.heap.of (TokMap.refl _) fun b hb hl => ?_,
       ht.counts.of (fun t r hl => ⟨r, hl, TokEqv.refl r⟩) fun t r hl _ => by
         obtain ⟨ha, hn⟩ := ht.aid t r hl.1 hl.2
         rw [hal]; simp [show r.aid ≠ m.nextA by omega, show r.aid ≠ fr.la[x] from fun he => hn (he ▸ hxK)]⟩
@@ -311,8 +311,14 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
       by_cases h1 : aid = m.nextA
       · simp only [h1, ite_true, Option.some.injEq] at hal'
         subst hal'; simp at hw; subst hw; exact HomeOK_nil rfl
-      · rcases hK' aid hK with h | hK0
-        · exact absurd h h1
+      · have hK0 : Holds (allLa fr stk) m aid := by
+          rcases hK with hK | hl
+          · exact Or.inl ((hK' aid hK).resolve_left h1)
+          · right
+            by_cases h2 : aid = fr.la[x]
+            · simp only [isLive, hal, h1, h2, ite_true, ite_false] at hl
+              cases hm0 : m.allocs fr.la[x] <;> simp_all
+            · simpa [isLive, hal, h1, h2] using hl
         simp only [h1, ite_false] at hal'
         split at hal'
         · cases hm0 : m.allocs aid with
@@ -343,7 +349,7 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
       · simp only [isLive, hal, h1, h2, hxn, ite_false, ite_true] at hl
         cases hmx : m.allocs fr.la[x] <;> simp [hmx] at hl
       · simpa [isLive, hal, h1, h2] using hl
-    · intro d rd q rq t h1 h2 h3 hw hv hl' hl hct hfd
+    · intro d rd q rq t h1 h2 h3 hw hv hl' hl hct hfd _
       have hq1 : rq.addr.aid ≠ m.nextA := by have := hm.aid_lt q rq h3; omega
       have hq2 : rq.addr.aid ≠ fr.la[x] := fun h2 => by
         simp only [isLive, hal, hq1, h2, hxn, ite_false, ite_true] at hl'

@@ -71,6 +71,7 @@ inductive TK where
   | atok
   | owner
   | counted   -- a handle of a counted allocation: it names the value's cell
+  | node      -- a handle of a counted allocation whose value is a cell for another
   deriving DecidableEq, Repr, Inhabited
 
 structure TokR where
@@ -382,14 +383,14 @@ def permCell (m : Mem) (refv : Val) (rawv : Val) (needMut : Bool) :
   .ok (a, l, h, tr)
 
 /-- The value's cell that a reference to a counted handle names, after using the reference. -/
-def handleCell (m : Mem) (refv : Val) : Res (Addr × Nat × Addr × TokR) := do
+def handleCell (m : Mem) (k : TK) (refv : Val) : Res (Addr × Nat × Addr × TokR) := do
   let (a, l) ← match refv with
     | .lf (.ref a l) => Res.ok (a, l)
     | .uninit => .bad .uninit
     | _ => .stuck
   useRef m a l
   let t ← asTok (← readCell m a)
-  let tr ← getTok m t .counted
+  let tr ← getTok m t k
   let h : Addr := { aid := tr.aid, idx := tr.lo }
   Res.ofBool (isLive m h.aid) (.bad .freed)
   .ok (a, l, h, tr)
@@ -401,6 +402,55 @@ def readPerm (m : Mem) (h : Addr) : Res Val :=
   match cellAt m h with
   | some .uninit => .contract
   | some v => .ok v
+  | none => .stuck
+
+/-! Handles of kind `k` of a counted allocation. -/
+
+/-- A counted allocation of the value `x`, and its first handle. -/
+def newHandle (m : Mem) (k : TK) (x : LV) : Mem × Val :=
+  let (m1, aid) := newAlloc m [.lf (.int 1), .lf x]
+  let (m2, t) := newTok m1 k aid 1 2
+  (m2, .lf (.tok t))
+
+/-- Another handle, and one more in the count. -/
+def shareStep (m : Mem) (k : TK) (pv : Val) : Res (Mem × Val) := do
+  let (a, l, h, _) ← handleCell m k pv
+  let m1 := revoke (revoke m (some l) a false) (some l) h false
+  let n ← asInt (← readCell m1 { aid := h.aid, idx := 0 })
+  match setCell m1 { aid := h.aid, idx := 0 } (.lf (.int (n + 1))) with
+  | some m2 =>
+    let (m3, t) := newTok m2 k h.aid 1 2
+    .ok (m3, .lf (.tok t))
+  | none => .stuck
+
+/-- One handle fewer. The last frees the allocation and gives its value. -/
+def endStep (m : Mem) (k : TK) (o : Val) : Res (Mem × Option LV) := do
+  let t ← asTok o
+  let r ← getTok m t k
+  if !isLive m r.aid then .bad .doubleFree else
+  let n ← asInt (← readCell m { aid := r.aid, idx := 0 })
+  let m1 := killTok m t
+  if n == 1 then
+    let x ← asLeaf (← readCell m { aid := r.aid, idx := 1 })
+    .ok (freeAlloc m1 r.aid, some x)
+  else
+    match setCell m1 { aid := r.aid, idx := 0 } (.lf (.int (n - 1))) with
+    | some m2 => .ok (m2, none)
+    | none => .stuck
+
+/-- What a node's cell holds, as a value of the record `Contents`. -/
+def contents : LV → Res Val
+  | .int _ => .ok (.con 0 [])
+  | .tok t => .ok (.con 1 [.tok t])
+  | _ => .stuck
+
+/-- Put `x` in the cell of the node that `pv` refers to, and give what it held. -/
+def swapStep (m : Mem) (pv : Val) (x : LV) : Res (Mem × Val) := do
+  let (a, l, h, _) ← handleCell m .node pv
+  let m1 := revoke (revoke m (some l) a false) (some l) h false
+  let old ← contents (← asLeaf (← readCell m1 h))
+  match setCell m1 h (.lf x) with
+  | some m2 => .ok (setHomes m2 (.lf x) h.aid, old)
   | none => .stuck
 
 /-- The token operations of OWNERSHIP-DESIGN §5. -/
@@ -522,20 +572,10 @@ def builtinStep (m : Mem) (b : Builtin) (vs : List Val) : Res (Mem × Val) := do
   -- the count's cell, so changing it ends no loan. `share` counts as a read of the value.
   | .counted, [xv] => do
     let x ← asInt xv
-    let (m1, aid) := newAlloc m [.lf (.int 1), .lf (.int x)]
-    let (m2, t) := newTok m1 .counted aid 1 2
-    .ok (m2, .lf (.tok t))
-  | .share, [pv] => do
-    let (a, l, h, _) ← handleCell m pv
-    let m1 := revoke (revoke m (some l) a false) (some l) h false
-    let n ← asInt (← readCell m1 { aid := h.aid, idx := 0 })
-    match setCell m1 { aid := h.aid, idx := 0 } (.lf (.int (n + 1))) with
-    | some m2 =>
-      let (m3, t) := newTok m2 .counted h.aid 1 2
-      .ok (m3, .lf (.tok t))
-    | none => .stuck
+    .ok (newHandle m .counted (.int x))
+  | .share, [pv] => shareStep m .counted pv
   | .get, [pv] => do
-    let (a, l, h, _) ← handleCell m pv
+    let (a, l, h, _) ← handleCell m .counted pv
     let m1 := revoke m (some l) a false
     let m2 := revoke m1 (some l) h false
     let _ ← readCell m2 h
@@ -543,18 +583,20 @@ def builtinStep (m : Mem) (b : Builtin) (vs : List Val) : Res (Mem × Val) := do
     .ok (m3, .lf (.ref h nl))
   -- The last handle frees the allocation and gives the value; another gives 0.
   | .finish, [o] => do
-    let t ← asTok o
-    let r ← getTok m t .counted
-    if !isLive m r.aid then .bad .doubleFree else
-    let n ← asInt (← readCell m { aid := r.aid, idx := 0 })
-    let m1 := killTok m t
-    if n == 1 then
-      let x ← asInt (← readCell m { aid := r.aid, idx := 1 })
-      .ok (freeAlloc m1 r.aid, .lf (.int x))
-    else
-      match setCell m1 { aid := r.aid, idx := 0 } (.lf (.int (n - 1))) with
-      | some m2 => .ok (m2, .lf (.int 0))
-      | none => .stuck
+    let (m1, x) ← endStep m .counted o
+    .ok (m1, .lf (.int (← asInt (.lf (x.getD (.int 0))))))
+  -- A node's value is a cell: another node, or a number when it is empty. No reference is ever
+  -- made to it, so changing it through a shared reference ends no loan. What it held is given
+  -- back, as is what the last handle's cell holds.
+  | .node, [] => .ok (newHandle m .node (.int 0))
+  | .nodeShare, [pv] => shareStep m .node pv
+  | .nodeSet, [pv, xv] => do
+    let t ← asTok xv
+    swapStep m pv (.tok t)
+  | .nodeTake, [pv] => swapStep m pv (.int 0)
+  | .nodeEnd, [o] => do
+    let (m1, x) ← endStep m .node o
+    .ok (m1, ← contents (x.getD (.int 0)))
   | _, _ => .stuck
 
 inductive Outcome where

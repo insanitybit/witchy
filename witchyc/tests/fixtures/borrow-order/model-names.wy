@@ -1,0 +1,19 @@
+// Types named like the reference model's own (borrowck/README.md): each is another type there.
+import console
+
+type Contents<'a>:
+    r: &'a U64
+
+type node:
+    n: U64
+
+fn look<'a>(c: &'a Contents<'a>) -> &'a U64:
+    return (*c).r
+
+fn other<'a>(c: &'a node) -> &'a U64:
+    return &(*c).n
+
+fn main(console: Console<Write>):
+    let n = node(3)
+    let c = Contents(other(&n))
+    console.print_int(*look(&c))

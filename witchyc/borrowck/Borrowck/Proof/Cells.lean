@@ -118,6 +118,7 @@ theorem HeapInv.of_cells {m m' : Mem} (h : HeapInv m) (hd : Deact m.loans m'.loa
       ¬ Within rd.addr rp.addr → validLoan m' d = true → isLive m' rp.addr.aid = true →
       isLive m rp.addr.aid = true →
       cellAt m rp.addr = some (.lf (.tok t)) → rd.addr.fld = none →
+      (∃ tr, Live m.toks t tr ∧ tr.kind ≠ .node) →
       cellAt m' rp.addr = cellAt m rp.addr ∧
         (cellAt m' rd.addr = cellAt m rd.addr ∨ ∃ n, cellAt m' rd.addr = some (.lf (.int n)))) :
     HeapInv m' := by
@@ -129,7 +130,7 @@ theorem HeapInv.of_cells {m m' : Mem} (h : HeapInv m) (hd : Deact m.loans m'.loa
   obtain ⟨t, tr, c1, c2, c3, c4, n, c5⟩ := h d r0 p rp0 h0 (hp ▸ h2) hp0 (by rw [← hda, ← hpa]; exact hw)
     (validLoan_deact hd hv).2 hl0
   obtain ⟨c1', c5'⟩ := hc d rd p rp t h1 h2 h3 hw hv hl (by rw [hpa]; exact hl0) (by rw [hpa]; exact c1)
-    (by rw [hda, c4])
+    (by rw [hda, c4]) ⟨tr, c2, by rcases c3 with h | ⟨h, -⟩ <;> rw [h] <;> simp⟩
   obtain ⟨tr', hl', k, a, lo, -⟩ := htk t tr c2
   refine ⟨t, tr', by rw [c1', hpa]; exact c1, hl', by rw [k, hdk]; exact c3, by rw [hda, c4, a, lo], ?_⟩
   rcases c5' with c5' | c5'
@@ -150,7 +151,7 @@ theorem HeapInv.owner_write {m m2 : Mem} {a : Addr} {v : Val} (h : HeapInv m) (h
     rw [ParentLt, hlo]; exact (ht.deact (deact_revoke m none a true) (Nat.le_refl _)).parentLt
   refine h.of_cells (by rw [hlo]; exact deact_revoke m none a true) (by rw [htk]; exact TokEqv.rfl')
     (fun _ _ _ hb => by rw [isLive_setCell hs, isLive_revoke] at hb; exact hb) ?_
-  intro d rd p rp _ h1 h2 h3 hw hv _ _ _ _
+  intro d rd p rp _ h1 h2 h3 hw hv _ _ _ _ _
   have hpa := parent_active_of_valid hpl h1 h2 h3 hv
   rw [hlo] at h1 h3
   have hov := revoke_owner_survive h3 hpa
@@ -177,9 +178,10 @@ theorem revoke_via_survive {m : Mem} {l0 : Nat} {t : Addr} {p r}
       refine Classical.byContradiction fun hn => ?_
       apply hrv; simp [revokes, ha, hov, hn]
 
-/-- A live cell holding a token is frame storage. -/
+/-- A live cell holding a token that is no node is frame storage. -/
 theorem HeapCells.tok_in {K : List Nat} {m : Mem} (h : HeapCells K m) {b : Addr} {t : Nat}
-    (hl : isLive m b.aid = true) (hc : cellAt m b = some (.lf (.tok t))) : b.aid ∈ K := by
+    (hl : isLive m b.aid = true) (hc : cellAt m b = some (.lf (.tok t)))
+    (hk : ∃ tr, Live m.toks t tr ∧ tr.kind ≠ .node) : b.aid ∈ K := by
   refine Classical.byContradiction fun hn => ?_
   simp only [cellAt, Option.bind_eq_bind] at hc
   cases hal : m.allocs b.aid with
@@ -188,8 +190,10 @@ theorem HeapCells.tok_in {K : List Nat} {m : Mem} (h : HeapCells K m) {b : Addr}
     cases hv : al.cells[b.idx]? with
     | none => simp [hal, hv] at hc
     | some v =>
-      rcases h b.aid hn hl al hal v (List.mem_of_getElem? hv) with rfl | ⟨n, rfl⟩ <;>
+      rcases h b.aid hn hl al hal v (List.mem_of_getElem? hv) with rfl | ⟨n, rfl⟩ | ⟨⟨u, r, rfl, h1, h2⟩, -⟩ <;>
         cases hf : b.fld <;> simp [hal, hv, hf] at hc
+      obtain ⟨tr, hl', hk⟩ := hk
+      subst hc; rw [hl'.1] at h1; cases h1; exact hk h2
 
 /-- A number written to a whole heap cell. -/
 theorem HeapInv.write_int {K : List Nat} {m m' m2 : Mem} {a : Addr} {n : Int} (h : HeapInv m)
@@ -202,8 +206,8 @@ theorem HeapInv.write_int {K : List Nat} {m m' m2 : Mem} {a : Addr} {n : Int} (h
   have hce : ∀ b, cellAt m' b = cellAt m b := fun b => by simp [cellAt, hal]
   refine h.of_cells (by rw [hlo]; exact hd) (by rw [htk2]; exact TokEqv.rfl')
     (fun _ _ _ hb => by rw [isLive_setCell hs] at hb; simpa [isLive, hal] using hb) ?_
-  intro d rd p rp t h1 h2 h3 hw hv _ hl hct hfd
-  have hpK := hc.tok_in hl hct
+  intro d rd p rp t h1 h2 h3 hw hv _ hl hct hfd htn
+  have hpK := hc.tok_in hl hct htn
   refine ⟨by rw [cellAt_setCell_other hs (fun e => absurd (e ▸ hpK) hK), hce], ?_⟩
   by_cases he : rd.addr.aid = a.aid ∧ rd.addr.idx = a.idx
   · have : rd.addr = a := by
@@ -227,7 +231,7 @@ theorem HeapInv.deref_write {K : List Nat} {m m3 : Mem} {l0 : Nat} {t : Addr} {v
     rw [ParentLt, hlo]; exact (ht.deact (deact_revoke m (some l0) t true) (Nat.le_refl _)).parentLt
   refine h.of_cells (by rw [hlo]; exact deact_revoke m (some l0) t true) (by rw [htk]; exact TokEqv.rfl')
     (fun _ _ _ hb => by rw [isLive_setCell hs, isLive_revoke] at hb; exact hb) ?_
-  intro d rd p rp tk h1 h2 h3 hw hv _ hl hct hfd
+  intro d rd p rp tk h1 h2 h3 hw hv _ hl hct hfd _
   have hpa := parent_active_of_valid hpl h1 h2 h3 hv
   rw [hlo] at h1 h3
   obtain ⟨rp0, hp0, -, hpa', -, -⟩ := revoke_loans_some h3

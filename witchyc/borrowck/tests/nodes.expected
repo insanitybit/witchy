@@ -1,0 +1,12 @@
+drop: accepted
+drop_all: accepted
+in_and_out: accepted
+last_gives: accepted
+through_another: accepted
+cycle: accepted
+uncycle: accepted
+used_after_put: refused: use of moved or uninitialized value `b`
+put_twice: refused: use of moved or uninitialized value `b`
+into_itself: refused: cannot move out of `a` because it is borrowed: `a` is borrowed (line 132) and the loan is held by `ra`, which is used later
+put_after_end: refused: cannot move out of `a` because it is borrowed: `a` is borrowed (line 142) and the loan is held by `ra`, which is used later
+taken_twice: refused: use of moved or uninitialized value `b`

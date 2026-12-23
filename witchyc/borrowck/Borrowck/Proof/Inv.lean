@@ -88,6 +88,7 @@ def BShape : Base → LV → Prop
   | .atok, v => ∃ t, v = .tok t
   | .alloc, v => ∃ t, v = .tok t
   | .counted, v => ∃ t, v = .tok t
+  | .node, v => ∃ t, v = .tok t
 
 /-- A field value of a pointee: a leaf of the field's base type, or a reference for a
 reference field. -/
@@ -224,6 +225,7 @@ def BaseVal (tk : Toks) : Base → LV → Prop
   | .atok, v => TokVal tk .atok v
   | .alloc, v => TokVal tk .owner v
   | .counted, v => TokVal tk .counted v
+  | .node, v => TokVal tk .node v
 
 theorem BaseVal.shape {tk : Toks} {b : Base} {v : LV} (h : BaseVal tk b v) : BShape b v := by
   cases b <;> simp only [BaseVal, TokVal] at h
@@ -550,9 +552,12 @@ home. -/
 def HomeOK (tk : Toks) (aid : Nat) (v : Val) : Prop :=
   v.toks.Nodup ∧ ∀ t ∈ v.toks, ∃ r, tk t = some r ∧ r.home = aid ∧ r.alive = true
 
-/-- Token `t` sits in a cell of an allocation of `K`. -/
+/-- An allocation whose cells hold what they hold: frame storage, or a live allocation. -/
+def Holds (K : List Nat) (m : Mem) (aid : Nat) : Prop := aid ∈ K ∨ isLive m aid = true
+
+/-- Token `t` sits in a cell of frame storage or of the live heap. -/
 def InCells (K : List Nat) (m : Mem) (t : Nat) : Prop :=
-  ∃ aid ∈ K, ∃ al, m.allocs aid = some al ∧ ∃ v ∈ al.cells, t ∈ v.toks
+  ∃ aid, Holds K m aid ∧ ∃ al, m.allocs aid = some al ∧ ∃ v ∈ al.cells, t ∈ v.toks
 
 /-- An owner or an `AllocationToken`: the permission for the allocation as a whole. -/
 def Whole (k : TK) : Prop := k = .owner ∨ k = .atok
@@ -560,12 +565,17 @@ def Whole (k : TK) : Prop := k = .owner ∨ k = .atok
 /-- A `PointsTo` or `PointsToRange` token: the permission for a run of cells. -/
 def Part (k : TK) : Prop := k = .pt ∨ k = .range
 
-/-- The token table against the storage `K` of every frame: a token in a cell of `K` is homed
-there (so two locals never hold one token); tokens beyond `nextT` are unused; a live token's
+/-- A handle of a counted allocation. -/
+def Handle (k : TK) : Prop := k = .counted ∨ k = .node
+
+@[simp] theorem handle_iff {k : TK} : Handle k ↔ k = .counted ∨ k = .node := Iff.rfl
+
+/-- The token table against the storage `K` of every frame: a token in a cell of `K` or of the
+live heap is homed there (so two cells never hold one token); tokens beyond `nextT` are unused; a live token's
 allocation is not frame storage, and when the token is an owner or an `AllocationToken`, the
 allocation is live and no other live owner or `AllocationToken` names it. -/
 structure TokBase (K : List Nat) (m : Mem) : Prop where
-  homes : ∀ aid ∈ K, ∀ al, m.allocs aid = some al → ∀ v ∈ al.cells, HomeOK m.toks aid v
+  homes : ∀ aid, Holds K m aid → ∀ al, m.allocs aid = some al → ∀ v ∈ al.cells, HomeOK m.toks aid v
   fresh : ∀ t, m.nextT ≤ t → m.toks t = none
   aid : ∀ t r, m.toks t = some r → r.alive = true → r.aid < m.nextA ∧ r.aid ∉ K
   live : ∀ t r, m.toks t = some r → r.alive = true → Whole r.kind → isLive m r.aid = true
@@ -588,20 +598,26 @@ structure Ivl (tk : Toks) : Prop where
   /-- A `PointsTo` token names one cell. -/
   pt : ∀ t r, Live tk t r → r.kind = .pt → r.lo < r.hi
 
-/-- A live allocation that is not frame storage (the heap) holds numbers and uninitialized
-cells. -/
+/-- `v` is a node in a cell of `aid`, whose live tokens are all nodes. -/
+def NodeIn (tk : Toks) (aid : Nat) (v : Val) : Prop :=
+  (∃ t r, v = .lf (.tok t) ∧ tk t = some r ∧ r.kind = .node) ∧
+    ∀ t r, Live tk t r → r.aid = aid → r.kind = .node
+
+/-- A live allocation that is not frame storage (the heap) holds numbers, uninitialized
+cells, and nodes, the last only in a node's own allocation. -/
 def HeapCells (K : List Nat) (m : Mem) : Prop :=
   ∀ aid, aid ∉ K → isLive m aid = true → ∀ al, m.allocs aid = some al →
-    ∀ v ∈ al.cells, v = .uninit ∨ ∃ n, v = .lf (.int n)
+    ∀ v ∈ al.cells, v = .uninit ∨ (∃ n, v = .lf (.int n)) ∨ NodeIn m.toks aid v
 
 /-- A live handle of a counted allocation names the second cell of a live allocation of two
-numbers, the count and the value. Every live token of that allocation is a handle, and they are
+cells, the count and the value. Every live token of that allocation is a handle of its kind, and they are
 no more than the count: so the allocation is not freed while one is left. The count is exact
 except inside an operation, but safety needs only this side. -/
 def Counts (m : Mem) : Prop :=
-  ∀ t r, Live m.toks t r → r.kind = .counted → r.lo = 1 ∧ ∃ (ts : List Nat) (n x : Int),
-    (∀ t' r', Live m.toks t' r' → r'.aid = r.aid → r'.kind = .counted ∧ t' ∈ ts) ∧
-    (ts.length : Int) ≤ n ∧ m.allocs r.aid = some { live := true, cells := [.lf (.int n), .lf (.int x)] }
+  ∀ t r, Live m.toks t r → Handle r.kind → r.lo = 1 ∧ ∃ (ts : List Nat) (n : Int) (x : LV),
+    (∀ t' r', Live m.toks t' r' → r'.aid = r.aid → r'.kind = r.kind ∧ t' ∈ ts) ∧
+    (ts.length : Int) ≤ n ∧ m.allocs r.aid = some { live := true, cells := [.lf (.int n), .lf x] } ∧
+    (r.kind = .counted → ∃ i, x = .int i)
 
 /-- The token invariant: the table against the storage, the parts' intervals, the heap's cells,
 and the counts. -/
@@ -610,7 +626,8 @@ structure TokInv (K : List Nat) (m : Mem) : Prop extends TokBase K m where
   heap : HeapCells K m
   counts : Counts m
 
-/-- Tokens in flight (in values being moved): distinct, and in no cell of `K`. -/
+/-- Tokens in flight (in values being moved): distinct, and in no cell of `K` or of
+the live heap. -/
 def Flight (K : List Nat) (m : Mem) (ts : List Nat) : Prop := ts.Nodup ∧ ∀ t ∈ ts, ¬ InCells K m t
 
 /-- The tokens a heap edge of kind `k` is taken through: a `PointsTo`, or a counted handle when
