@@ -1,0 +1,6 @@
+import console
+type Pair<A, B = A, const W: U64, const H: U64 = W>:
+    x: A
+    y: B
+fn main():
+    return

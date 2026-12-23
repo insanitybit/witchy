@@ -1,0 +1,10 @@
+import console
+type Pair<'a, A = &'a U64, const WIDTH: U64 = 4>:
+    x: A
+    y: &'a U64
+fn use_pair<'a>(p: &Pair<'a>) -> U64:
+    return *p.x
+fn main(out: Console<Write>):
+    let x: U64 = 42
+    let y = Pair(&x, &x)
+    out.print_int(use_pair(&y))

@@ -10,6 +10,41 @@ pub(super) struct Inputs {
     pub values: Vec<a::Type>,
 }
 
+// Const defaults are literal witnesses or references to earlier
+// const inputs. Check those in the declaring scope before handing
+// the type defaults to the layout checker. The full default list
+// remains on the trait signature used for selection.
+pub(super) fn trait_types(names: &[String], bounds: &[Vec<String>], mut terms: Vec<a::Type>,
+    at: &Range<usize>) -> Result<Vec<a::Type>, Diagnostic> {
+    use crate::parser::const_generics::scalar_bound;
+    if terms.is_empty() { return Ok(terms); }
+    if terms.len() > names.len() || bounds.len() != names.len() {
+        return Err(refuse(at, "trait defaults require matching input declarations"));
+    }
+    let first = names.len() - terms.len();
+    let mut end = terms.len();
+    for (i, term) in terms.iter().enumerate().rev() {
+        let Some(expected) = scalar_bound(&bounds[first + i]) else { break };
+        let given = match term {
+            a::Type::Named(n, args) if args.is_empty() => {
+                if let Some(key) = n.strip_prefix("Witchy#") {
+                    crate::compiler::semantic_types::Constant::read(key, 0, crate::compiler::impls::IMPL)
+                        .ok().map(|v| v.kind())
+                } else {
+                    names[..first + i].iter().position(|p| p == n).and_then(|slot| scalar_bound(&bounds[slot]))
+                }
+            }
+            _ => None,
+        };
+        if given != Some(expected) {
+            return Err(refused(at, format!("the const default for `{}` needs {expected}", names[first + i])));
+        }
+        end = i;
+    }
+    terms.truncate(end);
+    Ok(terms)
+}
+
 pub(super) fn remember(scopes: &mut Vec<a::DefaultScope>, names: &[String], mut terms: Vec<a::Type>, receiver: bool, at: &Range<usize>) {
     // Defaults depending on a supertrait have their own bounded
     // declaration, checked with that evidence by check_templates.

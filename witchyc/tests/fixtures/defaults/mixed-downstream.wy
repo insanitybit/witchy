@@ -1,0 +1,6 @@
+import console
+import "parts/mixed-inputs.wy"
+fn main(out: Console<Write>):
+    let x: Packet<U64,7,7> = Packet(21)
+    out.print_int(by_default(&x))
+    out.print_int(by_name(&x))

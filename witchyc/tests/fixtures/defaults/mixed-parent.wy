@@ -1,0 +1,14 @@
+import console
+trait Capacity<T = U64, const N: U64 = 3>:
+    fn space(self: &Self, n: &T) -> U64:
+        return N
+trait Advanced: Capacity
+impl Advanced for Bucket
+type Bucket:
+    a: U64
+impl Capacity for Bucket
+fn count<T: Advanced>(x: &T) -> U64:
+    return x.space(&0)
+fn main(out: Console<Write>):
+    let b = Bucket(0)
+    out.print_int(count(&b) * 14)

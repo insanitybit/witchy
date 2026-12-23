@@ -555,6 +555,34 @@ name and a scalar kind, and remove or duplicate a row. The transcript
 checks these observations before layout erasure. The Rust parser and
 the correspondence between source names and model indices remain trusted.
 
+## Mixed defaults
+
+[MixedDefaults.lean](MixedDefaults.lean) splits a declaration at the
+boundary between type and scalar inputs. `split_eq` proves that
+applying the two parts in succession gives the result of one complete
+pass, including on failure. `write_through` allows a completed prefix
+to be written out, preserving the remaining choices. `verify_iff` and
+`one_key` characterize replay of the completed argument vector.
+
+For a view, the omitted terms must be independent of the receiver.
+`abbreviate_iff` checks the absence of the receiver slot and proves
+that every receiver then yields exactly the supplied suffix.
+`view_key` connects the check to successful filling. These theorems
+assume a resolved declaration with well-defined slot identities.
+They leave name resolution, alias expansion and the dispatch code
+to separate checks.
+
+[MixedGrid.lean](MixedGrid.lean) compares 960 input lists and 252
+borrowed views with [Rust observations](../src/compiler/defaults_tests/mixed.rs).
+The first group includes records, sums, aliases and traits with both
+scalar kinds. It has 360 successes and 600 refusals. The second group
+uses one owner and one method with a shared or exclusive receiver.
+Its 40 successes include the full arguments, borrow permission,
+arm and owner. The remaining 212 fail. Ten invalid argument vectors
+and fourteen changed transcripts exercise the reader and replay checks.
+This comparison observes the checked representation before erasure.
+Execution and the lifetime of a returned borrow need separate tests.
+
 ## Transparent aliases in a method signature
 
 [Transparent.lean](Transparent.lean) gives a declarative relation and

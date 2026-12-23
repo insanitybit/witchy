@@ -1,0 +1,11 @@
+import console
+type Enabled<T = U64, const On: Bool = true>:
+    value: T
+fn read<const F: Bool>(v: &Enabled<U64, F>) -> U64:
+    if F:
+        return v.value
+    return 0
+fn main(out: Console<Write>):
+    let a: Enabled = Enabled<U64, 2>(42)
+    let b: Enabled<U64, false> = Enabled<U64, false>(3)
+    out.print_int(read<true>(&a) + read<false>(&b))

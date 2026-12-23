@@ -1301,6 +1301,21 @@ trailing. The compiler checks them at the declaration even if every
 caller supplies the argument. A later parameter or a name available
 only at the call site cannot supply a default.
 
+A [scalar default](wasm-const-generics.md#defaults) can follow a type
+default. Named equations come after the positional inputs. In
+[`Scale<Output = U64>`](../tests/fixtures/defaults/mixed-equation.wy),
+both the type and the width come from the declaration.
+
+A borrowed view may omit inputs that follow from the declaration and
+the supplied arguments. For [`dyn trait Check<X = U64, const Width: U64 = 7>`](../tests/fixtures/defaults/mixed-view.wy),
+`&dyn Check` and `&dyn Check<U64, 7>` give access to the same methods.
+Passing one spelling to a function expecting the other preserves
+[the loan on the receiver](../tests/fixtures/defaults/mixed-view-lend.wy).
+A [default of `Self`](../tests/fixtures/defaults/mixed-view-closed.wy)
+requires the caller to write the type because a view hides the receiver.
+Keep any [associated equations](../tests/fixtures/defaults/mixed-view-output.wy)
+in the view.
+
 A default can project through the bounds of an earlier parameter.
 
 ```wy

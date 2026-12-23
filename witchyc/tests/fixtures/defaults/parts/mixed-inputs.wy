@@ -1,0 +1,11 @@
+pub type Packet<X = U64, const W: U64 = 7, const H: U64 = W>:
+    value: X
+pub trait Sized<X = Self, const W: U64 = 7, const H: U64 = W>:
+    fn count(self: &Self, other: &X) -> U64
+impl Sized for Packet:
+    fn count(self: &Packet, other: &Packet) -> U64:
+        return self.value + other.value
+pub fn by_default<T: Sized>(p: &T) -> U64:
+    return p.count(p)
+pub fn by_name<T: Sized<T, 7, 7>>(p: &T) -> U64:
+    return p.count(p)

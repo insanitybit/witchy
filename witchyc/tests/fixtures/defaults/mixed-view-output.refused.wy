@@ -1,0 +1,45 @@
+import console
+
+type Request:
+    count: U64
+type Response<T>:
+    reading: T
+type Status:
+    reading: U64
+
+dyn trait Read<A = Request>:
+    type Out
+    fn get(self: &Self, a: A) -> Self.Out
+
+type Up:
+    n: U64
+type Down:
+    n: U64
+type Other:
+    n: U64
+
+impl Read for Up:
+    type Out = Response<U64>
+    fn get(self: &Up, a: Request) -> Response<U64>:
+        return Response(self.n + a.count)
+impl Read<Request> for Down:
+    type Out = Response<U64>
+    fn get(self: &Down, a: Request) -> Response<U64>:
+        return Response(self.n - a.count)
+impl Read<Request> for Other:
+    type Out = Status
+    fn get(self: &Other, a: Request) -> Status:
+        return Status(self.n)
+
+fn use_it<T: Any + Read<Request, Out = Response<U64>>>(r: &T) -> U64:
+    let msg = r.get(Request(1))
+    return msg.reading
+
+fn call(r: &dyn Read<Out = Status>) -> U64:
+    return use_it(r)
+
+fn main(console: Console<Write>):
+    let a = Up(41)
+    let b = Down(43)
+    console.print_int(call(&a))
+    console.print_int(call(&b))

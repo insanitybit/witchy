@@ -1,0 +1,12 @@
+import console
+
+trait Width<T = U64, const N: U64 = 4>
+type Key:
+    x: U64
+impl Width for Key
+fn read<K: Width<U64, 8>>(item: &K) -> U64:
+    return 42
+
+fn main(out: Console<Write>):
+    let x = Key(7)
+    out.print_int(read(&x))

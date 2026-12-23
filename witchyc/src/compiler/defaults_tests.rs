@@ -1,6 +1,8 @@
 //! Offline observations of the arguments after method and type lifting.
 use crate::ast::{Declaration, Program, Type};
 
+mod mixed;
+
 fn token(t: &Type) -> String {
     match t {
         Type::Borrow { lifetime: Some(l), mutable: false, inner } => format!("&{}{}", &l[1..], token(inner)),

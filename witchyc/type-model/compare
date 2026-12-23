@@ -389,6 +389,30 @@ done
 t/test rust --incremental --lib compiler::defaults_tests::defaults_grid -- --ignored --exact --nocapture >"$dir/defaults-test" || { cat "$dir/defaults-test"; exit 1; }
 grep '^defaults-v1 ' "$dir/defaults-test" >"$dir/defaults-rust"
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Defaults.olean" witchyc/type-model/Defaults.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/MixedDefaults.olean" witchyc/type-model/MixedDefaults.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/MixedGrid.olean" witchyc/type-model/MixedGrid.lean
+t/test rust --incremental --lib compiler::defaults_tests::mixed::grid -- --ignored --exact --nocapture >"$dir/mixed-test" || { cat "$dir/mixed-test"; exit 1; }
+grep '^mixed-v1 ' "$dir/mixed-test" >"$dir/mixed-rust"
+test "$(wc -l <"$dir/mixed-rust")" -eq 1212
+sed '1s/mixed-v1/mixed-v2/' "$dir/mixed-rust" >"$dir/mixed-version"
+sed '2s/Bool,Bool/Bool,U64/' "$dir/mixed-rust" >"$dir/mixed-type"
+sed '4s/7,7/7,4/' "$dir/mixed-rust" >"$dir/mixed-scalar"
+sed '/^mixed-v1 input 3 0 0 0 0 /s/One,One/U64,U64/' "$dir/mixed-rust" >"$dir/mixed-self"
+sed '/^mixed-v1 input 0 0 0 3 4 /s/refuse/accept Bool,U64,7,4/' "$dir/mixed-rust" >"$dir/mixed-cycle"
+sed '/^mixed-v1 input 2 0 3 0 0 /s/refuse/accept U64,U64,4,4/' "$dir/mixed-rust" >"$dir/mixed-forward"
+sed '/^mixed-v1 input 1 1 0 0 0 /s/F,F/4,4/' "$dir/mixed-rust" >"$dir/mixed-kind"
+sed '/^mixed-v1 view 0 0 0 0 /s/false/true/' "$dir/mixed-rust" >"$dir/mixed-loan"
+sed '/^mixed-v1 view 0 0 0 1 /s/0 One/1 One/' "$dir/mixed-rust" >"$dir/mixed-arm"
+sed '/^mixed-v1 view 0 0 0 0 /s/One/Two/' "$dir/mixed-rust" >"$dir/mixed-owner"
+sed '/^mixed-v1 view 2 2 0 0 /s/refuse/accept One,4 false 0 One/' "$dir/mixed-rust" >"$dir/mixed-hidden"
+sed '/^mixed-v1 view 0 1 0 0 /s/refuse/accept Bool,4 false 0 One/' "$dir/mixed-rust" >"$dir/mixed-key"
+sed '$d' "$dir/mixed-rust" >"$dir/mixed-short"
+{ cat "$dir/mixed-rust"; tail -n 1 "$dir/mixed-rust"; } >"$dir/mixed-duplicate"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/MixedGrid.lean "$dir/mixed-rust" --reject \
+    "$dir/mixed-version" "$dir/mixed-type" "$dir/mixed-scalar" "$dir/mixed-self" \
+    "$dir/mixed-cycle" "$dir/mixed-forward" "$dir/mixed-kind" "$dir/mixed-loan" \
+    "$dir/mixed-arm" "$dir/mixed-owner" "$dir/mixed-hidden" "$dir/mixed-key" \
+    "$dir/mixed-short" "$dir/mixed-duplicate"
 LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/DefaultsGrid.lean "$dir/defaults-rust"
 sed '/^defaults-v1 data 2 b 2 6 0 /s/&b/\&a/' "$dir/defaults-rust" >"$dir/defaults-region"
 sed '/^defaults-v1 trait One U64 0 0 /s/,One,One$/,Two,Two/' "$dir/defaults-rust" >"$dir/defaults-receiver"

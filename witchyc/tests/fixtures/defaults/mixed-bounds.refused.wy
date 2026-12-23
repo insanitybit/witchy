@@ -1,0 +1,10 @@
+import console
+type Panel<T = U64, const W: U64 = 3, const H: U64 = W> where W <= 2:
+    padding: T
+fn area<const Width: U64, const Height: U64>(x: &Panel<U64, Width, Height>) -> U64:
+    return Width * Height + x.padding
+fn main(out: Console<Write>):
+    let a: Panel = Panel<U64,3,3>(1)
+    let b: Panel<U64,4,4> = Panel<U64,4>(2)
+    let c: Panel<U64,3,3> = Panel(5)
+    out.print_int(area(&a) + area(&b) + area(&c))

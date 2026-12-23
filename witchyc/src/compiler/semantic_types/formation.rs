@@ -295,9 +295,18 @@ impl Types {
                 types.remember_bounds(owner, names, &vec![Vec::new(); names.len()]);
             }
             if let Some(data) = data {
-                for term in data.type_defaults.iter().chain(receiver_default) {
+                // Defaults align with the last written parameters.
+                // Projected outputs follow those parameters in the
+                // environment and do not get input defaults.
+                let first = data.arity.checked_sub(data.type_defaults.len())
+                    .ok_or_else(|| error("more defaults than declared inputs"))?;
+                for (i, term) in data.type_defaults.iter().chain(receiver_default).enumerate() {
                     let ty = types.ty_in(term, owner, names)?;
-                    if types.scalar_kind(ty).is_some() {
+                    let kind = types.scalar_kind(ty);
+                    if first + i < data.arity
+                        && let Some(expected) = crate::parser::const_generics::scalar_bound(&data.bounds[first + i]) {
+                        if kind != Some(expected) { return Err(error("a const default has the wrong scalar kind")); }
+                    } else if kind.is_some() {
                         return Err(error("a type parameter needs a type as its default"));
                     }
                 }

@@ -78,8 +78,34 @@ struct Pattern {
     sizes: Vec<sizes::Edit>,
     /// The signature mentions a scalar and the call needs inference.
     infer: bool,
+    /// Number of type inputs before the const suffix, when a
+    /// positional default can omit both kinds in one application.
+    mixed: Option<usize>,
     /// Where its name is among `tokens`; an impl has none.
     name: Option<usize>,
+}
+
+// The scalar parameters have already been removed. Only an equals
+// sign on the final type parameter starts a mixed default suffix.
+// In particular, an equation in a bound is not a parameter default.
+fn mixed_prefix(ts: &[Token], open: usize) -> Option<usize> {
+    if !symbol(ts.get(open), "<") { return None; }
+    let (close, commas) = list(ts, open)?;
+    let last = commas.last().copied().unwrap_or(open) + 1;
+    let mut depth = 0;
+    for t in &ts[last..close] {
+        match t.kind {
+            Kind::Symbol("<" | "(" | "[") => depth += 1,
+            Kind::Symbol(">" | ")" | "]") => depth -= 1,
+            Kind::Symbol("=") if depth == 0 => {
+                let regions = std::iter::once(open).chain(commas.iter().copied())
+                    .take_while(|i| matches!(ts[i+1].kind, Kind::Lifetime(_))).count();
+                return Some(commas.len() + 1 - regions);
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 struct Expansion<'a> {
@@ -145,10 +171,17 @@ impl Expansion<'_> {
                     return Err(refuse(&parameter[0], "a const parameter on an impl or method cannot have a default"));
                 }
                 let expr = &parameter[5..];
-                let (default, given) = if let Some(value) = self.value(expr) {
-                    (DefaultArg::Literal(value), value.kind())
-                } else if expr.len() == 1 && let Some(slot) = consts.iter().position(|c| word(expr.first()) == Some(&c.name)) {
+                // A same-named module constant cannot displace a
+                // formal or turn a forward reference into a literal.
+                let variable = match expr { [t] => word(Some(t)), _ => None };
+                let (default, given) = if let Some(n) = variable
+                    && let Some(slot) = consts.iter().position(|c| c.name == n) {
                     (DefaultArg::Earlier(slot), consts[slot].kind.as_str())
+                } else if let Some(n) = variable && !matches!(n, "true" | "false")
+                    && edges[index..].windows(2).any(|p| word(declaration.get(p[0] + 2)) == Some(n)) {
+                    return Err(refuse(&parameter[0], "a const default may name only an earlier const parameter"));
+                } else if let Some(value) = self.value(expr) {
+                    (DefaultArg::Literal(value), value.kind())
                 } else {
                     return Err(refuse(&parameter[0], "a const default needs a scalar constant or an earlier const parameter"));
                 };
@@ -237,13 +270,8 @@ impl Expansion<'_> {
             // Normalize nested uses in their values without counting
             // the equation as a positional constant.
             let mut equations = Vec::new();
-            let args = if typed && let Some(i) = args.iter().position(|a| symbol(a.get(1), "=")) {
-                equations = self.uses(tokens[edges[i]..close].to_vec())?;
-                equations[0].kind = Kind::Symbol(",");
-                &args[..i]
-            } else {
-                args.as_slice()
-            };
+            let end = if typed { args.iter().position(|a| symbol(a.get(1), "=")) } else { None };
+            let args = &args[..end.unwrap_or(args.len())];
             let scalar = |arg: &[Token]| -> Result<Option<Value>, Diagnostic> {
                 if arg.len() > 1 && arg.iter().all(|t| matches!(t.kind, Kind::Name(_) | Kind::Integer(_) | Kind::Symbol("(" | ")" | "+" | "-" | "*")))
                     && arg.iter().any(|t| matches!(t.kind, Kind::Symbol("+" | "-" | "*"))) {
@@ -253,6 +281,19 @@ impl Expansion<'_> {
             };
             let mut first = 0;
             while first < args.len() && !scalar::open(args[first]) && scalar(args[first])?.is_none() { first += 1; }
+            // Filling the scalar tail in front of an omitted type
+            // would bind its first value to a type slot. Leave that
+            // entire suffix to the scoped default resolver instead.
+            let short = pattern.mixed.is_some_and(|types| {
+                args[..first].iter().filter(|a| !matches!(a.first().map(|t| &t.kind), Some(Kind::Lifetime(_)))).count() < types
+            });
+            if short && first < args.len() {
+                return Err(refuse(token, "supply all type arguments before an explicit const argument"));
+            }
+            if !short && let Some(i) = end {
+                equations = self.uses(tokens[edges[i]..close].to_vec())?;
+                equations[0].kind = Kind::Symbol(",");
+            }
             if args[first..].iter().any(|a| scalar::open(a)) {
                 let tail = self.forwarded(pattern, token, &args[first..])?;
                 out.extend_from_slice(&tokens[at..at+2]);
@@ -294,6 +335,13 @@ impl Expansion<'_> {
             }
             if !pattern.domains.admits(&values) {
                 return Err(refuse(token, format!("const arguments do not meet the size bounds on `{name}`")));
+            }
+            if short {
+                // The default scalar values met the same size bounds
+                // as an explicit list. Visit nested arguments normally.
+                out.push(token.clone());
+                at += 1;
+                continue;
             }
             let types = if first == 0 { Vec::new() } else { self.uses(tokens[at + 2..edges[first]].to_vec())? };
             scalar::call(&mut out, token, &tokens[close], types, &values, equations);
@@ -403,11 +451,14 @@ pub(super) fn expand(tokens: Vec<Token>, constants: &BTreeMap<String, Expression
         }
         let (body, consts) = expansion.parameters(declaration, open, keyword == Some("impl"))?;
         if keyword == Some("impl") {
-            expansion.impls.push(Pattern { tokens: body, consts, domains: Default::default(), sizes: vec![], infer: false, name: None });
+            expansion.impls.push(Pattern { tokens: body, consts, domains: Default::default(), sizes: vec![], infer: false, mixed: None, name: None });
             continue;
         }
         let Some(name) = word(declaration.get(head + 1)) else { return Err(refuse(&declaration[head], "a declaration with const parameters has a name")); };
-        if expansion.named.insert(name.to_string(), Pattern { tokens: body, consts, domains: Default::default(), sizes: vec![], infer: false, name: Some(head + 1) }).is_some() {
+        let mixed = if matches!(keyword, Some("type" | "trait")) && consts[0].default.is_some() {
+            mixed_prefix(&body, open)
+        } else { None };
+        if expansion.named.insert(name.to_string(), Pattern { tokens: body, consts, domains: Default::default(), sizes: vec![], infer: false, mixed, name: Some(head + 1) }).is_some() {
             return Err(refuse(&declaration[head + 1], format!("two declarations with const parameters are named `{}`: a use names one by its name alone", name.split('@').next().unwrap_or(name))));
         }
     }

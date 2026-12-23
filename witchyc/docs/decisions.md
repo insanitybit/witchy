@@ -11491,3 +11491,22 @@ and the [independent model](../type-model/README.md#receiver-aliases).
 Reject an unresolved projection as a receiver head. The source
 expander limits a traversal to depth 64 and 4,096 visits. Reaching
 either limit is a diagnostic.
+
+## Complete type and scalar defaults in order
+
+A shortcut that filled in omitted widths before checking the
+type arguments could put the first width into an empty type slot.
+Keep the whole trailing list in the declaration when an application
+can omit both. Validate scalar kinds and size conditions, then fill
+missing slots in order under the earlier substitutions. Count input
+slots before any projected outputs. A named equation supplies an
+output and consumes no input. See [mixed defaults](wasm-const-generics.md#defaults).
+
+For a borrowed interface, permit omission only when the written
+prefix determines the suffix without knowing the owner. Give each
+shorter spelling the same tagged sum and loan parameter. This keeps
+forwarding, arm order and the origin of a returned reference intact.
+An implementation that happens to be the only one in a program
+does not justify choosing a hidden receiver as a default. See
+[the view example](wasm-traits.md#trailing-type-arguments) and
+[the independent model](../type-model/README.md#mixed-defaults).

@@ -1,0 +1,17 @@
+import console
+
+trait Plain<T = U64, const W: U64 = 7>
+trait Strong: Plain
+type Identity<T> = T
+type Number:
+    value: U64
+
+impl Plain<U64, 9> for Number
+impl Strong for Identity<Number>
+
+fn choose<T: Strong>(item: &T) -> U64:
+    return 42
+
+fn main(out: Console<Write>):
+    let x = Number(7)
+    out.print_int(choose(&x))

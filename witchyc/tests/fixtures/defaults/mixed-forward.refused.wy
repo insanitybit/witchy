@@ -1,0 +1,9 @@
+import console
+type Pair<A, B = A, const W: U64 = 4, const H: U64 = W>:
+    x: A
+    y: B
+fn use_pair<const N: U64>(p: &Pair<U64, U64, N>) -> U64:
+    return p.x + p.y + N
+fn main(out: Console<Write>):
+    let x: Pair<U64> = Pair<U64, U64, 4, 8>(15, 23)
+    out.print_int(use_pair<4>(&x))

@@ -109,21 +109,24 @@ pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, constants: &BTreeMap
     let data = name > 0 && word(ts.get(name - 1)) == Some("type");
     // Impl premises constrain applicability after header selection.
     // Keep them in the same form used by data formation.
+    let after = if symbol(ts.get(name + 1), "<") {
+        list(&ts, name + 1).expect("retained type argument list").0 + 1
+    } else { name + 1 };
     let alias = name > 0 && word(ts.get(name - 1)) == Some("trait")
-        && ts.iter().take_while(|t| t.kind != Kind::Newline).any(|t| symbol(Some(t), "="));
+        && symbol(ts.get(after), "=");
     let relations = data || alias || pattern.name.is_none();
     if !relations { intervals(&mut ts, pattern); }
     let from = out.len();
     let mut end = ts.iter().position(|t| t.kind == Kind::Newline).unwrap_or(ts.len());
     if end > 0 && symbol(ts.get(end-1), ":") { end -= 1; }
-    if data && let Some(alias) = ts[..end].iter().position(|t| symbol(Some(t), "=")) {
+    if data && let Some(alias) = (after..end).find(|i| symbol(ts.get(*i), "=")) {
         end = alias;
     }
     let at = &ts[name];
     out.extend_from_slice(&ts[..=name]);
     let mut start = name + 1;
     if symbol(ts.get(start), "<") {
-        let (close, _) = list(&ts, start).expect("retained type argument list");
+        let close = after - 1;
         // A scalar can also occur in an earlier type parameter's
         // bounds, e.g. T: Capacity<N>. Keep that use as an input.
         for i in start..close {
@@ -141,6 +144,13 @@ pub(super) fn body(out: &mut Vec<Token>, pattern: &Pattern, constants: &BTreeMap
     for (i, param) in pattern.consts.iter().enumerate() {
         if i > 0 { put(out, at, [Kind::Symbol(",")]); }
         put(out, at, [named(&param.name), Kind::Symbol(":"), named("Any"), Kind::Symbol("+"), interface(&param.kind)]);
+        if pattern.mixed.is_some() && let Some(default) = &param.default {
+            let term = match default {
+                DefaultArg::Literal(value) => marker(*value),
+                DefaultArg::Earlier(j) => named(&pattern.consts[*j].name),
+            };
+            put(out, at, [Kind::Symbol("="), term]);
+        }
     }
     put(out, at, [Kind::Symbol(">")]);
     // A scalar forwarded as an explicit argument passes its type
@@ -301,7 +311,7 @@ impl Expansion<'_> {
             }
             let domains = sizes::domains(&mut tokens, &consts, self.constants)?;
             let sizes = sizes::check(&tokens, &consts, &domains, self.constants, &BTreeSet::new())?;
-            let method = Pattern { tokens, consts, domains, sizes, infer: false, name: Some(1) };
+            let method = Pattern { tokens, consts, domains, sizes, infer: false, mixed: None, name: Some(1) };
             if !method.has_parameters() {
                 return Err(refuse(&ts[i+1], "expected the parameters of a method"));
             }

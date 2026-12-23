@@ -207,11 +207,25 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
             };
             groups
                 .entry(suffix)
-                .or_insert_with(|| (trait_arguments, bindings, subst, implemented, Vec::new()))
+                .or_insert_with(|| {
+                    // A shorter spelling can name this exact interface
+                    // when the omitted suffix follows from earlier
+                    // inputs alone. A view has no concrete Self.
+                    let mut shorter = Vec::new();
+                    for (i, default) in (0..generics.len()).rev().zip(type_defaults.iter().rev()) {
+                        if mentions_self(default, &[]) || super::for_type(default, &subst) != trait_arguments[i] {
+                            break;
+                        }
+                        fixed.remove(i);
+                        let Ok(key) = super::a::view_suffix(&fixed, &[]) else { break };
+                        shorter.push(key);
+                    }
+                    (trait_arguments, bindings, subst, implemented, Vec::new(), shorter)
+                })
                 .4
                 .push(target);
         }
-        for (suffix, (trait_arguments, bindings, subst, implemented, targets)) in groups {
+        for (suffix, (trait_arguments, bindings, subst, implemented, targets, shorter)) in groups {
             let module = methods[0].0.module;
             let unique = methods
                 .iter()
@@ -341,6 +355,16 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                 }
                 if forward.is_empty() {
                     continue;
+                }
+                // Share a single sum, receiver lifetime, arm order
+                // and set of forwarding bodies across all spellings.
+                for key in &shorter {
+                    generated.push(Declaration::Alias {
+                        name: format!("Dyn#{mutable}#{name}{key}"),
+                        lifetimes: vec![loan.clone()],
+                        generics: Vec::new(),
+                        ty: target.clone(),
+                    });
                 }
                 generated.push(Declaration::Sum {
                     name: owner,

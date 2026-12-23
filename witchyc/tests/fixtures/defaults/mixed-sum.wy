@@ -1,0 +1,13 @@
+import console
+type Maybe<A = U64, const On: Bool = true>:
+    Yes(A)
+    No
+fn get(x: Maybe) -> U64:
+    match x:
+        Yes(value):
+            return value
+        No:
+            return 0
+fn main(out: Console<Write>):
+    let x: Maybe<U64, true> = Yes(42)
+    out.print_int(get(x))

@@ -1,0 +1,14 @@
+import console
+dyn trait Check<X = Self, const Width: U64 = 7>:
+    fn inspect(self: &Self, x: &X) -> U64
+type Key:
+    n: U64
+impl Check for Key:
+    fn inspect(self: &Key, x: &Key) -> U64:
+        return self.n + x.n
+fn read(x: &dyn Check) -> U64:
+    let value = Key(7)
+    return x.inspect(&value)
+fn main(out: Console<Write>):
+    let k = Key(35)
+    out.print_int(read(&k))

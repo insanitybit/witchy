@@ -1,0 +1,16 @@
+import console
+dyn trait Source<T = U64, const Size: U64 = 4>:
+    fn read<'a>(self: &'a Self) -> &'a T
+type Cell:
+    item: U64
+impl Source for Cell:
+    fn read<'a>(self: &'a Cell) -> &'a U64:
+        return &self.item
+fn lend<'a>(s: &'a dyn Source<U64, 4>) -> &'a U64:
+    return s.read()
+fn main(console: Console<Write>):
+    let mut cell = Cell(42)
+    let view: &dyn Source = &cell
+    let item = lend(view)
+    console.print_int(*item)
+    cell.item = 1

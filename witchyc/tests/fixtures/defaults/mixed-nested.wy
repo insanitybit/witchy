@@ -1,0 +1,10 @@
+import console
+type Values<T = U64, const N: U64 = 2> = [T; N]
+type Chest<A = Values, const Len: U64 = 8>:
+    items: A
+fn number(v: &Values) -> U64:
+    return v[0] + v[1]
+fn main(out: Console<Write>):
+    let a: Values<U64, 2> = [40, 2]
+    let holder: Chest = Chest(a)
+    out.print_int(number(&holder.items))

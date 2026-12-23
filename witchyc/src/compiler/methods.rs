@@ -1254,7 +1254,8 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     for (index, (declaration, demand)) in program.declarations.drain(..).zip(paths).enumerate() {
         match declaration {
             a::Declaration::Trait { name: trait_name, generics, type_defaults, supers, mut outputs, methods, span, .. } => {
-                defaults::remember(&mut program.default_scopes, &generics, type_defaults, true, &span);
+                let types = defaults::trait_types(&generics, &traits[&trait_name].input_bounds, type_defaults, &span)?;
+                defaults::remember(&mut program.default_scopes, &generics, types, true, &span);
                 if traits[&trait_name].alias {
                     // Check even an unused conjunction in its own parameter scope.
                     let mut parameters = vec!["Self".to_string()];

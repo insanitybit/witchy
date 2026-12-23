@@ -134,6 +134,17 @@ Use `true` and `false` for a Boolean parameter. Even when an argument
 has a default, writing an argument of the wrong kind is an error.
 See `const-generics/flags.wy` and `const-generics/default-width.wy`.
 
+Type and scalar defaults can form one trailing list. In
+[`Panel<T = U64, const W: U64 = 3, const H: U64 = W>`](../tests/fixtures/defaults/mixed-panel.wy),
+`Panel` means `Panel<U64, 3, 3>`. Writing `Panel<U64, 4>` changes both
+dimensions to 4. The formal `W` takes precedence over a
+[module constant](../tests/fixtures/defaults/mixed-earlier.wy) of the
+same name. Write all type inputs before giving the first scalar.
+Omitting a type in [`Width<4>`](../tests/fixtures/defaults/mixed-hole.refused.wy)
+would skip a slot and is an error. A default must meet the same
+[size requirements](../tests/fixtures/defaults/mixed-bounds.wy) as a
+written argument when used.
+
 ## Scalar arguments
 
 The checker uses one generic body for all choices of the scalar

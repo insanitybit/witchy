@@ -1,0 +1,7 @@
+import console
+type Values<T = U64, const N: U64 = 2> = [T; N]
+fn number(v: &Values) -> U64:
+    return v[0] + v[1]
+fn main(out: Console<Write>):
+    let a: Values<U64, 3> = [40, 2, 3]
+    out.print_int(number(&a))
