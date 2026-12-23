@@ -55,6 +55,19 @@ impl Body<'_, '_> {
                 self.store_typed(address, element, &payload)?;
                 Ok(held)
             }
+            // Another handle: one more in the count, and the same address.
+            CountedShare => {
+                let address = self.handle(&args[0])?;
+                self.count_handles(address, element, 1)?;
+                Ok(vec![address])
+            }
+            // The last handle gets the box; for any other the address goes no further.
+            CountedEnd => {
+                let address = self.one(&args[0])?;
+                let left = self.count_handles(address, element, -1)?;
+                let others = self.fb.ins().icmp_imm_s(super::IntCC::NotEqual, left, 0);
+                self.result(result, others, |_| Ok(vec![address]), |_| Ok(Vec::new()))
+            }
             FreshPosition => unreachable!("handled before reading the element layout"),
             TryGrow => {
                 let grant = self.allocator_grant(&args[0])?;
@@ -232,5 +245,16 @@ impl Body<'_, '_> {
         let bytes = self.constant(u64::from(self.layout.storage(element)?.size));
         self.runtime(Runtime::ReleaseBytes, &[address, bytes])?;
         Ok(payload)
+    }
+
+    /// Adds `by` to the count a counted record begins with, and gives the new count.
+    fn count_handles(&mut self, address: Value, record: Ty, by: i64) -> Result<Value> {
+        let at = self.layout.field(record, 0)?.byte_offset;
+        self.reads.clear();
+        let place = self.fb.ins().iadd_imm_s(address, i64::from(at));
+        let count = self.load_word(place);
+        let count = self.fb.ins().iadd_imm_s(count, by);
+        self.fb.ins().store(super::MemFlagsData::new(), count, place, 0);
+        Ok(count)
     }
 }

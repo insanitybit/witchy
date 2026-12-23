@@ -140,6 +140,16 @@ The proof knows the newest chunk exactly and the one below it by what its header
 
 Wasm tasks own direct allocations for their input, saved locals and stack. The task header records the stack end, so finishing the task releases the original byte extent. A task can only be stepped through its owner, and only a finished task can release its block. Task ownership uses the same pointer allocation as boxes and arrays.
 
+## A counted owner
+
+`Rc<T>` (`library/wasm-counted.wy`, `import counted`) is a value with several owners on one executor. Each handle is a `Box` of the same allocation, which holds the value and how many handles there are. `share` makes a handle, `get` lends the value `&` for as long as the handle is lent, and `end` gives a handle up: the last one gives the value back. `discard` ends a handle and disposes of the value with the last.
+
+Two compiler operations do the counting. `memory.counted_share(&held)` adds one and gives another handle. `memory.counted_end(held)` takes one off and gives the box to the last handle, `Err(())` to any other. No other operation changes the count or makes a second handle, so the count is the number of handles. Only the type's own file may name them, and a function with a contract may not. A handle is an owner as any box is: moved, never copied, and not given up while what it lends is in use. No handle lends `&mut`, so what changes in a shared value is in a `Cell` or a `Shared`. The count is a plain word, so `Rc` is neither `Send` nor `Sync`.
+
+Handles that hold each other are never freed. That is safe, and it is a leak. `T` is `'static` and `Discard`, so nothing in such a cycle borrows, and a group or scope, which must be drained, is not in one.
+
+Only the standard library can make one for now (`pub sealed fn counted`).
+
 ## A box as a word
 
 `memory.box_into_word(owner)` gives up a `Box<T>` for the `U64` of its address, and `memory.box_from_word(word)` takes a `Box<T>` back from one. Inside the standard library, `memory.ask(owner)` pauses the task with a token that names the box to its scheduler. Only library code can convert a box either way, issue a raw scheduler request or forward a pause token: the compiler refuses them anywhere else. Nothing checks that a word names a live box of the type asked for, or that it is taken back once, so the library that uses them is trusted for it, and is reported as holding unchecked operations. They exist for the scheduler, task group and task exchange libraries ([Task groups](wasm-task-groups.md)), where a task and the code stepping it must name the same cell.

@@ -1,0 +1,78 @@
+; The counted owner `Rc` of numbers: each handle is an owner, `counted_share` makes another from a
+; loan of one, `counted_get` lends the value for as long as its handle is lent, and the last
+; `counted_end` frees the allocation and gives the value (0 for a handle that was not the last).
+(fn two_handles (params) (result int)
+  (locals (a counted) (b counted) (ra (& a counted)) (v (& b int)) (x int) (y int) (z int))
+  (body
+    (let a (call counted 7))
+    (let ra (& a))
+    (let b (call counted_share (copy ra)))
+    (let x (call counted_end (move a)))
+    (let ra (& b))
+    (let v (call counted_get (copy ra)))
+    (let y (copy (* v)))
+    (let z (call counted_end (move b)))
+    (return (copy z))))
+
+(fn read_two (params) (result int)
+  (locals (a counted) (b counted) (ra (& a counted)) (rb (& b counted)) (v (& c int)) (w (& d int)) (x int) (y int))
+  (body
+    (let a (call counted 7))
+    (let ra (& a))
+    (let v (call counted_get (copy ra)))
+    (let b (call counted_share (copy ra)))
+    (let rb (& b))
+    (let w (call counted_get (copy rb)))
+    (let x (copy (* v)))
+    (let y (copy (* w)))
+    (let x (call counted_end (move b)))
+    (let y (copy (* v)))
+    (let x (call counted_end (move a)))
+    (return (copy x))))
+
+; The value is lent from `a`, whose handle is given up before the read.
+(fn read_after_end (params) (result int)
+  (locals (a counted) (ra (& a counted)) (v (& b int)) (x int) (y int))
+  (body
+    (let a (call counted 7))
+    (let ra (& a))
+    (let v (call counted_get (copy ra)))
+    (let x (call counted_end (move a)))
+    (let y (copy (* v)))
+    (return (copy y))))
+
+(fn end_twice (params) (result int)
+  (locals (a counted) (x int))
+  (body
+    (let a (call counted 7))
+    (let x (call counted_end (move a)))
+    (let x (call counted_end (move a)))
+    (return (copy x))))
+
+; A handle is not copied: only `counted_share` counts.
+(fn copied (params) (result int)
+  (locals (a counted) (b counted) (x int))
+  (body
+    (let a (call counted 7))
+    (let b (copy a))
+    (let x (call counted_end (move a)))
+    (let x (call counted_end (move b)))
+    (return (copy x))))
+
+(fn share_after_end (params) (result int)
+  (locals (a counted) (b counted) (ra (& a counted)) (x int))
+  (body
+    (let a (call counted 7))
+    (let ra (& a))
+    (let x (call counted_end (move a)))
+    (let b (call counted_share (copy ra)))
+    (let x (call counted_end (move b)))
+    (return (copy x))))
+
+(fn escapes (lt a) (params (n (& a int))) (result (& a int))
+  (locals (h counted) (rh (& b counted)) (v (& c int)))
+  (body
+    (let h (call counted 7))
+    (let rh (& h))
+    (let v (call counted_get (copy rh)))
+    (return (copy v))))

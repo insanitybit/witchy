@@ -973,6 +973,37 @@ impl Checker<'_> {
                     }
                 }
             }
+            // `Rc<T>` (library/wasm-counted.wy): its handles are boxes of one `Counted<T>`. Only
+            // that file in the standard library names these, so the count and the handles
+            // change together.
+            "counted_share" | "counted_end" => {
+                use crate::compiler::operations::BoxOp;
+                if self.contracted { return Err(error(format!("a function with a contract cannot use `memory.{method}`: its proof model has no step for it"))); }
+                let [arg] = args else { return Err(error(format!("memory.{method} takes one handle"))); };
+                let share = method == "counted_share";
+                let (saved, mark) = (self.lent(), self.carried.len());
+                let handle = self.expr(arg)?;
+                let owner = match handle.ty {
+                    Ty::Borrow { mutable: false, pointee } if share => pointee.ty(),
+                    ty if !share => ty,
+                    _ => return Err(error("memory.counted_share takes a `&Box<Counted<T>>`")),
+                };
+                let Ty::OwnedBox(id) = owner else { return Err(error(format!("memory.{method} takes the box of a `Counted<T>`"))); };
+                let record = self.layouts.element_layouts()[id as usize].element;
+                let own = self.layouts.record_name(record) == Some("Counted") && self.layouts.sealed_in(record) == Some(self.module) && self.reach.standard(self.module);
+                if !own { return Err(error(format!("memory.{method} is `Rc<T>`'s own"))); }
+                // The backends count in the record's first field.
+                let count = self.layouts.get(record).and_then(|r| r.fields.first().map(|f| f.ty));
+                let counted = count.is_some_and(|cell| self.layouts.record_name(cell) == Some("Cell")
+                    && self.layouts.get(cell).is_some_and(|r| r.fields.len() == 1 && r.fields[0].ty == Ty::U64));
+                if !counted { return Err(error("a `Counted<T>` begins with its count, a `Cell<U64>`")); }
+                if share {
+                    self.unlend((saved, mark));
+                    (owner, Value::BoxOp(BoxOp::CountedShare, id, vec![handle]))
+                } else {
+                    (self.layouts.result([owner, Ty::Unit])?, Value::BoxOp(BoxOp::CountedEnd, id, vec![handle]))
+                }
+            }
             // `GhostCell<G, T>` (library/wasm-ghost.wy): its value lent `&mut` through a shared
             // reference to the cell, for as long as that reference. Only that type's own file in
             // the standard library names it, where each use takes the brand's `&mut GhostToken<G>`

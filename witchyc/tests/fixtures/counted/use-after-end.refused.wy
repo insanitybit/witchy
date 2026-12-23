@@ -1,0 +1,9 @@
+// A handle given up is not read again.
+import counted
+
+fn bad(handle: Rc<U64>) -> U64:
+    let last = handle.end()
+    return *handle.get()
+
+fn main():
+    return

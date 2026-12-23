@@ -1,0 +1,60 @@
+// `Rc<T>`: a value with several owners on one executor, freed by the last (`import counted`,
+// docs/pointer-memory.md "A counted owner"). Only the standard library makes one, for now.
+//
+//     let first: Rc<Pipe> = counted(allocator, pipe)?
+//     let second = first.share()
+//     (*second.get()).open.set(false)
+//
+// Each handle is a box of the same allocation, which counts them. Two compiler operations make
+// and end a handle, and each changes the count with it, so the count is the number of handles.
+// A handle lends the value `&` and never `&mut`: what changes is in a `Cell` or a `Shared`.
+//
+// Handles that hold each other are never freed. Nothing they own is disposed of then, so `T` is
+// `Discard`: a task group or scope, which must be drained, cannot be in one.
+import "wasm-interior.wy"
+
+// The allocation: how many handles there are, and the value.
+sealed type Counted<T>:
+    count: Cell<U64>
+    value: T
+
+pub sealed type Rc<T>:
+    held: Box<Counted<T>>
+
+// The first handle. Err(the value): no memory.
+pub sealed fn counted<T: 'static + Any + Discard>(allocator: &Allocator, value: T) -> Result<Rc<T>, T>:
+    match memory.try_box(allocator, Counted(Cell.new(1), value)):
+        Ok(held):
+            return Ok(Rc(held))
+        Err(back):
+            let Counted(count, given) = back
+            return Err(given)
+
+impl<T: 'static + Any + Discard> Rc<T>:
+    // Another handle to the same value.
+    pub fn share(self: &Rc<T>) -> Rc<T>:
+        return Rc(memory.counted_share(&self.held))
+
+    // The value, for as long as this handle is lent.
+    pub fn get(self: &Rc<T>) -> &T:
+        let inner = memory.box_ref(&self.held)
+        return &(*inner).value
+
+    // Gives up this handle. The last one gives the value back.
+    pub fn end(self: Rc<T>) -> Option<T>:
+        let Rc(held) = self
+        match memory.counted_end(held):
+            Ok(last):
+                let Counted(count, value) = memory.unbox(last)
+                return Some(value)
+            Err(others):
+                return None
+
+impl<T: 'static + Any + Discard> Discard for Rc<T>:
+    fn discard(self: Rc<T>):
+        if let Some(value) = self.end():
+            value.discard()
+
+// The count is a plain word.
+impl !Send for Rc
+impl !Sync for Rc

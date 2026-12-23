@@ -292,6 +292,13 @@ pub(super) enum BoxOp { FreshPosition, AllocateOwned, BorrowOwned, BorrowOwnedMu
     /// `memory.cell_replace(cell, value)`: `value` is put in the cell and the one it held moved
     /// out, so an owner in a cell is neither copied nor lost. Otherwise as `cell_get`.
     CellReplace,
+    /// `memory.counted_share(&held)` and `memory.counted_end(held)`: the handles of an `Rc<T>`
+    /// (library/wasm-counted.wy), each a `Box<Counted<T>>` of one allocation. The first adds one
+    /// to the count and gives another handle. The second takes one off and gives the box to the
+    /// last handle, `Err(())` to any other. Nothing else changes the count or makes a second
+    /// handle, so the count is the number of handles. Only that type's own file names them
+    /// (check/calls/memory.rs); the `id` is the record's element layout.
+    CountedShare, CountedEnd,
     /// `memory.ghost_mut(cell)`: a `GhostCell<G, T>`'s value (`import ghost`) lent `&mut` through
     /// a shared reference to the cell, whose one field is at offset 0: the same address. Only
     /// that type's own file names it (check/calls/memory.rs); the `id` is its element layout.

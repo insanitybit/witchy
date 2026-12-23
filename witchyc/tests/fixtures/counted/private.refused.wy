@@ -1,0 +1,7 @@
+// Only the standard library makes an `Rc` for now.
+import counted
+
+fn main(allocator: Allocator):
+    let Ok(one): Rc<U64> = counted(&allocator, 1) else Err(back):
+        return
+    one.discard()

@@ -1,0 +1,10 @@
+// A task group is drained before what it lent is gone. Handles that hold each other are never
+// disposed of, so a group is not put in one: it holds an allocator, which no allocation does.
+import counted
+import task_group
+
+fn bad(handle: &Rc<TaskGroup<U64>>) -> Rc<TaskGroup<U64>>:
+    return handle.share()
+
+fn main():
+    return

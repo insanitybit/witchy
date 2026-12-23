@@ -92,7 +92,8 @@ theorem TokInv.setCell {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : Tok
       exact ⟨hnd.sublist hsub, fun t ht => hall t (hsub.subset ht)⟩
   have hne : ∀ t r, m.toks t = some r → r.alive = true → r.aid ≠ a.aid :=
     fun t r h1 h2 he => (h.aid t r h1 h2).2 (he ▸ hK)
-  refine ⟨⟨?_, h.fresh, h.aid, ?_, h.uniq⟩, h.ivl, h.heap.of fun b hb hl => ?_⟩
+  refine ⟨⟨?_, h.fresh, h.aid, ?_, h.uniq⟩, h.ivl, h.heap.of fun b hb hl => ?_,
+    h.counts.of (fun t r hl => ⟨r, hl, TokEqv.refl r⟩) fun t r hl _ => upd_other _ _ (hne t r hl.1 hl.2)⟩
   rotate_right
   · have hne : b ≠ a.aid := fun he => hb (he ▸ hK)
     refine ⟨hb, ?_⟩; show upd m.allocs a.aid _ b = _; simp [upd, hne]
@@ -109,10 +110,11 @@ theorem TokInv.setCell {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : Tok
   · intro t r h1 h2 h3
     rw [isLive_upd (hne t r h1 h2)]; exact h.live t r h1 h2 h3
 
-/-- A write of a number or an uninitialized value to a whole heap cell. -/
-theorem TokInv.setCell_heap {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokInv K m)
+/-- A write of a number or an uninitialized value to a whole heap cell that keeps the counts. -/
+theorem TokInv.setCell_heap' {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokInv K m)
     (hK : a.aid ∉ K) (hfa : a.fld = none) (hs : Sem.setCell m a v = some m2)
-    (hv : v = .uninit ∨ ∃ n, v = .lf (.int n)) : TokInv K m2 := by
+    (hv : v = .uninit ∨ ∃ n, v = .lf (.int n))
+    (hcn : Counts m2) : TokInv K m2 := by
   have hlv := isLive_setCell hs
   obtain ⟨al, old, nv, hal, hold, rfl, hnv⟩ := setCell_some hs
   have hnv' : nv = v := by
@@ -120,7 +122,7 @@ theorem TokInv.setCell_heap {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h 
     · exact h
     · rw [hfa] at h; cases h
   subst hnv'
-  refine ⟨⟨?_, h.fresh, h.aid, fun t r h1 h2 h3 => by rw [hlv]; exact h.live t r h1 h2 h3, h.uniq⟩, h.ivl, ?_⟩
+  refine ⟨⟨?_, h.fresh, h.aid, fun t r h1 h2 h3 => by rw [hlv]; exact h.live t r h1 h2 h3, h.uniq⟩, h.ivl, ?_, hcn⟩
   · intro aid hK' al' hal' w hw
     have ha : aid ≠ a.aid := fun he => hK (he ▸ hK')
     simp only [upd_other _ _ ha] at hal'
@@ -136,6 +138,16 @@ theorem TokInv.setCell_heap {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h 
       · exact hv
     · simp only [upd_other _ _ ha] at hal'
       exact h.heap aid hK' hl al' hal' w hw
+
+/-- A write of a number or an uninitialized value to a whole heap cell, not of a counted
+allocation. -/
+theorem TokInv.setCell_heap {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokInv K m)
+    (hK : a.aid ∉ K) (hfa : a.fld = none) (hs : Sem.setCell m a v = some m2)
+    (hv : v = .uninit ∨ ∃ n, v = .lf (.int n))
+    (hnc : ∀ t r, Live m.toks t r → r.kind = .counted → r.aid ≠ a.aid) : TokInv K m2 := by
+  refine h.setCell_heap' hK hfa hs hv ?_
+  obtain ⟨al, old, nv, -, -, rfl, -⟩ := setCell_some hs
+  exact h.counts.of (fun t r hl => ⟨r, hl, TokEqv.refl r⟩) fun t r hl hk => upd_other _ _ (hnc t r hl hk)
 
 @[simp] theorem setHomes_allocs (m : Mem) v aid : (setHomes m v aid).allocs = m.allocs := rfl
 @[simp] theorem setHomes_loans (m : Mem) v aid : (setHomes m v aid).loans = m.loans := rfl
@@ -170,6 +182,17 @@ theorem setHomes_toks_some {m : Mem} {v : Val} {aid t : Nat} {r' : TokR}
     by_cases ht : t ∈ v.toks
     · simp [ht] at h; subst h; simp [ht]
     · simp [ht] at h; subst h; simp [ht]
+
+/-- A live token after homing was one before, with the same record but its home. -/
+theorem live_setHomes {m : Mem} {v : Val} {aid t : Nat} {r' : TokR} (h : Live (setHomes m v aid).toks t r') :
+    ∃ r, Live m.toks t r ∧ TokEqv r r' := by
+  obtain ⟨h1, h2⟩ := h
+  rw [setHomes_toks_eq] at h1
+  cases hm : m.toks t with
+  | none => rw [hm] at h1; cases h1
+  | some r =>
+    rw [hm] at h1; simp only [Option.map_some, Option.some.injEq] at h1; subst h1
+    refine ⟨r, ⟨hm, ?_⟩, ?_⟩ <;> split at h2 <;> simp_all [TokEqv]
 
 theorem Ivl.setHomes {m : Mem} (h : Ivl m.toks) (v : Val) (aid : Nat) : Ivl (setHomes m v aid).toks := by
   refine h.map (fun t r' hl => ?_) (fun t r hl => ?_)
@@ -206,10 +229,12 @@ theorem TokInv.store {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokIn
     refine ⟨r, ?_, hh⟩
     rw [setHomes_toks_eq]; simp [hr, htv]
   refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, Ivl.setHomes (m := { m with allocs := _ }) h.ivl _ _,
-    h.heap.of fun b hb hl => ?_⟩
-  rotate_right
+    h.heap.of fun b hb hl => ?_, h.counts.of (fun t r' hl => ?_)
+      fun t r hl _ => upd_other _ _ (hne t r hl.1 hl.2)⟩
+  rotate_right 2
   · have hne : b ≠ a.aid := fun he => hb (he ▸ hK)
     refine ⟨hb, ?_⟩; show upd m.allocs a.aid _ b = _; simp [upd, hne]
+  · exact live_setHomes (m := { m with allocs := _ }) hl
   · intro aid hK' al' hal' w hw
     simp only [setHomes_allocs] at hal'
     by_cases ha : aid = a.aid

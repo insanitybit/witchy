@@ -149,14 +149,14 @@ theorem HeapKid.congr {m m' : Mem} (hlo : m'.loans = m.loans) {p} (h : HeapKid m
 theorem HeapInv.deact {m m' : Mem} (h : HeapInv m) (ha : m'.allocs = m.allocs) (ht : m'.toks = m.toks)
     (hd : Deact m.loans m'.loans) : HeapInv m' := by
   intro d rd p rp h1 h2 h3 hw hv hl
-  obtain ⟨r0, h0, -, hda, hp, -⟩ := hd.1 d rd h1
+  obtain ⟨r0, h0, hdk, hda, hp, -⟩ := hd.1 d rd h1
   obtain ⟨rp0, hp0, -, hpa, -, -⟩ := hd.1 p rp h3
   have hc : ∀ b, cellAt m' b = cellAt m b := fun b => by simp [cellAt, ha]
   have hlv : ∀ b, isLive m' b = isLive m b := fun b => by simp [isLive, ha]
   rw [hlv, hpa] at hl
   obtain ⟨t, tr, c1, c2, c3, c4, n, c5⟩ := h d r0 p rp0 h0 (hp ▸ h2) hp0 (by rw [← hda, ← hpa]; exact hw)
     (validLoan_deact hd hv).2 hl
-  refine ⟨t, tr, by rw [hc, hpa]; exact c1, by unfold Live; rw [ht]; exact c2, c3, by rw [hda]; exact c4, n,
+  refine ⟨t, tr, by rw [hc, hpa]; exact c1, by unfold Live; rw [ht]; exact c2, by rw [hdk]; exact c3, by rw [hda]; exact c4, n,
     by rw [hc, hda]; exact c5⟩
 
 theorem LoanTree.deact {m m' : Mem} (ht : LoanTree m) (hd : Deact m.loans m'.loans)
@@ -920,6 +920,20 @@ theorem nodup_append_disj {a b : List Nat} (h : (a ++ b).Nodup) {x : Nat} (ha : 
 /-- Two token records agree on what the interval invariant reads. -/
 def TokEqv (r r' : TokR) : Prop := r'.kind = r.kind ∧ r'.aid = r.aid ∧ r'.lo = r.lo ∧ r'.hi = r.hi
 
+theorem TokEqv.refl (r : TokR) : TokEqv r r := ⟨rfl, rfl, rfl, rfl⟩
+
+/-- The counts across a step that makes no token and leaves the counted allocations alone. -/
+theorem Counts.of {m m' : Mem} (h : Counts m)
+    (hf : ∀ t r', Live m'.toks t r' → ∃ r, Live m.toks t r ∧ TokEqv r r')
+    (ha : ∀ t r, Live m.toks t r → r.kind = .counted → m'.allocs r.aid = m.allocs r.aid) : Counts m' := by
+  intro t r' hl hk
+  obtain ⟨r, hr, k, a, lo, -⟩ := hf t r' hl
+  rw [k] at hk
+  obtain ⟨h1, ts, n, x, h2, h3, h4⟩ := h t r hr hk
+  refine ⟨lo.trans h1, ts, n, x, fun t2 r2 hl2 ha2 => ?_, h3, by rw [a, ha t r hr hk]; exact h4⟩
+  obtain ⟨s, hs, k2, a2, -⟩ := hf t2 r2 hl2
+  rw [k2]; exact h2 t2 s hs (by rw [← a2, ha2, a])
+
 theorem Ivl.map {tk tk' : Toks} (h : Ivl tk)
     (hf : ∀ t r', Live tk' t r' → ∃ r, Live tk t r ∧ TokEqv r r')
     (hb : ∀ t r, Live tk t r → ∃ r', Live tk' t r' ∧ TokEqv r r') : Ivl tk' where
@@ -965,6 +979,8 @@ theorem TokInv.congr {K : List Nat} {m m' : Mem} (h : TokInv K m) (ha : m'.alloc
   uniq := by rw [ht]; exact h.uniq
   ivl := by rw [ht]; exact h.ivl
   heap := h.heap.of fun aid hK hl => ⟨hK, by rw [ha]⟩
+  counts := h.counts.of (fun t r hl => ⟨r, by unfold Live at hl ⊢; rw [← ht]; exact hl, TokEqv.refl r⟩)
+    fun _ _ _ _ => by rw [ha]
 
 /-! `InvW` across steps that change no checker state. -/
 

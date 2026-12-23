@@ -70,6 +70,7 @@ inductive TK where
   | range
   | atok
   | owner
+  | counted   -- a handle of a counted allocation: it names the value's cell
   deriving DecidableEq, Repr, Inhabited
 
 structure TokR where
@@ -380,6 +381,19 @@ def permCell (m : Mem) (refv : Val) (rawv : Val) (needMut : Bool) :
   Res.ofBool (isLive m h.aid) (.bad .freed)
   .ok (a, l, h, tr)
 
+/-- The value's cell that a reference to a counted handle names, after using the reference. -/
+def handleCell (m : Mem) (refv : Val) : Res (Addr × Nat × Addr × TokR) := do
+  let (a, l) ← match refv with
+    | .lf (.ref a l) => Res.ok (a, l)
+    | .uninit => .bad .uninit
+    | _ => .stuck
+  useRef m a l
+  let t ← asTok (← readCell m a)
+  let tr ← getTok m t .counted
+  let h : Addr := { aid := tr.aid, idx := tr.lo }
+  Res.ofBool (isLive m h.aid) (.bad .freed)
+  .ok (a, l, h, tr)
+
 /-- Read a heap cell named by a `PointsTo` token. That the cell is initialized is part of the
 operation's `requires` (the token records it, and Lean proves it), so an uninitialized cell
 is a contract violation, not a state the reference checker must rule out. -/
@@ -504,6 +518,43 @@ def builtinStep (m : Mem) (b : Builtin) (vs : List Val) : Res (Mem × Val) := do
     match setCell m2 h .uninit with
     | some m3 => .ok (m3, v)
     | none => .stuck
+  -- A counted allocation has two cells: the count, then the value. No reference is ever made to
+  -- the count's cell, so changing it ends no loan. `share` counts as a read of the value.
+  | .counted, [xv] => do
+    let x ← asInt xv
+    let (m1, aid) := newAlloc m [.lf (.int 1), .lf (.int x)]
+    let (m2, t) := newTok m1 .counted aid 1 2
+    .ok (m2, .lf (.tok t))
+  | .share, [pv] => do
+    let (a, l, h, _) ← handleCell m pv
+    let m1 := revoke (revoke m (some l) a false) (some l) h false
+    let n ← asInt (← readCell m1 { aid := h.aid, idx := 0 })
+    match setCell m1 { aid := h.aid, idx := 0 } (.lf (.int (n + 1))) with
+    | some m2 =>
+      let (m3, t) := newTok m2 .counted h.aid 1 2
+      .ok (m3, .lf (.tok t))
+    | none => .stuck
+  | .get, [pv] => do
+    let (a, l, h, _) ← handleCell m pv
+    let m1 := revoke m (some l) a false
+    let m2 := revoke m1 (some l) h false
+    let _ ← readCell m2 h
+    let (m3, nl) := newLoan m2 .shr h (some l)
+    .ok (m3, .lf (.ref h nl))
+  -- The last handle frees the allocation and gives the value; another gives 0.
+  | .finish, [o] => do
+    let t ← asTok o
+    let r ← getTok m t .counted
+    if !isLive m r.aid then .bad .doubleFree else
+    let n ← asInt (← readCell m { aid := r.aid, idx := 0 })
+    let m1 := killTok m t
+    if n == 1 then
+      let x ← asInt (← readCell m { aid := r.aid, idx := 1 })
+      .ok (freeAlloc m1 r.aid, .lf (.int x))
+    else
+      match setCell m1 { aid := r.aid, idx := 0 } (.lf (.int (n - 1))) with
+      | some m2 => .ok (m2, .lf (.int 0))
+      | none => .stuck
   | _, _ => .stuck
 
 inductive Outcome where

@@ -11313,6 +11313,44 @@ The facts and positive equations are inputs to the proof. Extracting
 them from source and checking every operational effect remain
 separate obligations.
 
+## A field of a method's result is lent in place (2026-12-22)
+
+- **Context:** `desk.row().taken.set(1)`, where `row` gives a `&Row`, wrote to a copy of `taken` that
+  nothing read again. So did `desk.all().tally.bump()` through a `&mut`. The program built, and the
+  write was lost on both targets. A plain function's result (`row(&desk).taken`) was lent in place.
+- **Cause:** `held_reference` asked `hint` whether the field's owner is a reference. `hint` has no
+  type for a method call, so the field was taken for part of a value with no name, and copied.
+- **Decision:** it asks inference (`call_hint`) as well, as `held_array` did already.
+  `interior/method-part.wy` covers shared, unique, chained and generic methods.
+
+## The core's slot field has a name no source can write (2026-12-22)
+
+- **Context:** `emit-core` holds a reference in addressable storage in a record of one field, which
+  it called `value`. A generic record's own field `value` was taken for it, so
+  `fn get(self: &Holder<T>) -> &T: return &self.value` was written as a loan of the whole record. The
+  model refused that body for its types, and the comparison reported a disagreement.
+- **Decision:** the field is `slot~`. Such a body is outside the model, as it already was for a field
+  of any other name. Compiled programs are not affected.
+
+## `Rc<T>`: a counted owner for the library (2026-12-22)
+
+- **Context:** the ends of a channel share one allocation. Each kept its address as a word and made
+  a `Box` of it at every use, trusted to name a live box.
+- **Decision:** `Rc<T>` (`library/wasm-counted.wy`) is a `Box` of a count and a value. Two
+  operations, `memory.counted_share` and `memory.counted_end`, change the count and the number of
+  handles together, so neither changes alone. Layout, storage and disposal are a box's.
+- **Rejected:** an erased share token in each handle. Tokens are not stored in memory or given as a
+  generic `T`, and this one would only ever travel with its pointer.
+- **Leaks:** handles that hold each other are never freed. It is safe: `T` is `'static` and
+  `Discard`. A channel sent its own receiver already did this.
+- **Proof:** the Lean model has the handle of an `Rc` of a number, and its soundness theorem covers
+  making, sharing, reading and ending one: no accepted program reads a freed value or frees twice.
+  It proves that the count is never below the number of handles. That the count is never too large,
+  a leak, is not proved. An `Rc` of anything else, and the two operations' lowering, are trusted as
+  a box's are.
+- **Private for now:** `counted` is `pub sealed fn` until channels use it and are measured. The
+  fixtures that make an `Rc` wait in `tests/pending/counted`.
+
 ## Let the receiver and trait inputs determine an impl's parameters
 
 A method on `Tag<X>` can take a separate type argument from

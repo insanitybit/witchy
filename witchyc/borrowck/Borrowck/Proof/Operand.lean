@@ -566,9 +566,23 @@ theorem wit_mem {stk L st m} (hI : Inv env ext stk L st fr m) {Lo k a pt}
 /-- A live `PointsTo` token names a live allocation. -/
 theorem pt_live {stk L st m} (hI : Inv env ext stk L st fr m) {t tr} (hl : Live m.toks t tr)
     (hk : tr.kind = .pt) : isLive m tr.aid = true := by
-  have hnw : ¬ Whole tr.kind := fun h => by rcases h with h | h <;> rw [hk] at h <;> cases h
+  have hnw : Part tr.kind := Or.inl hk
   obtain ⟨w, rw, hlw, hwk, hwa, -⟩ := hI.tok.ivl.cover t tr hl hnw (hI.tok.ivl.pt t tr hl hk)
   rw [← hwa]; exact hI.tok.live w rw hlw.1 hlw.2 (Or.inr hwk)
+
+/-- The allocation a counted handle names is live, with its count and its value. -/
+theorem _root_.Borrowck.Proof.Counts.cells {m : Mem} (h : Counts m) {t tr} (hl : Live m.toks t tr)
+    (hk : tr.kind = .counted) : isLive m tr.aid = true ∧ tr.lo = 1 ∧ ∃ n x : Int,
+      m.allocs tr.aid = some { live := true, cells := [.lf (.int n), .lf (.int x)] } := by
+  obtain ⟨h1, ts, n, x, -, -, h4⟩ := h t tr hl hk
+  exact ⟨by simp [isLive, h4], h1, n, x, h4⟩
+
+/-- A token a heap edge is taken through names a live allocation. -/
+theorem edge_live {stk L st m} (hI : Inv env ext stk L st fr m) {t tr k} (hl : Live m.toks t tr)
+    (hk : EdgeTok tr.kind k) : isLive m tr.aid = true := by
+  rcases hk with hk | ⟨hk, -⟩
+  · exact pt_live hI hl hk
+  · exact (hI.tok.counts.cells hl hk).1
 
 /-- The target of a reference: below a root on a frame's storage, or below a heap edge in a heap
 cell holding a number. -/
@@ -622,8 +636,48 @@ theorem ref_target {stk L st m} (hI : Inv env ext stk L st fr m) {S k l pt a l0}
         obtain ⟨e1, e2, -⟩ := hwi
         rw [c4] at e1 e2 ⊢
         cases a; simp_all
-      have hlive : isLive m a.aid = true := by rw [hay', c4]; exact pt_live hI c2 c3
+      have hlive : isLive m a.aid = true := by rw [hay', c4]; exact edge_live hI c2 c3
       exact ⟨r0, _, h1, h2, h3, h4, h5, by rw [hay']; exact c5, ⟨_, rfl, n, rfl⟩,
         hlive, Or.inr (Or.inr ⟨rfl, by rw [hay', c4], haa⟩)⟩
+
+/-- An allocation some live token other than a handle names is not counted. -/
+theorem _root_.Borrowck.Proof.Counts.ne {m : Mem} (h : Counts m) {t tr} (hl : Live m.toks t tr)
+    (hk : tr.kind ≠ .counted) : ∀ t' r', Live m.toks t' r' → r'.kind = .counted → r'.aid ≠ tr.aid :=
+  fun t' r' hl' hk' ha => by
+    obtain ⟨-, ts, n, x, h2, -⟩ := h t' r' hl' hk'
+    exact hk (h2 t tr hl ha.symm).1
+
+/-- A `&mut` reference to a heap cell is below a `PointsTo` token, so not to the value of a
+counted allocation. -/
+theorem mut_uncounted {stk L st m} (hI : Inv env ext stk L st fr m) {W l0 r0}
+    (h0 : m.loans l0 = some r0) (hk : r0.kind = .mut) (h5 : ChainOK env fr ext m W l0)
+    (hnK : r0.addr.aid ∉ allLa fr stk) :
+    ∀ t r, Live m.toks t r → r.kind = .counted → r.aid ≠ r0.addr.aid := by
+  have ht := hI.mem.loans
+  obtain ⟨y, hy, ry, hry, hanc, hwi, hky, -⟩ := chain_anchor ht l0 r0 h0
+  have hv : validLoan m l0 = true := List.all_eq_true.mpr fun d hd => by
+    obtain ⟨rd, hrd, ha, -⟩ := h5 d hd; simp [loanActive, hrd, ha]
+  have hvy := validLoan_of_mem ht hv hy
+  rcases hanc with hroot | ⟨q, rq, hq, hrq, hwq⟩
+  · obtain ⟨ry', hry', hay, hcovy, -⟩ := h5 y hy
+    rw [hry] at hry'; cases hry'
+    exfalso
+    rcases hcovy with ⟨L, k', a', pt', -, hw', hwi', -⟩ | hn
+    · exact hnK (by rw [hwi.aid, hwi'.aid]; exact (wit_mem hI hw').1)
+    · refine hn fun e he re p rp hre hpe _ => ?_
+      rw [chainOf_root hry hroot, List.mem_singleton] at he; subst he
+      rw [hry] at hre; cases hre; rw [hroot] at hpe; cases hpe
+  · have hqc : q ∈ chainOf m l0 := chainOf_trans' ht hy hry hq
+    obtain ⟨-, hpq⟩ := ht.heap_edge hry hq hrq hwq
+    obtain ⟨rq', hrq', -, hcq, -⟩ := h5 q hqc
+    rw [hrq] at hrq'; cases hrq'
+    have hlq : isLive m rq.addr.aid = true := by
+      rcases hcq with ⟨L, k', a', pt', -, hw', hwi', -⟩ | hcq
+      · rw [hwi'.aid]; exact (wit_mem hI hw').2
+      · exact absurd hpq hcq
+    obtain ⟨t, tr, -, c2, c3, c4, -⟩ := hI.hinv y ry q rq hry hq hrq hwq hvy hlq
+    have hpt : tr.kind = .pt := c3.resolve_right fun h => by rw [hky hk] at h; cases h.2
+    rw [hwi.aid, c4]
+    exact hI.tok.counts.ne c2 (by rw [hpt]; simp)
 
 end Borrowck.Proof

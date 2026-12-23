@@ -1,0 +1,8 @@
+// Only `Rc<T>`'s own file makes a handle without counting it through `share`.
+import counted
+
+fn bad(owner: Box<U64>) -> Box<U64>:
+    return memory.counted_share(&owner)
+
+fn main():
+    return

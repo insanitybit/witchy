@@ -1,4 +1,4 @@
-import Borrowck.Proof.HeapCall
+import Borrowck.Proof.Counted
 
 /-! Every statement the checker accepts runs safely: induction on fuel. -/
 set_option linter.unusedSimpArgs false
@@ -124,9 +124,31 @@ theorem builtin_params_base {b : Builtin} (hb : tokOp b = true) :
   cases b <;> simp [tokOp, builtinSig, tInt] at hb ⊢ <;>
     first | exact ⟨_, rfl⟩ | exact ⟨⟨_, rfl⟩, ⟨_, rfl⟩⟩ | exact ⟨⟨_, rfl⟩, ⟨_, rfl⟩, ⟨_, rfl⟩⟩
 
-theorem assign_builtin_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.fns = P.fns)
-    (hbA : builtinAdtsOK P.adts = true) {x : Nat} {b : Builtin} (hbok : tokOp b = true)
+/-- The values of arguments whose parameters are of base types. -/
+theorem base_args {b : Builtin} (hbase : ∀ p ∈ (builtinSig b).params, ∃ bb, p = tBase bb) {m1 : Mem} {vs avs cs}
+    (hvs : All2 (fun (av : AV) v => ValOK env fr ext m1 av.set av.ty v) avs vs)
+    (hl : avs.length = (builtinSig b).params.length) (hcs : argContribs env.adts (builtinSig b) avs = some cs) :
+    All2 (ArgOK m1.toks) (builtinSig b).params vs := by
+  obtain ⟨hvl, hvall⟩ := All2_iff.mp hvs
+  refine All2_iff.mpr ⟨by rw [← hl, hvl], fun i hi => ?_⟩
+  have hia : i < avs.length := by rw [hl]; exact hi
+  obtain ⟨bb, hbb⟩ := hbase _ (List.getElem_mem hi)
+  obtain ⟨herase, -⟩ := argContribs_mem hcs hi hia
+  have := hvall i hia
+  rw [hbb] at herase ⊢
+  exact ValOK_base (by rw [← herase]; rfl) this
+
+/-- An assignment from an operation whose result holds no reference. -/
+theorem assign_owned_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.fns = P.fns)
+    (hbA : builtinAdtsOK P.adts = true) {x : Nat} {b : Builtin}
     {os : List Operand} {st'}
+    (hstep : ∀ {m1 : Mem} {vs avs cs st1}, Inv env ext stk (lunion (lerase after x) (opsUses os)) st1 fr m1 →
+      Unpinned env stk fr (lunion (lerase after x) (opsUses os)) st1 m1 vs →
+      Flight (allLa fr stk) m1 (vs.flatMap Val.toks) →
+      All2 (fun (av : AV) v => ValOK env fr ext m1 av.set av.ty v) avs vs →
+      avs.length = (builtinSig b).params.length → argContribs env.adts (builtinSig b) avs = some cs →
+      Safe (builtinStep m1 b vs)
+        (OwnPost env ext stk (lunion (lerase after x) (opsUses os)) st1 fr (builtinSig b).result))
     (hI : Inv env ext stk (lunion (lerase after x) (opsUses os)) st fr m) (hx : x < env.N)
     (hok : ∀ o ∈ os, opOK env.N o = true)
     (hc : checkAssign env st after x (.call (.builtin b) os) = .ok st') :
@@ -139,19 +161,9 @@ theorem assign_builtin_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ e
   simp only [evalRv, bind_assoc]
   refine Safe.bind (evalOperands_sound hI (fun y hy => hy)
     (fun o ho y hy => by simp only [mem_lunion, mem_opsUses]; exact Or.inr ⟨o, ho, hy⟩) hok he) ?_
-  rintro ⟨m1, vs⟩ ⟨hI1, hvs, -, -, -, -, hmv, -, -⟩
-  have hargs : All2 (ArgOK m1.toks) (builtinSig b).params vs := by
-    obtain ⟨hvl, hvall⟩ := All2_iff.mp hvs
-    refine All2_iff.mpr ⟨by rw [← hl, hvl], fun i hi => ?_⟩
-    have hia : i < avs.length := by rw [hl]; exact hi
-    obtain ⟨bb, hbb⟩ := builtin_params_base hbok _ (List.getElem_mem hi)
-    obtain ⟨herase, -⟩ := argContribs_mem hcs hi hia
-    have := hvall i hia
-    rw [hbb] at herase ⊢
-    exact ValOK_base (by rw [← herase]; rfl) this
-  refine Safe.bind (builtin_sound hI1.tok (allLa_lt hI1) hmv.2.1 hbok hargs) ?_
-  rintro ⟨m3, v⟩ ⟨hs, htok, hfl, hres⟩
-  have hI3 := hI1.tokStep hs htok
+  rintro ⟨m1, vs⟩ ⟨hI1, hvs, -, -, -, -, hmv, hU, -⟩
+  refine Safe.bind (hstep hI1 hU hmv.2.1 hvs hl hcs) ?_
+  rintro ⟨m3, v⟩ ⟨hI3, hfl, hres⟩
   have hv := hres env fr ext m3
     ({ ty := (builtinSig b).result, env := instOf (builtinSig b) cs } : AV).set rfl (henvP.1 ▸ hbA)
   have hv' := buildSlots_part hb (List.mem_singleton_self _) (tyOK_lts (henv x hx)) hv
@@ -172,6 +184,19 @@ theorem assign_builtin_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ e
     (TgtOK.of_nil (List.eq_nil_iff_forall_not_mem.mpr hnone)) (fun p hp => by simp [mutLoans_nil hnol] at hp)) ?_
   rintro m4 ⟨hI4, -⟩
   exact ⟨rfl, rfl, hI4 after (fun y hy hxy => by simp [hy, hxy])⟩
+
+theorem assign_builtin_sound (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.fns = P.fns)
+    (hbA : builtinAdtsOK P.adts = true) {x : Nat} {b : Builtin} (hbok : tokOp b = true)
+    {os : List Operand} {st'}
+    (hI : Inv env ext stk (lunion (lerase after x) (opsUses os)) st fr m) (hx : x < env.N)
+    (hok : ∀ o ∈ os, opOK env.N o = true)
+    (hc : checkAssign env st after x (.call (.builtin b) os) = .ok st') :
+    Safe (exec P (n + 1) fr m (.assign x (.call (.builtin b) os))) fun r =>
+      r.1 = fr ∧ r.2.2 = .normal ∧ Inv env ext stk after st' fr r.2.1 := by
+  refine assign_owned_sound henv henvP hbA (fun hI1 _ hfl hvs hl hcs => ?_) hI hx hok hc
+  refine Safe.mono (builtin_sound hI1.tok (allLa_lt hI1) hfl hbok (base_args (builtin_params_base hbok) hvs hl hcs)) ?_
+  rintro ⟨m3, v⟩ ⟨hs, htok, hfl, hres⟩
+  exact ⟨hI1.tokStep hs htok, hfl, hres⟩
 
 theorem sound_seq (hS : StmtSound P env n) {a b : Stmt} (hg : Good env (.seq a b))
     (hc : checkStmt env env.N (.seq a b) st after brk cnt = .ok o)
@@ -441,6 +466,12 @@ theorem sound_assign (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.fns =
         · exact Safe.mono (assign_heapborrow_sound henv (Or.inr rfl) hI hs.1 hs.2 hca) hpost
         · exact Safe.mono (assign_heapwrite_sound henv (Or.inl rfl) hI hs.1 hs.2 hca) hpost
         · exact Safe.mono (assign_heapwrite_sound henv (Or.inr rfl) hI hs.1 hs.2 hca) hpost
+        · exact Safe.mono (assign_owned_sound henv henvP hbA
+            (fun hI1 hU _ hvs hl hcs => heapop_share hI1 hU hvs hl hcs) hI hs.1 hs.2 hca) hpost
+        · exact Safe.mono (assign_get_sound henv hI hs.1 hs.2 hca) hpost
+        · exact Safe.mono (assign_owned_sound henv henvP hbA (fun hI1 _ hfl hvs hl hcs =>
+            heapop_finish hI1 hfl (base_args (fun p hp => by simp [builtinSig] at hp; exact ⟨_, hp⟩) hvs hl hcs))
+            hI hs.1 hs.2 hca) hpost
       · exact Safe.mono (assign_builtin_sound henv henvP hbA ht hI hs.1 hs.2 hca) hpost
     | fn i =>
       simp only [rvOK, List.all_eq_true] at hs

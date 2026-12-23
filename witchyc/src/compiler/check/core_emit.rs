@@ -263,6 +263,10 @@ type R<T> = std::result::Result<T, Out>;
 
 fn one_line(text: &str) -> String { text.lines().next().unwrap_or("").replace(';', ",") }
 
+/// The one field of a record that holds a reference in addressable storage (`make_adt`). No
+/// source field can have this name: a record's own field `value` was once taken for it.
+const SLOT: &str = "slot~";
+
 /// An atom of the core's s-expressions: no space, parenthesis, `;` or `"`.
 fn atom(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).map(|c| match c { '(' => '[', ')' => ']', ';' | '"' => '_', c => c }).collect()
@@ -623,9 +627,9 @@ impl<'p> Emitter<'p> {
             let names: Vec<String> = (0..n).map(|i| format!("r{i}")).collect();
             let field = self.with_names(t, &names);
             let name = self.fresh_name("ReferenceSlot");
-            self.adt_text.push(format!("(struct {name} (lt {}) (value {field}))", names.join(" ")));
+            self.adt_text.push(format!("(struct {name} (lt {}) ({SLOT} {field}))", names.join(" ")));
             return Ok(Adt { name: name.clone(), nlts: n, record: true,
-                variants: vec![(name, vec![("value".into(), t, true)])], within: vec![vec![names.clone()]], lts: names });
+                variants: vec![(name, vec![(SLOT.into(), t, true)])], within: vec![vec![names.clone()]], lts: names });
         }
         if let Some(element) = self.stored(t) {
             let n = self.slots(element)?;
@@ -1358,7 +1362,7 @@ impl<'e, 'p> Body<'e, 'p> {
 
     fn place_text(&self, p: &CPlace) -> String {
         let mut s = self.lname(p.root).to_string();
-        if self.slots.contains(&p.root) { s = format!("(. {s} value)"); }
+        if self.slots.contains(&p.root) { s = format!("(. {s} {SLOT})"); }
         if let Some(f) = &p.pf { s = format!("(. {s} {f})"); }
         if p.deref { s = format!("(* {s})"); }
         if let Some(f) = &p.qf { s = format!("(. {s} {f})"); }
@@ -1652,7 +1656,7 @@ impl<'e, 'p> Body<'e, 'p> {
 
     fn borrow_place(&self, p: &CPlace, ty: Ty) -> R<String> {
         if matches!(ty, Ty::Borrow { .. } | Ty::Param { .. }) {
-            if p.deref && p.qf.as_deref() == Some("value") {
+            if p.deref && p.qf.as_deref() == Some(SLOT) {
                 return Ok(self.place_text(&CPlace { qf: None, ..p.clone() }));
             }
             if self.slots.contains(&p.root) && !p.deref && p.pf.is_none() {
@@ -1823,7 +1827,7 @@ impl<'e, 'p> Body<'e, 'p> {
         let arg = self.operand(arg, Use::Pass)?;
         let Val::Temp(root, _) = self.temp(format!("(call {name} {arg})"), result)? else { unreachable!() };
         // A reference there is in the slot lent (`make_adt`).
-        let qf = matches!(pointee.ty(), Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());
+        let qf = matches!(pointee.ty(), Ty::Borrow { .. } | Ty::Param { .. }).then(|| SLOT.into());
         Ok(Some((CPlace { root, pf: None, deref: true, qf }, pointee.ty())))
     }
 
@@ -2127,10 +2131,10 @@ impl<'e, 'p> Body<'e, 'p> {
     /// is read into a temporary, and a `&mut` is lent on.
     fn behind(&mut self, p: &CPlace, t: Ty) -> R<(CPlace, Ty)> {
         let Ty::Borrow { pointee, .. } = t else { return out("type", "dereference of a value that is not a reference") };
-        let qf = matches!(pointee.ty(), Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());
+        let qf = matches!(pointee.ty(), Ty::Borrow { .. } | Ty::Param { .. }).then(|| SLOT.into());
         if !self.e.layouts.properties(t).copy {
             if let Some(lent) = self.lent_field(p, t)? { return Ok(lent); }
-            let named = p.pf.is_none() && p.qf.as_deref() == Some("value");
+            let named = p.pf.is_none() && p.qf.as_deref() == Some(SLOT);
             let Some((lent, t)) = (if named { self.reborrow_slot(p.root, self.writes)? } else { None }) else { return out("unique reborrow through a slot", self.place_text(p)) };
             let Val::Temp(root, _) = self.temp(lent, t)? else { unreachable!() };
             return Ok((CPlace { root, pf: None, deref: true, qf }, pointee.ty()));
@@ -2192,7 +2196,7 @@ impl<'e, 'p> Body<'e, 'p> {
         let at = match first { Some(at) => at, None => { let at = self.expr(index, Some(Ty::U64))?; self.operand(at, Use::Pass)? } };
         self.writes = mutable;
         let Val::Temp(root, _) = self.lent_whole("element-of", &p, t, Ty::Borrow { mutable, pointee }, mutable, Some(at))? else { unreachable!() };
-        let qf = matches!(held, Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());
+        let qf = matches!(held, Ty::Borrow { .. } | Ty::Param { .. }).then(|| SLOT.into());
         Ok(Some((CPlace { root, pf: None, deref: true, qf }, held)))
     }
 
@@ -2205,7 +2209,7 @@ impl<'e, 'p> Body<'e, 'p> {
         self.writes = mutable;
         let Val::Temp(root, Ty::Borrow { pointee, .. }) = given else { return Ok(None) };
         let held = pointee.ty();
-        let qf = matches!(held, Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());
+        let qf = matches!(held, Ty::Borrow { .. } | Ty::Param { .. }).then(|| SLOT.into());
         Ok(Some((CPlace { root, pf: None, deref: true, qf }, held)))
     }
 
@@ -2245,11 +2249,11 @@ impl<'e, 'p> Body<'e, 'p> {
                     let v = self.expr(inner, None)?;
                     let Val::Temp(l, t) = v else { return Ok(None) };
                     let Ty::Borrow { pointee, .. } = t else { return out("type", "dereference of a value that is not a reference") };
-                    let qf = matches!(pointee.ty(), Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());
+                    let qf = matches!(pointee.ty(), Ty::Borrow { .. } | Ty::Param { .. }).then(|| SLOT.into());
                     return Ok(Some((CPlace { root: l, pf: None, deref: true, qf }, pointee.ty())));
                 };
                 let Ty::Borrow { pointee, .. } = t else { return out("type", "dereference of a value that is not a reference") };
-                let qf = matches!(pointee.ty(), Ty::Borrow { .. } | Ty::Param { .. }).then(|| "value".into());
+                let qf = matches!(pointee.ty(), Ty::Borrow { .. } | Ty::Param { .. }).then(|| SLOT.into());
                 if p.deref { return self.behind(&p, t).map(Some); }
                 Ok(Some((CPlace { deref: true, qf, ..p }, pointee.ty())))
             }

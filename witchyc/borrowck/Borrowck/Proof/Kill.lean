@@ -282,7 +282,10 @@ theorem kill_sound {after st m x} (hI : Inv env ext stk (lerase after x) st fr m
   have hxK : fr.la[x] ∈ allLa fr stk := List.mem_append_left _ (List.getElem_mem hx')
   have htok : TokInv (allLa (killFrame fr x m.nextA) stk) (newAlloc (freeAlloc m fr.la[x]) [.uninit]).1 := by
     have ht := hI.tok
-    refine ⟨⟨?_, ht.fresh, ?_, ?_, ht.uniq⟩, ht.ivl, ht.heap.of fun b hb hl => ?_⟩
+    refine ⟨⟨?_, ht.fresh, ?_, ?_, ht.uniq⟩, ht.ivl, ht.heap.of fun b hb hl => ?_,
+      ht.counts.of (fun t r hl => ⟨r, hl, TokEqv.refl r⟩) fun t r hl _ => by
+        obtain ⟨ha, hn⟩ := ht.aid t r hl.1 hl.2
+        rw [hal]; simp [show r.aid ≠ m.nextA by omega, show r.aid ≠ fr.la[x] from fun he => hn (he ▸ hxK)]⟩
     rotate_right
     · have hxl : x < fr.la.length := hx'
       have h1 : b ≠ m.nextA := fun he => hb (by

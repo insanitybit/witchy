@@ -1,0 +1,9 @@
+// A handle never lends its value `&mut`: another handle may be lending it now.
+import counted
+
+fn bad(handle: &mut Rc<U64>):
+    let value = handle.get()
+    *value = 1
+
+fn main():
+    return

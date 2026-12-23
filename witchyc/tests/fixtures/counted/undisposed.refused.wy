@@ -1,0 +1,11 @@
+// A value that must be used up is not left to the last handle.
+import counted
+
+type Ticket:
+    number: Box<U64>
+
+fn bad(handle: &Rc<Ticket>) -> Rc<Ticket>:
+    return handle.share()
+
+fn main():
+    return

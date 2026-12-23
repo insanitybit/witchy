@@ -122,7 +122,7 @@ theorem HeapInv.of_cells {m m' : Mem} (h : HeapInv m) (hd : Deact m.loans m'.loa
         (cellAt m' rd.addr = cellAt m rd.addr ∨ ∃ n, cellAt m' rd.addr = some (.lf (.int n)))) :
     HeapInv m' := by
   intro d rd p rp h1 h2 h3 hw hv hl
-  obtain ⟨r0, h0, -, hda, hp, -⟩ := hd.1 d rd h1
+  obtain ⟨r0, h0, hdk, hda, hp, -⟩ := hd.1 d rd h1
   obtain ⟨rp0, hp0, -, hpa, -, -⟩ := hd.1 p rp h3
   have hl0 := hlv p rp h3 hl
   rw [hpa] at hl0
@@ -131,7 +131,7 @@ theorem HeapInv.of_cells {m m' : Mem} (h : HeapInv m) (hd : Deact m.loans m'.loa
   obtain ⟨c1', c5'⟩ := hc d rd p rp t h1 h2 h3 hw hv hl (by rw [hpa]; exact hl0) (by rw [hpa]; exact c1)
     (by rw [hda, c4])
   obtain ⟨tr', hl', k, a, lo, -⟩ := htk t tr c2
-  refine ⟨t, tr', by rw [c1', hpa]; exact c1, hl', k.trans c3, by rw [hda, c4, a, lo], ?_⟩
+  refine ⟨t, tr', by rw [c1', hpa]; exact c1, hl', by rw [k, hdk]; exact c3, by rw [hda, c4, a, lo], ?_⟩
   rcases c5' with c5' | c5'
   · exact ⟨n, by rw [c5', hda]; exact c5⟩
   · exact c5'

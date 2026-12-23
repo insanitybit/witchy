@@ -1,0 +1,7 @@
+two_handles: accepted
+read_two: accepted
+read_after_end: refused: cannot move out of `a` because it is borrowed: `a` is borrowed (line 38) and the loan is held by `v`, which is used later
+end_twice: refused: use of moved or uninitialized value `a`
+copied: refused: cannot copy `a`: its type is not `Copy`; move the whole local instead
+share_after_end: refused: cannot move out of `a` because it is borrowed: `a` is borrowed (line 66) and the loan is held by `ra`, which is used later
+escapes: refused: cannot return value referencing local data: it borrows `h` (line 76), which this function owns
