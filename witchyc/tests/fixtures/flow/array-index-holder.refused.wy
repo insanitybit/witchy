@@ -1,0 +1,8 @@
+// The argument of the call in the destination is still live at the write.
+fn index(r: &U64) -> U64:
+    return *r
+
+fn main():
+    let mut values: [U64; 2] = [1, 27]
+    let r = &values[0]
+    values[index(r)] = 8

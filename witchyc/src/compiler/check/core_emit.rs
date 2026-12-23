@@ -1323,7 +1323,7 @@ enum Use {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Access { Address, Value }
+enum Access { Write, Address, Value }
 
 struct Body<'e, 'p> {
     e: &'e mut Emitter<'p>,
@@ -1381,6 +1381,7 @@ struct Body<'e, 'p> {
     /// Roots still needed by indexed destinations and the saved indices in scope.
     retained: Vec<usize>,
     coordinates: Vec<(Subscript, usize)>,
+    index_holders: Vec<(CPlace, Ty)>,
     /// The references taken again so far (`grow`).
     widened: Vec<usize>,
     /// Inside the statements a `for` was read as, which name things the source names once.
@@ -1389,7 +1390,7 @@ struct Body<'e, 'p> {
 
 impl<'e, 'p> Body<'e, 'p> {
     fn new(e: &'e mut Emitter<'p>, f: &'e a::Function, sig: &Signature) -> Self {
-        Body { e, f, slot_names: BTreeSet::new(), slots: BTreeSet::new(), result: sig.result, owner: sig.definition, generics: sig.generics.clone(), locals: Vec::new(), names: BTreeSet::new(), scope: vec![Vec::new()], pending: Vec::new(), stored: Vec::new(), writes: false, whole_field: false, reached: Vec::new(), lent_whole: Vec::new(), holding: Vec::new(), loops: Vec::new(), chosen: Vec::new(), calls: Vec::new(), receiver: None, tried: Vec::new(), gone: BTreeSet::new(), origins: BTreeMap::new(), returned: BTreeSet::new(), parted: BTreeSet::new(), mentions: Default::default(), named: None, named_at: BTreeMap::new(), retained: Vec::new(), coordinates: Vec::new(), widened: Vec::new(), rewritten: 0 }
+        Body { e, f, slot_names: BTreeSet::new(), slots: BTreeSet::new(), result: sig.result, owner: sig.definition, generics: sig.generics.clone(), locals: Vec::new(), names: BTreeSet::new(), scope: vec![Vec::new()], pending: Vec::new(), stored: Vec::new(), writes: false, whole_field: false, reached: Vec::new(), lent_whole: Vec::new(), holding: Vec::new(), loops: Vec::new(), chosen: Vec::new(), calls: Vec::new(), receiver: None, tried: Vec::new(), gone: BTreeSet::new(), origins: BTreeMap::new(), returned: BTreeSet::new(), parted: BTreeSet::new(), mentions: Default::default(), named: None, named_at: BTreeMap::new(), retained: Vec::new(), coordinates: Vec::new(), index_holders: Vec::new(), widened: Vec::new(), rewritten: 0 }
     }
     fn unique(&mut self, wanted: &str) -> String {
         let base = atom(wanted);
@@ -1973,7 +1974,24 @@ impl<'e, 'p> Body<'e, 'p> {
         let a::Expression::Name(name) = &base.kind else { return out("indexed destination", "base without a name"); };
         let Some(root) = self.lookup(name) else { return out("indexed destination", name.clone()); };
         let mark = self.coordinates.len();
+        let held = self.retained.len();
+        let start = self.index_holders.len();
         self.retained.push(root);
+        // finish_operands ends holders last read in the right side, but
+        // every holder named in the destination lasts through the store.
+        // Saving its coordinate must not shorten that lifetime.
+        if mode == Access::Write {
+            for (name, local) in self.scope.iter().flatten() {
+                let local = *local;
+                if local != root && self.e.lends(self.locals[local].2) && self.lookup(name) == Some(local)
+                    && indices.iter().any(|i| crate::compiler::lending::mentions(i, name))
+                {
+                    self.retained.push(local);
+                    let place = CPlace { root: local, pf: None, deref: false, qf: None };
+                    self.index_holders.push((place, self.locals[local].2));
+                }
+            }
+        }
         let lowered = (|| {
             for index in indices.into_iter().rev() {
                 let site = subscript(self.owner, index);
@@ -1991,11 +2009,34 @@ impl<'e, 'p> Body<'e, 'p> {
                 };
                 self.coordinates.push((site, local));
             }
-            use_place(self)
+            let holders = self.index_holders.split_off(start);
+            let result = use_place(self)?;
+            for (p, t) in holders { self.use_index_holder(p, t)?; }
+            Ok(result)
         })();
-        self.retained.pop();
+        self.index_holders.truncate(start);
+        self.retained.truncate(held);
         self.coordinates.truncate(mark);
         lowered
+    }
+
+    /// The core has backwards liveness. End the holder's use here with
+    /// a copy of the holder or a shared borrow that goes no further.
+    /// Never read the index a second time or extend a consumed owner.
+    fn use_index_holder(&mut self, place: CPlace, t: Ty) -> R<()> {
+        if self.gone.contains(&place.root) { return Ok(()); }
+        let name = self.place_text(&place);
+        if let Ty::Borrow { mutable: false, .. } = t {
+            self.temp(format!("(copy {name})"), t)?;
+        } else if let Ty::Borrow { mutable: true, pointee } = t {
+            if place.deref { return out("index holder", "two reference steps"); }
+            self.temp(format!("(& (* {name}))"), Ty::Borrow { mutable: false, pointee })?;
+        } else {
+            let Some(pointee) = Pointee::from_ty(t) else { return out("index holder", self.e.show(t)); };
+            let p = self.borrow_place(&place, t)?;
+            self.temp(format!("(& {p})"), Ty::Borrow { mutable: false, pointee })?;
+        }
+        Ok(())
     }
 
     fn fixed_index(&self, index: &a::Expr) -> R<bool> {
@@ -2379,6 +2420,18 @@ impl<'e, 'p> Body<'e, 'p> {
 
     /// The place an expression names, when it names one the core can reach.
     fn try_place(&mut self, e: &a::Expr) -> R<Option<(CPlace, Ty)>> {
+        let found = self.place_inner(e)?;
+        // Keep the actual projection. An endpoint on the whole holder
+        // could conflict with a loan of an unrelated sibling field.
+        if let Some((p, t)) = &found
+            && let Some(entry) = self.index_holders.iter_mut().find(|(h, _)| h.root == p.root)
+        {
+            *entry = (p.clone(), *t);
+        }
+        Ok(found)
+    }
+
+    fn place_inner(&mut self, e: &a::Expr) -> R<Option<(CPlace, Ty)>> {
         visit(&e.span);
         let whole_field = std::mem::take(&mut self.whole_field);
         match &e.kind {
@@ -3403,7 +3456,7 @@ impl<'e, 'p> Body<'e, 'p> {
     }
 
     fn assign(&mut self, target: &a::Expr, operation: &str, value: &a::Expr) -> R<()> {
-        self.with_indices(target, Access::Address, |this| this.assign_at(target, operation, value))
+        self.with_indices(target, Access::Write, |this| this.assign_at(target, operation, value))
     }
 
     fn assign_at(&mut self, target: &a::Expr, operation: &str, value: &a::Expr) -> R<()> {
@@ -3742,9 +3795,41 @@ mod visited_tests {
     }
 
     fn body<'a>(core: &'a str, name: &str) -> &'a str {
-        let start = format!("(fn {name} ");
-        let (_, rest) = core.split_once(&start).unwrap_or_else(|| panic!("no body for {name}: {core}"));
-        rest.split("\n(fn ").next().unwrap()
+        core.split("\n(fn ").skip(1)
+            .find_map(|s| s.strip_prefix(name).filter(|s| s.starts_with([' ', '\n'])))
+            .unwrap_or_else(|| panic!("no body for {name}: {core}"))
+    }
+
+    #[test]
+    fn holders_in_an_index_last_through_the_write_of_that_place() {
+        for (file, endpoint) in [
+            ("last-use-target", "(& (* r))"),
+            ("array-index-holder", "(copy r)"),
+            ("array-index-unique", "(& (* r))"),
+            ("array-index-record", "(& (* (. pos i)))"),
+        ] {
+            let core = fixture(&format!("flow/{file}.refused.wy"));
+            let main = body(&core, "main");
+            let (before, after) = main.split_once("(<- ").unwrap();
+            assert!(before.contains("(&mut ") && after.contains(endpoint), "{main}");
+            assert!(!after.contains("(call index "), "{main}");
+        }
+
+        let allowed = fixture("flow/array-index-holder.wy");
+        let main = body(&allowed, "main");
+        let (before, after) = main.split_once("(<- ").unwrap();
+        assert_eq!(before.matches("(call index ").count(), 2, "{main}");
+        assert!(!after.contains("(copy r)"), "{main}");
+        assert_eq!(after.matches("(call next ").count(), 2, "{main}");
+
+        let separate = fixture("flow/array-index-sibling.wy");
+        for (name, path) in [
+            ("through_reference", "(& (. (* r) left))"),
+            ("through_field", "(& (* (. p left)))"),
+        ] {
+            let after = body(&separate, name).split_once("(<- ").unwrap().1;
+            assert!(after.split_once("(<- (* other)").unwrap().0.contains(path), "{after}");
+        }
     }
 
     #[test]

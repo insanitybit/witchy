@@ -1,0 +1,24 @@
+// A saved number ends the loan. A reference used only on the right can end there.
+import console
+
+fn index(r: &U64) -> U64:
+    return *r
+
+fn next(n: &mut U64) -> U64:
+    let old = *n
+    *n += 1
+    return old
+
+fn main(out: Console<Write>):
+    let mut values: [U64; 2] = [1, 27]
+    let r = &values[0]
+    let i = index(r)
+    values[i] = index(r) + 1
+    out.print_int(values[1])
+    let mut cursor: U64 = 0
+    let n = &mut cursor
+    values[next(n)] += 3
+    values[next(n)] = 8
+    out.print_int(cursor)
+    out.print_int(values[0])
+    out.print_int(values[1])

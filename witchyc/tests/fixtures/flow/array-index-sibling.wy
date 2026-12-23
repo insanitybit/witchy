@@ -1,0 +1,32 @@
+// The holder is live at the write. Its other field can still be lent.
+import console
+
+type Pair:
+    left: U64
+    right: U64
+
+type Cursor<'a>:
+    left: &'a mut U64
+    right: U64
+
+fn through_reference() -> U64:
+    let mut pair = Pair(left: 0, right: 3)
+    let r = &mut pair
+    let other = &mut r.right
+    let mut a: [U64; 2] = [10, 20]
+    a[r.left] = 8
+    *other += 7
+    return a[0] + *other
+
+fn through_field() -> U64:
+    let mut x: U64 = 0
+    let mut p = Cursor(left: &mut x, right: 3)
+    let other = &mut p.right
+    let mut a: [U64; 2] = [10, 20]
+    a[*p.left] = 5
+    *other += 7
+    return a[0] + *other
+
+fn main(out: Console<Write>):
+    out.print_int(through_reference())
+    out.print_int(through_field())

@@ -1,0 +1,8 @@
+// A record can carry the loan into an index.
+type Position<'a>:
+    i: &'a U64
+
+fn main():
+    let mut values: [U64; 2] = [1, 27]
+    let pos = Position(i: &values[0])
+    values[*pos.i] = 8

@@ -11640,3 +11640,28 @@ borrows the entire array in the core. The comparison checks the
 loan operations along the continuing path. Numeric bounds, trap sites,
 the implementation of element selection and the translation itself
 require separate evidence. See [fixed array order](wasm-index.md#fixed-arrays-and-evaluation-order).
+
+## Preserve the last use of a holder named by an index
+
+`finish_operands` distinguishes holders used only in the right side of
+a store from holders the destination names. In
+[`a[*r] = *r + n`](../tests/fixtures/flow/last-use-target.refused.wy)
+the destination still needs `r` when the store is checked. Saving the
+number before the right side made the loan appear to end too soon.
+
+The exporter records the place used in the index. In the loan core it
+makes the holder live through the store with an unused reference copy
+or a shared borrow of that place. This marks a use for backwards
+liveness. It reads no second index value, runs no extra call and adds
+no operation on either target. A marker on the whole record can
+spuriously forbid [a separate field loan](../tests/fixtures/flow/array-index-sibling.wy).
+Use the exact projection. A consumed owner stays consumed and a holder
+used only on the right retains its previous endpoint.
+
+The [call](../tests/fixtures/flow/array-index-holder.refused.wy),
+[unique reference](../tests/fixtures/flow/array-index-unique.refused.wy)
+and [record](../tests/fixtures/flow/array-index-record.refused.wy)
+cases are refused. The [saved scalar](../tests/fixtures/flow/array-index-holder.wy)
+case is accepted. These are translation tests against the existing
+loan model. Its handling of array selection still assumes the operation
+described above.

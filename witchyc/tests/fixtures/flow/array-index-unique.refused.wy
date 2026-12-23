@@ -1,0 +1,5 @@
+// The unique loan used to choose the cell lasts through the store.
+fn main():
+    let mut values: [U64; 2] = [1, 27]
+    let r = &mut values[0]
+    values[*r] += 3

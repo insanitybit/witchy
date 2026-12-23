@@ -78,6 +78,16 @@ the [copied reference](../tests/fixtures/arithmetic/array-index-origin.wy)
 still refers to the original value. Writing to that value before the
 reference's final use is [refused](../tests/fixtures/arithmetic/array-index-origin.refused.wy).
 
+A reference named in the destination stays live through the write.
+For example, if `r = &a[0]`, then
+[`a[*r] = *r + n`](../tests/fixtures/flow/last-use-target.refused.wy)
+and [an index call using `r`](../tests/fixtures/flow/array-index-holder.refused.wy)
+both conflict with that loan. To use the numeric result alone,
+[save it before the assignment](../tests/fixtures/flow/array-index-holder.wy).
+A loan used only on the right can end before the write if the value
+carries none of it. A [different field](../tests/fixtures/flow/array-index-sibling.wy)
+can stay uniquely borrowed while the index is evaluated.
+
 ## Cost
 
 The inliner now runs up to three rounds, so a function whose calls were all
