@@ -1,0 +1,11 @@
+// The library's `Cell` keeps its rules beside a type of the program's own with that name.
+import console
+import interior
+
+type Cell:
+    other: U64
+
+fn main(console: Console<Write>):
+    let mine = Cell(3)
+    let c = interior.Cell.new(1)
+    console.print_int(mine.other + c.value)

@@ -1,0 +1,12 @@
+// The library's `GhostCell` keeps its rules beside a type of the program's own with that name.
+import console
+import ghost
+
+type GhostCell:
+    other: U64
+
+fn main(console: Console<Write>):
+    let mine = GhostCell(3)
+    brand GhostToken.new() as mut token:
+        let a = ghost.GhostCell.new(&token, 1)
+        console.print_int(mine.other + a.value)

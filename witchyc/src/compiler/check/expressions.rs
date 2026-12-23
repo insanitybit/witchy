@@ -56,7 +56,7 @@ impl Checker<'_> {
             && method == "freeze" && args.is_empty()
         {
             let vector = self.expr(receiver)?;
-            if self.layouts.record_name(vector.ty) != Some("Vec")
+            if !self.layouts.record_called(vector.ty, "Vec")
                 || !self.layouts.sealed_in(vector.ty).is_some_and(|module| self.reach.standard(module)) {
                 // Any other owned value is kept whole, behind a shared reference: nothing can
                 // change it, or end what it owns.

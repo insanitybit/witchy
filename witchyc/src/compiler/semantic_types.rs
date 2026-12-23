@@ -2743,6 +2743,11 @@ impl Types {
     pub fn owner_field(&self,t:Ty)->Option<&Field> { self.get(t)?.fields.iter().find(|f| !self.properties(f.ty).copy) }
     /// The one owner field of a record that has exactly one.
     pub fn sole_owner_field(&self,t:Ty)->Option<&Field> { let mut owners=self.get(t)?.fields.iter().filter(|f| !self.properties(f.ty).copy);let first=owners.next()?;owners.next().is_none().then_some(first) }
+    /// Whether `t` is a record declared as `name`. When several files declare one, each becomes
+    /// `Name@file` (parser/private_types.rs), so a program with a type of its own named `Cell`
+    /// changes what `record_name` gives for the library's. A rule about a library type asks this,
+    /// with `sealed_in` for whose it is.
+    pub fn record_called(&self,t:Ty,name:&str)->bool { self.record_name(t).is_some_and(|n| n.split('@').next()==Some(name)) }
     pub fn record_name(&self,t:Ty)->Option<&str> { match &self.get(t)?.kind { Kind::Record(name)=>Some(name),_=>None } }
     /// Whether a value of this type holds a permission token: is one, points at one, or is a
     /// tuple or sum with one in it (OWNERSHIP-DESIGN §5).
@@ -2768,7 +2773,7 @@ impl Types {
     /// Whether a value of this type holds a `Cell` (a sealed record of that name: the standard
     /// library's, `import interior`), whose value changes through `&`.
     pub fn holds_cell(&self, t: Ty) -> bool {
-        self.holds(t, |t| self.record_name(t) == Some("Cell") && self.sealed_in(t).is_some())
+        self.holds(t, |t| self.record_called(t, "Cell") && self.sealed_in(t).is_some())
     }
 
     /// Follow references, fields and variants up to the existing depth limit. Two fields can

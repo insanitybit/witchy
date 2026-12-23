@@ -1,0 +1,32 @@
+// The library's `Cell`, and what is built on it, beside a type of the program's own with that
+// name: a change made through `&` is seen by the next read.
+import console
+import interior
+import shared
+
+type Cell:
+    other: U64
+
+type Watched:
+    seen: interior.Cell<U64>
+    step: U64
+
+fn advance(watched: &Watched) -> U64:
+    let before = watched.seen.get()
+    watched.seen.set(before + watched.step)
+    return watched.seen.get() - before
+
+fn add(value: &mut U64) -> U64:
+    *value += 1
+    return *value
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let mine = Cell(3)
+    let watched = Watched(interior.Cell.new(1), 4)
+    console.print_int(advance(&watched))
+    console.print_int(watched.seen.get() + mine.other)
+    let Ok(held): Shared<U64> = Shared.new(&allocator, 5) else Err(back):
+        return
+    if let Err(why) = held.update(fn(value: &mut U64) -> U64: add(value)):
+        return
+    console.print_int(held.into_inner())

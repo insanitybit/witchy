@@ -957,7 +957,7 @@ impl Checker<'_> {
                 let cell = self.expr(&args[0])?;
                 let Ty::Borrow { mutable: false, pointee: Pointee::Aggregate(record) } = cell.ty else { return Err(error(format!("memory.{method} takes a `&Cell<T>`"))); };
                 let record = Ty::Aggregate(record);
-                let own = self.layouts.record_name(record) == Some("Cell") && self.layouts.sealed_in(record) == Some(self.module) && self.reach.standard(self.module);
+                let own = self.layouts.record_called(record, "Cell") && self.layouts.sealed_in(record) == Some(self.module) && self.reach.standard(self.module);
                 if !own { return Err(error(format!("memory.{method} is `Cell<T>`'s own: use `cell.get()` and `cell.set(value)` (`import interior`)"))); }
                 let element = self.layouts.get(record).and_then(|r| r.fields.first().map(|f| f.ty)).ok_or_else(|| error("a `Cell<T>` holds one value"))?;
                 let id = self.layouts.cell_element(element)?;
@@ -990,11 +990,11 @@ impl Checker<'_> {
                 };
                 let Ty::OwnedBox(id) = owner else { return Err(error(format!("memory.{method} takes the box of a `Counted<T>`"))); };
                 let record = self.layouts.element_layouts()[id as usize].element;
-                let own = self.layouts.record_name(record) == Some("Counted") && self.layouts.sealed_in(record) == Some(self.module) && self.reach.standard(self.module);
+                let own = self.layouts.record_called(record, "Counted") && self.layouts.sealed_in(record) == Some(self.module) && self.reach.standard(self.module);
                 if !own { return Err(error(format!("memory.{method} is `Rc<T>`'s own"))); }
                 // The backends count in the record's first field.
                 let count = self.layouts.get(record).and_then(|r| r.fields.first().map(|f| f.ty));
-                let counted = count.is_some_and(|cell| self.layouts.record_name(cell) == Some("Cell")
+                let counted = count.is_some_and(|cell| self.layouts.record_called(cell, "Cell")
                     && self.layouts.get(cell).is_some_and(|r| r.fields.len() == 1 && r.fields[0].ty == Ty::U64));
                 if !counted { return Err(error("a `Counted<T>` begins with its count, a `Cell<U64>`")); }
                 if share {
@@ -1015,7 +1015,7 @@ impl Checker<'_> {
                 let cell = self.expr(cell)?;
                 let Ty::Borrow { mutable: false, pointee: Pointee::Aggregate(record) } = cell.ty else { return Err(error("memory.ghost_mut takes a `&GhostCell<G, T>`")); };
                 let record = Ty::Aggregate(record);
-                let own = self.layouts.record_name(record) == Some("GhostCell") && self.layouts.sealed_in(record) == Some(self.module) && self.reach.standard(self.module);
+                let own = self.layouts.record_called(record, "GhostCell") && self.layouts.sealed_in(record) == Some(self.module) && self.reach.standard(self.module);
                 if !own { return Err(error("memory.ghost_mut is `GhostCell<G, T>`'s own: use `cell.borrow_mut(&mut token)` (`import ghost`)")); }
                 let element = self.layouts.get(record).and_then(|r| r.fields.first().map(|f| f.ty)).ok_or_else(|| error("a `GhostCell<G, T>` holds one value"))?;
                 let pointee = Pointee::from_ty(element).ok_or_else(|| error("a `GhostCell<G, T>` holds a storable value"))?;

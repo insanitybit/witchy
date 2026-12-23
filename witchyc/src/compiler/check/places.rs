@@ -913,12 +913,12 @@ impl Checker<'_> {
         }
         // Nor a `Cell<T>`'s value, which changes through `&`: a read of it here could be
         // taken for one that a shared loan keeps (library/wasm-interior.wy).
-        if !self.sealed_reach(owner) && self.layouts.record_name(owner) == Some("Cell") && self.layouts.sealed_in(owner).is_some_and(|home| self.reach.standard(home)) {
+        if !self.sealed_reach(owner) && self.layouts.record_called(owner, "Cell") && self.layouts.sealed_in(owner).is_some_and(|home| self.reach.standard(home)) {
             return Err(error("a `Cell<T>`'s value is read with `cell.get()` and written with `cell.set(value)`: its field is reached only in its own file"));
         }
         // Nor a `GhostCell<G, T>`'s, which changes through `&` while its brand's token is
         // lent `&mut` (library/wasm-ghost.wy).
-        if !self.sealed_reach(owner) && self.layouts.record_name(owner) == Some("GhostCell") && self.layouts.sealed_in(owner).is_some_and(|home| self.reach.standard(home)) {
+        if !self.sealed_reach(owner) && self.layouts.record_called(owner, "GhostCell") && self.layouts.sealed_in(owner).is_some_and(|home| self.reach.standard(home)) {
             return Err(error("a `GhostCell<G, T>`'s value is reached with `cell.borrow(&token)` and `cell.borrow_mut(&mut token)`: its field is reached only in its own file"));
         }
         Ok(())
