@@ -1,0 +1,13 @@
+import console
+trait Score:
+    fn score(self: &Self) -> U64
+type Pair<T>:
+    data: T
+impl Score for Pair<U64>:
+    fn score(self: &Pair<U64>) -> U64:
+        return self.data
+fn read<T>(extra: T, p: &Pair<U64>) -> U64 where Pair<Bool>: Score:
+    return p.score()
+fn main(c: Console<Write>):
+    let p: Pair<U64> = Pair(42)
+    c.print_int(p.score())

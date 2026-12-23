@@ -711,24 +711,42 @@ fn first_score<S>(source: &S) -> U64 where S: Any + Source, S.Item: Scored:
     ...
 ```
 
-A `where` clause comes after a function's result (and `suspends`), or after an impl's
-type, before the `:`. Each clause adds bounds to a type parameter the same header declares,
-and they are that parameter's bounds as if written in its list: `Any`, traits with their
-arguments and bindings, call traits, `?Move`, lifetimes; `'a: 'b` for a lifetime parameter.
-A parameter may have some in the list and some in a clause (`where/basic.wy`).
+A function's `where` clause follows its result and effect annotations.
+An impl puts it after the implementing type. Records, sums and type
+aliases put it after their parameters, before the body or equation.
+For example, `type Saved<I> where I: Source = Cache<I>` requires the
+bound each time the alias is used. See the [sum and alias example](../tests/fixtures/where/data.wy).
 
-`S.Item: Scored` bounds an associated type, which the list cannot say: the associated type
-a bound of `S` gives and leaves open. The body may call `Scored`'s methods on a `S.Item`,
-and a caller's type must give an `Item` that implements it (`where/associated.wy`,
-`associated-unmet.refused.wy`). Such a clause lists traits: the associated type's kind is
-its trait's (`type Item: Any`).
+For `where T: Any + Scored`, add the bounds to those already on `T`.
+You can split the bounds between the parameter list and the clause,
+as in [this example](../tests/fixtures/where/basic.wy). In a function
+you can also write a lifetime requirement such as `'a: 'b`.
 
-Refused: a clause on a name the header does not declare, a written-out type included
-(`where U64: Scored`; `undeclared.refused.wy`, `concrete.refused.wy`); `T.Item` where no
-bound of `T` gives an `Item`, or a bound binds it to a type (`no-such-associated.refused.wy`);
-a type that does not meet a clause (`unmet.refused.wy`). A method's clause bounds the
-method's own parameters; an impl's parameters are bounded on the impl. A trait declaration
-has no clause: its supertraits bound `Self`.
+An associated type can have its own requirement. With
+`where S: Source, S.Item: Scored`, the body may call `Scored`
+methods on the item. The [caller](../tests/fixtures/where/associated.wy)
+must provide a source whose item meets that bound.
+Follow the declared bounds for each step of a longer path such
+as `D.Table.Row.Key`. A [missing output](../tests/fixtures/where/no-such-associated.refused.wy)
+or an [unmet requirement](../tests/fixtures/where/associated-unmet.refused.wy)
+is an error.
+
+A [constructed receiver](#bounds-on-a-constructed-type) or a
+reference can also be the subject of a trait requirement. For
+`where Pair<T>: Score`, check the pair after substituting `T`.
+For [`where Pair<U64>: Score`](../tests/fixtures/where/closed-predicate.wy)
+the answer is already known. A [false requirement](../tests/fixtures/where/closed-predicate-unmet.refused.wy)
+fails even if no caller uses the function. A bare name in the
+parameter form has to be a declared parameter. Both an
+[unknown name](../tests/fixtures/where/undeclared.refused.wy)
+and [`where U64: Scored`](../tests/fixtures/where/concrete.refused.wy)
+fail that check.
+
+An ordinary trait declares [supertraits](#supertraits) on its
+header. A method can have its own `where` clause. For requirements
+on `Self`, see [shared helpers](#methods-with-type-parameters-of-their-own). A
+trait alias can also use a condition on an associated constant
+of `Self`.
 
 ## Supertraits
 

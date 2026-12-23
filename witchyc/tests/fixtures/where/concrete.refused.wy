@@ -1,4 +1,4 @@
-// A clause bounds a type parameter, not a type written out.
+// A bare subject in this form must be a parameter of the declaration.
 import console
 
 trait Scored:
