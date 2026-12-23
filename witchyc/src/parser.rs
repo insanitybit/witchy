@@ -1585,7 +1585,8 @@ impl Parser {
             name = self.name()?;
             self.offered(&module, file, &name, at.clone())?;
         }
-        self.type_use(&name, at);
+        let before = self.uses.len();
+        self.type_use(&name, at.clone());
         // `T.Item`, `Self.Item`: the associated type a trait's impl for that type gives.
         if matches!(self.token().kind, Kind::Symbol(".")) && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(_))) {
             self.take();
@@ -1596,6 +1597,11 @@ impl Parser {
                 associated.push_str(&self.name()?);
             }
             name = format!("{name}.{associated}");
+            if self.uses.len() > before {
+                // A named receiver can select an impl without a local bound.
+                // Retain this site to check visibility of the implicit trait.
+                self.uses.push((format!("#item#{name}"), at));
+            }
         }
         let recorded = self.uses.len();
         let args = if self.symbol("<") { self.type_arguments(name.contains('.'))? } else { Vec::new() };

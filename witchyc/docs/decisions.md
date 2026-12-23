@@ -11008,3 +11008,33 @@ across finite schedules for a checked slot and replies that preserve
 its signature. It models one obligation, plain waits and an external
 heap. The two target runs exercise the runtime. Neither the model
 nor those observations establish a general proof of its scheduler.
+
+## Read an associated type on a named receiver (2026-12-22)
+
+`Page.Item` uses the unique matching application. `(Packet as
+Layout<U64>).Item` supplies the application. Report every qualified
+alternative on a collision. Preserve the implicit trait use at its
+source file for visibility checks.
+
+After completing defaults, turn a fully determined receiver and
+trait application into a bounded alias local to the referring module.
+Compare the entire template before reusing it. Keep the written
+receiver, family arguments and lifetimes at the individual use.
+Formation must check the alias on the receiver, the selected impl
+and the output arguments each time. Schedule the chosen member and
+any dependencies of the arguments. This keeps an unrelated lending
+output from entering the layout.
+
+Expand aliases with the same ordered origins in the explicit
+parameter and signature passes. A projected loan in the declaration
+has its own scope, even when the caller has identically named slots.
+The step is outermost and the element origins remain invariant.
+The [fixture group](../tests/fixtures/qualified-types/) includes
+wrong inputs, private traits, a boxed owner, a swapped step and
+writes through a live loan.
+
+[ClosedRead](../type-model/ClosedRead.lean) proves the relationship
+between header selection and template application for closed nominal
+identities. Its result assumes the scoped catalogue, admission and
+visibility. Extracting that evidence and preserving loan origins
+through lowering remain separate obligations.

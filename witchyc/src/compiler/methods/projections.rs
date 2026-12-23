@@ -531,6 +531,17 @@ fn demand_with(paths: &mut BTreeSet<String>, t: &a::Type, data: &[a::DataBounds]
         a::Type::Unit | a::Type::Lifetime(_) => {}
         a::Type::Borrow { inner, .. } | a::Type::Slice(inner)
             | a::Type::Array { element: inner, .. } => demand_with(paths, inner, data, nested)?,
+        // The head in a closed read is independent of caller slots.
+        // Its actual types can still contain projections from the caller.
+        a::Type::Named(name, args) if name.starts_with("#Read#") => {
+            for arg in args { demand_with(paths, arg, data, nested)?; }
+        }
+        a::Type::Named(name, args) if name.starts_with("#as:")
+            && matches!(args.first(), Some(a::Type::Named(n, _)) if n == "Read#Receiver") => {
+            // All remaining arguments here are generated binders. The
+            // complete trait application is also on the receiver bound.
+            paths.insert(format!("Read#Receiver.{}", &name[4..]));
+        }
         a::Type::Named(name, args) if name.starts_with("#as:") => {
             let [receiver, head] = args.as_slice() else { return None };
             prefixes(paths, &format!("{}.{}", layout_subject(receiver), &name[4..]));

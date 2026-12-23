@@ -1,0 +1,20 @@
+import console
+import result
+
+type Request:
+    tag: Bool
+trait Build:
+    type Stored: Any
+impl Build for Request:
+    type Stored = Box<U64>
+type Label = Request.Stored
+fn take(item: (Request as Build).Stored) -> U64:
+    return memory.unbox(item)
+
+fn main(c: Console<Write>, a: Allocator):
+    let boxed: Result<Label, U64> = memory.try_box(&a, 42)
+    match boxed:
+        Ok(item):
+            c.print_int(take(item))
+        Err(_):
+            c.print_int(0)

@@ -1,0 +1,22 @@
+import console
+
+trait Layout<K = Bool>:
+    const WIDTH: U64
+    const FAST: Bool = false
+    type Item
+type Packet<K>:
+    tag: K
+trait Read:
+    fn get(self: &Self) -> U64
+impl Read for Bool:
+    fn get(self: &Bool) -> U64:
+        return 42
+impl<K: Read> Layout<Bool> for Packet<K>:
+    const WIDTH: U64 = 2
+    type Item = U64
+fn good() -> U64:
+    let n: (Packet<Bool> as Layout<Bool>).Item = 42
+    return n
+
+fn main(out: Console<Write>):
+    out.print_int(good())

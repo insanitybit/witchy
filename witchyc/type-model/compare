@@ -369,6 +369,26 @@ for mutation in owner input value drop open conflict ambiguous missing duplicate
 done
 
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Instantiation.olean" witchyc/type-model/Instantiation.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/ClosedRead.olean" witchyc/type-model/ClosedRead.lean
+t/test rust --incremental --lib compiler::traits_tests::closed_evidence::grid -- --ignored --exact --nocapture >"$dir/closed-test" || { tail -40 "$dir/closed-test"; exit 1; }
+grep '^closed-read-v1 ' "$dir/closed-test" >"$dir/closed-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/ClosedReadGrid.lean "$dir/closed-rust"
+sed '1s/Packet/Page/' "$dir/closed-rust" >"$dir/closed-receiver"
+sed '1s/Layout/Other/' "$dir/closed-rust" >"$dir/closed-trait"
+sed '1s/Bool/U64/' "$dir/closed-rust" >"$dir/closed-input"
+sed '1s/Page U64/Page Bool/' "$dir/closed-rust" >"$dir/closed-reuse"
+sed '3s/;2/;3/' "$dir/closed-rust" >"$dir/closed-length"
+sed '13s/missing/Layout U64 Item Packet U64 Page Bool/' "$dir/closed-rust" >"$dir/closed-missing"
+sed '21s/ambiguous/Layout Bool Item Packet Bool Page U64/' "$dir/closed-rust" >"$dir/closed-ambiguous"
+sed '161s/premise/Layout Bool Item Packet Bool Page U64/' "$dir/closed-rust" >"$dir/closed-premise"
+for mutation in receiver trait input reuse length missing ambiguous premise; do
+    if cmp -s "$dir/closed-rust" "$dir/closed-$mutation" ||
+        LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/ClosedReadGrid.lean "$dir/closed-$mutation" >"$dir/closed-refusal" 2>&1; then
+        echo "incorrect closed projection $mutation accepted or mutation had no effect" >&2
+        exit 1
+    fi
+    grep -q 'invalid closed projection transcript' "$dir/closed-refusal"
+done
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Inherited.olean" witchyc/type-model/Inherited.lean
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Forward.olean" witchyc/type-model/Forward.lean
 t/test rust --incremental --lib compiler::premises_tests::forwarded_grid -- --ignored --exact --nocapture >"$dir/forward-test" || { tail -24 "$dir/forward-test"; exit 1; }

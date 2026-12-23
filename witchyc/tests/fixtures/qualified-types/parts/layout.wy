@@ -1,0 +1,18 @@
+pub trait Layout<K = Bool>:
+    type Item
+pub trait Column:
+    type Field
+pub type Packet:
+    tag: Bool
+pub type Page:
+    tag: U64
+pub type Envelope = Packet
+impl Layout for Packet:
+    type Item = U64
+impl Layout<U64> for Packet:
+    type Item = Bool
+impl Layout<Bool> for Page:
+    type Item = Bool
+impl Column for U64:
+    type Field = U64
+pub type Bit = (Packet as Layout<U64>).Item

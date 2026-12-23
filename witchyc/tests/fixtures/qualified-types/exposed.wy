@@ -1,0 +1,6 @@
+import console
+import "parts/packet.wy"
+
+fn main(out: Console<Write>):
+    let result: Exposed = 42
+    out.print_int(result)

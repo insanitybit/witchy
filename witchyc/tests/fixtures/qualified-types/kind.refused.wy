@@ -1,0 +1,17 @@
+import console
+
+trait Storage:
+    type Other<'s> where Self: 's
+    fn other<'a>(self: &'a Self) -> Self.Other<'a>
+    type Buffer<T, const N: U64>: Any
+type Packet:
+    tag: Bool
+impl Storage for Packet:
+    type Other<'step> = &'step Bool
+    fn other<'a>(self: &'a Packet) -> &'a Bool:
+        return &self.tag
+    type Buffer<T, const M: U64> = [T; M]
+
+fn main(c: Console<Write>):
+    let x: (Packet as Storage).Buffer<2, 2> = [42; 2]
+    c.print_int(x[0])

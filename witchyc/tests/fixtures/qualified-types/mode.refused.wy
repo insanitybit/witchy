@@ -1,0 +1,18 @@
+import console
+
+trait Mode<const ENABLED: Bool, const BYTES: U64>:
+    type Value
+type Report:
+    tag: Bool
+impl Mode<true, 4> for Report:
+    type Value = U64
+impl Mode<false, 8> for Report:
+    type Value = Bool
+type Flag<T = (Report as Mode<false, 8>).Value>:
+    value: T
+
+fn main(c: Console<Write>):
+    let flag: Flag = Flag(true)
+    if flag.value:
+        let answer: (Report as Mode<false, 4>).Value = 42
+        c.print_int(answer)

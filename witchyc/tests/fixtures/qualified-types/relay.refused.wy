@@ -1,0 +1,16 @@
+import console
+import "parts/source.wy"
+
+type Read<'x, R: Any + Source, T> = (R as Source).Item<'x, T>
+type Relay<'s, 't, T> = Read<'s, Echo, &'t T>
+fn choose<'a, 'b, 'c>(s: &Echo, x: Relay<'a, 'b, U64>, y: Relay<'a, 'c, U64>) -> Relay<'a, 'b, U64>:
+    return y
+
+fn main(console: Console<Write>):
+    let s = Echo(1)
+    let mut one: U64 = 42
+    let mut two: U64 = 7
+    let x = &one
+    let y = &two
+    let p = choose(&s, &x, &y)
+    console.print_int(**p)

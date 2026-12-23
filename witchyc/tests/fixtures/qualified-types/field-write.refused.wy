@@ -1,0 +1,17 @@
+import console
+import "parts/source.wy"
+
+type Held<'a, 'b>:
+    source: Echo
+    value: Echo.Item<'a, &'b U64>
+fn read<'a, 'b>(h: Held<'a, 'b>) -> (Echo as Source).Item<'a, &'b U64>:
+    return h.value
+
+fn main(console: Console<Write>):
+    let s = Echo(1)
+    let mut n: U64 = 42
+    let b = &n
+    let h: Held = Held(s, &b)
+    let v = read(h)
+    n = 0
+    console.print_int(**v)

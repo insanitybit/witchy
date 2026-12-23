@@ -1,1 +1,1 @@
-no bound gives `(Alias<U64> as Row).Key`
+`Entry<U64>` gives `U64` as its `Key`, and a `Bool` is asked for here

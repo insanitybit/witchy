@@ -282,6 +282,50 @@ or [from the key](../tests/fixtures/traits/database-equation-reverse.wy).
 An [impossible equation](../tests/fixtures/traits/database-equation-unreachable.refused.wy)
 fails even if nobody calls that function.
 
+### Reading an associated type on a concrete receiver
+
+A named type can supply the receiver directly. For example, a page
+whose only matching implementation is `Layout<Bool>` has the same
+answer for `Page.Item` and `(Page as Layout<Bool>).Item`. When two
+applications match a short name, include the trait and its inputs.
+
+```wy
+trait Layout<K = Bool>:
+    type Item
+type Packet:
+    tag: Bool
+impl Layout for Packet:
+    type Item = U64
+impl Layout<U64> for Packet:
+    type Item = Bool
+
+fn answer(flag: (Packet as Layout<U64>).Item) -> (Packet as Layout).Item:
+    if flag:
+        return 42
+    return 0
+```
+
+Here `Packet.Item` is ambiguous. The result type uses the default
+`K = Bool`. The parameter selects the other implementation. The
+[complete example](../tests/fixtures/qualified-types/layout.wy) also
+uses a projected type in a record, a variant and another projection.
+
+The receiver and the trait inputs in this form must be known
+independently of the function's type parameters. A family may still
+take arguments from the caller. For example, a function can receive
+`(Packet as Storage).Buffer<T, 2>` and return a `T`. A lending family
+with type arguments keeps the step and the origins inside the element
+at each use. See the [element](../tests/fixtures/qualified-types/element.wy),
+[length](../tests/fixtures/qualified-types/length.wy) and
+[lending](../tests/fixtures/qualified-types/lending.wy) examples.
+
+The receiver must satisfy its own bounds, including those of a
+transparent alias. A short name requires access to the selected trait.
+An alias exported by its defining module can expose the result without
+giving other modules permission to select a private trait. A projected
+owner still moves once and an opaque output still exposes only its
+declared interface.
+
 ### Equations on a constructed receiver
 
 The [example library](../tests/fixtures/where/parts/output-constraints.wy)

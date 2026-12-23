@@ -1,0 +1,15 @@
+import console
+import "parts/source.wy"
+
+fn choose<'a, 'b, 'c>(s: &Echo, x: (Echo as Source).Item<'a, &'b U64>, y: (Echo as Source).Item<'a, &'c U64>) -> (Echo as Source).Item<'a, &'b U64>:
+    return x
+
+fn main(console: Console<Write>):
+    let s = Echo(1)
+    let mut one: U64 = 42
+    let mut two: U64 = 7
+    let x = &one
+    let y = &two
+    let p = choose(&s, &x, &y)
+    one = 8
+    console.print_int(**p)

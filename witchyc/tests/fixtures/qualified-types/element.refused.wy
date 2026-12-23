@@ -1,0 +1,9 @@
+import console
+import "parts/storage.wy"
+
+fn pair<T: Any>(x: (Packet as Storage).Buffer<T, 2>) -> T:
+    return x[0]
+
+fn main(c: Console<Write>):
+    let x: (Packet as Storage).Buffer<U64, 2> = [42; 2]
+    c.print_int(pair(x))

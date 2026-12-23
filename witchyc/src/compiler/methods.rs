@@ -215,6 +215,7 @@ fn defaulted(trait_name: &str, signature: &a::Function, header: &Header, target:
     Ok(method)
 }
 
+mod closed;
 mod defaults;
 mod families;
 mod opaque;
@@ -978,6 +979,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     dynamic::prepare(&mut program)?;
     let named_opaque = opaque::lower(&mut program)?;
     defaults::data(&mut program)?;
+    closed::prepare(&mut program)?;
     program.key_roots = super::key_law::check(&program)?;
     if program.data_bounds.is_empty() && !program.declarations.iter().any(|d| matches!(d, a::Declaration::Impl { .. } | a::Declaration::Trait { .. })) {
         if named_opaque { opaque::prepare(&mut program, &Traits::default())?; }

@@ -1011,3 +1011,31 @@ admission as inputs. The grid uses visible, admitted headers. Source
 lookup, inference of defaults, proof checking and runtime behavior
 still need their own justification. [AssociatedGrid](AssociatedGrid.lean)
 runs the original scalar examples separately.
+
+## Reading an associated type on a concrete receiver
+
+[ClosedRead](ClosedRead.lean) forms the written receiver, selects a
+unique scoped header and instantiates its output declaration with the
+arguments at the use. A bounded alias must meet its own premises
+before supplying the receiver. The selected trait identity, inputs,
+member and file determine a reusable template. Each expansion still
+requires the actual receiver and output arguments.
+
+`lowering_iff` characterizes the two checks a translation must
+preserve. The qualified choice must agree with the original spelling
+and the expanded application must form with the same result.
+`specialize` transports a successful read through a scoped substitution
+that preserves the premises. `share` permits two uses of one template
+to produce different types.
+
+[ClosedReadGrid](ClosedReadGrid.lean) checks 480 `closed-read-v1`
+observations from the [Rust test](../src/compiler/traits_tests/closed_evidence.rs).
+Pairs use two receivers and one template. The cases vary the header
+order, input, member, alias premise and spelling. Eight changes to the
+choice, application, result or refusal must fail validation.
+
+The judgment takes scoped headers, permissions and equations as inputs.
+It covers closed nominal receiver identities with type and size arguments
+to the selected output. Resolving source names, extracting the premises,
+preserving lending origins, choosing storage and verifying either backend
+remain separate obligations.

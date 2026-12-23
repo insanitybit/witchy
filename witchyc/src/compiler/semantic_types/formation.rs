@@ -369,11 +369,17 @@ impl Types {
         for (index, &ty) in args.iter().enumerate() {
             if let Some(kind) = crate::parser::const_generics::scalar_bound(&data.bounds[index]) {
                 if self.scalar_kind(ty) != Some(kind) {
+                    if data.name.starts_with("#Read#") {
+                        return Err(error(format!("associated type argument {index} must be a const {kind}")));
+                    }
                     return Err(error(format!("{} expects a const {kind} argument for {}", data.name, data.parameters[index])));
                 }
                 continue;
             }
             if self.scalar_kind(ty).is_some() {
+                if data.name.starts_with("#Read#") {
+                    return Err(error(format!("associated type argument {index} must be a type")));
+                }
                 return Err(error(format!("{} expects a type argument for {}", data.name, data.parameters[index])));
             }
             let bounds = &data.bounds[index];

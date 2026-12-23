@@ -1,0 +1,8 @@
+import console
+import "parts/packet.wy"
+
+type Alias = Packet.Item
+
+fn main(out: Console<Write>):
+    let result: Alias = 42
+    out.print_int(result)

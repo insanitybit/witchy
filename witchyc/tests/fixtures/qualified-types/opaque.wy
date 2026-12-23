@@ -1,0 +1,23 @@
+import console
+
+trait Readout:
+    fn number(self: Self) -> U64
+type Hidden:
+    n: U64
+impl Readout for Hidden:
+    fn number(self: Hidden) -> U64:
+        return self.n
+trait Factory:
+    type Made: Any + Readout
+    fn make(self: &Self) -> Self.Made
+type Maker:
+    n: U64
+impl Factory for Maker:
+    type Made = impl Readout
+    fn make(self: &Maker) -> Self.Made:
+        return Hidden(self.n)
+
+fn main(c: Console<Write>):
+    let m = Maker(42)
+    let value: (Maker as Factory).Made = m.make()
+    c.print_int(value.number())

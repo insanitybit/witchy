@@ -21,6 +21,11 @@ pub(super) fn trait_inputs(p: &Projection, bounds: &[Vec<String>]) -> usize {
 pub(super) type Applications = BTreeMap<String, Shape>;
 type Slots = BTreeMap<String, Vec<Option<usize>>>;
 
+// A slot in this copy of a data declaration belongs to that declaration.
+// Expansion into a signature must not capture a same-named function slot.
+// Preserve the root for variance and distinguish each original path.
+pub(super) const IN_DATA: &str = "#familyL#data";
+
 pub(super) fn applications(program: &Program, shapes: &BTreeMap<String, Shape>) -> Result<Applications> {
     fn pattern(t: &Type, params: &[String], out: &mut Vec<Option<usize>>) {
         match t {
@@ -50,6 +55,7 @@ pub(super) fn applications(program: &Program, shapes: &BTreeMap<String, Shape>) 
                     return args.iter_mut().all(|t| expand(t, slots, params));
                 };
                 if args.is_empty() { return false; }
+                name.push_str(IN_DATA);
                 let mut inside = args.split_off(1).into_iter();
                 for part in parts {
                     if let Some(i) = part {

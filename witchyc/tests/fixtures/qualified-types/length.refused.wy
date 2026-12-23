@@ -1,0 +1,6 @@
+import console
+import "parts/storage.wy"
+
+fn main(c: Console<Write>):
+    let x: (Packet as Storage).Buffer<U64, false> = [42; 2]
+    c.print_int(x[0])

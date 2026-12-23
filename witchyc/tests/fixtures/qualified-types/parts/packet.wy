@@ -1,0 +1,7 @@
+pub type Packet:
+    tag: Bool
+trait Read:
+    type Item
+impl Read for Packet:
+    type Item = U64
+pub type Exposed = (Packet as Read).Item

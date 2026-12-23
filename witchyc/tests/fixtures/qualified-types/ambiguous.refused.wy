@@ -1,0 +1,25 @@
+import console
+import "parts/layout.wy"
+
+type Count = Envelope.Item
+type Fields:
+    count: (Packet as Layout).Item
+    add: Page.Item
+type Payload:
+    Amount((Packet as Layout<Bool>).Item)
+    Empty
+
+fn take(n: Count, more: Bit) -> ((Packet as Layout).Item as Column).Field:
+    if more:
+        return n + 2
+    return n
+
+fn main(out: Console<Write>):
+    let values = Fields(40, true)
+    let payload = Amount(values.count)
+    match payload:
+        Amount(n):
+            let result: (Packet as Layout<Bool>).Item = take(n, values.add)
+            out.print_int(result)
+        Empty:
+            return

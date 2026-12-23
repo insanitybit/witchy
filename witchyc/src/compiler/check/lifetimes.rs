@@ -310,7 +310,7 @@ impl Shapes {
             // defaults keep the declaration's explicit lifetime arguments.
             // A generated closure instead obtains fresh capture regions.
             let made = span == (0..0) || (name.contains('#') && !name.starts_with("#Opaque")
-                && !name.starts_with("Dyn#") && !name.starts_with("#Default#"));
+                && !name.starts_with("Dyn#") && !name.starts_with("#Default#") && !name.starts_with("#Read#"));
             spans.insert(name.clone(), span);
             types.insert(name.clone(), Shape { lifetimes: lifetimes.clone(), generics: generics.clone(), body, made });
         }
@@ -630,7 +630,12 @@ impl Shapes {
     /// A type with its lifetime and type parameters given these arguments.
     fn applied(&self, name: &str, arguments: &[a::Type], fresh: &mut dyn FnMut() -> String) -> Option<(Body, Vec<String>)> {
         let shape = self.types.get(name)?;
-        Some(Self::apply_shape(shape, arguments, fresh))
+        // Both explicit parameter expansion and the signature walk
+        // must substitute the same ordered element origins in an alias.
+        let form = if matches!(shape.body, Body::Alias(_)) {
+            self.lending.get(name).unwrap_or(shape)
+        } else { shape };
+        Some(Self::apply_shape(form, arguments, fresh))
     }
     fn apply_shape(shape: &Shape, arguments: &[a::Type], fresh: &mut dyn FnMut() -> String) -> (Body, Vec<String>) {
         let given: Vec<String> = arguments.iter().filter_map(|a| match a { a::Type::Lifetime(l) => Some(l.clone()), _ => None }).collect();
@@ -862,6 +867,25 @@ impl Walk<'_> {
             a::Type::Named(name, _) if name == "#Fn" || name == "#Once" => {}
             a::Type::Named(name, arguments) => {
                 let root = name.split_once('.').map_or(name.as_str(), |(root, _)| root);
+                // A lending projection from an alias gives the outer loan first. Walk each
+                // substituted element invariantly in the saved order.
+                if name.ends_with(family_origins::IN_DATA)
+                    && let [a::Type::Lifetime(step), rest @ ..] = arguments.as_slice() {
+                    let step = if step == "'_" { self.fresh() } else { step.clone() };
+                    out.push(step, top, None, self.v);
+                    let around = self.v;
+                    self.v = around.then(Var::Inv);
+                    for t in rest {
+                        if let a::Type::Lifetime(l) = t {
+                            let l = if l == "'_" { self.fresh() } else { l.clone() };
+                            out.push(l, false, None, self.v);
+                        } else {
+                            self.walk(t, false, out, depth + 1);
+                        }
+                    }
+                    self.v = around;
+                    return;
+                }
                 // A type parameter, or one's associated type; `Self.Item<'a>` names `'a` too.
                 if arguments.iter().all(|a| matches!(a, a::Type::Lifetime(_))) && (self.generics.iter().any(|g| g == name) || self.generics.iter().any(|g| g == root)) {
                     let lending = !arguments.is_empty() && name.contains("#familyL");

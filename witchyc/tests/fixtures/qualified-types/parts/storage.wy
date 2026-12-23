@@ -1,0 +1,6 @@
+pub trait Storage:
+    type Buffer<T, const N: U64>: Any
+pub type Packet:
+    tag: Bool
+impl Storage for Packet:
+    type Buffer<T, const M: U64> = [T; M]

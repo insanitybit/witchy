@@ -36,17 +36,24 @@ struct Names {
     aliases: Synonyms,
     defaults: Written,
     types: BTreeSet<String>,
-    lengths: BTreeMap<String, String>,
+    implicit: BTreeMap<String, String>,
     changed: bool,
 }
 
 pub(super) fn qualify(program: &mut a::Program) -> Result<(), Diagnostic> {
-    let mut items: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let wanted: BTreeSet<_> = program.type_uses.iter().filter_map(|(s, _)|
+        s.strip_prefix("#item#")?.split_once('.').map(|(_, key)| key)).collect();
+    let mut items: BTreeMap<&str, Vec<(&str, bool)>> = BTreeMap::new();
     for d in &program.declarations {
-        if let D::Trait { name, methods, .. } = d && !name.starts_with("Witchy#") {
+        if let D::Trait { name, methods, outputs, .. } = d && !name.starts_with("Witchy#") {
+            for output in outputs {
+                if wanted.contains(output.name.as_str()) {
+                    items.entry(name).or_default().push((&output.name, true));
+                }
+            }
             for (method, _) in methods {
                 if let Some(item) = method.name.strip_prefix("#const#") {
-                    items.entry(name).or_default().push(item);
+                    items.entry(name).or_default().push((item, false));
                 }
             }
         }
@@ -64,42 +71,67 @@ pub(super) fn qualify(program: &mut a::Program) -> Result<(), Diagnostic> {
         let (owner, pattern) = if args.is_empty() && generics.contains(&root) {
             ("#".to_string(), vec![Type::Named(root, vec![])])
         } else { (root, args) };
-        for &key in keys {
-            short.items.entry(key.to_string()).or_default().entry(owner.clone()).or_default().push(Head {
+        for &(item, output) in keys {
+            let key = if output { format!("#item#{item}") } else { item.to_owned() };
+            short.items.entry(key).or_default().entry(owner.clone()).or_default().push(Head {
                 parameters: generics.clone(), pattern: pattern.clone(),
                 application: Type::Named(name.clone(), trait_arguments.clone()),
             });
         }
     }
     if short.items.is_empty() { return Ok(()); }
-    let layouts = program.type_uses.iter().any(|(name, _)| name.starts_with("#extent#"));
+    let annotations = !wanted.is_empty() || program.type_uses.iter().any(|(name, _)| name.starts_with("#extent#"));
     for d in &mut program.declarations {
         match d {
-            D::Function(f) => short.function(f, &[], None, layouts)?,
-            D::Trait { methods, generics, .. } => {
-                for (f, _) in methods { short.function(f, generics, None, layouts)?; }
+            D::Function(f) => short.function(f, &[], None, annotations)?,
+            D::Trait { methods, generics, outputs, type_defaults, span, .. } => {
+                for (f, _) in methods { short.function(f, generics, None, annotations)?; }
+                if !wanted.is_empty() {
+                    for t in type_defaults { short.annotations(t, generics, &[], None, span)?; }
+                    for item in outputs {
+                        if item.parameters.is_empty() && let Some(t) = &mut item.default {
+                            short.annotations(t, generics, &[], None, span)?;
+                        }
+                    }
+                }
             }
-            D::Impl { methods, generics, target, .. } => {
+            D::Impl { methods, generics, target, trait_arguments, outputs, span, .. } => {
                 // Within an impl, Self's reads already have a selected head.
                 let own = match target { Type::Named(n, _) => Some(n.as_str()), _ => None };
-                for (f, _) in methods { short.function(f, generics, own, layouts)?; }
+                for (f, _) in methods { short.function(f, generics, own, annotations)?; }
+                if !wanted.is_empty() {
+                    for t in trait_arguments { short.annotations(t, generics, &[], own, span)?; }
+                    for (_, t, at) in outputs {
+                        if !matches!(t, Type::Named(n, _) if n == "#Family") {
+                            short.annotations(t, generics, &[], own, at)?;
+                        }
+                    }
+                }
             }
-            D::Record { fields, generics, span, .. } if layouts => {
-                for (_, t) in fields { short.lengths(t, generics, &[], None, span)?; }
+            D::Record { fields, generics, span, .. } if annotations => {
+                for (_, t) in fields { short.annotations(t, generics, &[], None, span)?; }
             }
-            D::Sum { variants, generics, span, .. } if layouts => {
-                for (_, t) in variants { if let Some(t) = t { short.lengths(t, generics, &[], None, span)?; } }
+            D::Sum { variants, generics, span, .. } if annotations => {
+                for (_, t) in variants { if let Some(t) = t { short.annotations(t, generics, &[], None, span)?; } }
             }
-            D::Alias { ty, generics, .. } if layouts => short.lengths(ty, generics, &[], None, &(0..0))?,
+            D::Alias { name, ty, generics, .. } if annotations => {
+                let start = program.type_homes.get(name).map_or(0, |&(_, start)| start);
+                short.annotations(ty, generics, &[], None, &(start..start))?;
+            }
             _ => {}
         }
     }
-    if !short.lengths.is_empty() {
+    if !wanted.is_empty() {
+        for d in &mut program.data_bounds {
+            for t in &mut d.type_defaults { short.annotations(t, &d.parameters, &[], None, &d.span)?; }
+        }
+    }
+    if !short.implicit.is_empty() {
         // Keep one source location per occurrence, including type
         // aliases and uses in files imported only by a third module.
         let mut uses = Vec::new();
         for (path, at) in &program.type_uses {
-            if let Some(name) = short.lengths.get(path) {
+            if let Some(name) = short.implicit.get(path) {
                 crate::parser::type_visibility(&program.private, &program.starts, name, at)?;
                 uses.push((name.clone(), at.clone()));
             }
@@ -135,15 +167,16 @@ impl Names {
         }
         if choices.is_empty() { return Ok(None); }
         let [one] = choices.as_slice() else {
+            let (kind, item) = item.strip_prefix("#item#").map_or(("constant", item), |i| ("type", i));
             let mut names = choices.iter().map(|head| format!("({root} as {}).{item}", head.render())).collect::<Vec<_>>();
             names.sort();
-            return Err(refused(at, format!("ambiguous associated constant: write {}", names.join(" or "))));
+            return Err(refused(at, format!("ambiguous associated {kind}: write {}", names.join(" or "))));
         };
         self.changed = true;
         Ok(Some(one.clone()))
     }
 
-    fn lengths(&mut self, ty: &mut Type, outer: &[String], inner: &[String], own: Option<&str>,
+    fn annotations(&mut self, ty: &mut Type, outer: &[String], inner: &[String], own: Option<&str>,
         at: &Range<usize>) -> Result<(), Diagnostic> {
         let mut pending = vec![ty];
         while let Some(t) = pending.pop() {
@@ -152,10 +185,20 @@ impl Names {
                     if let Some((root, item)) = path.split_once(".#extent#") && own != Some(root)
                         && !outer.iter().chain(inner).any(|g| g == root) && let Some(head) = self.unique(root, item, at)? {
                         if let Type::Named(n, _) = &head {
-                            self.lengths.insert(format!("#extent#{item}#{root}"), n.clone());
+                            self.implicit.insert(format!("#extent#{item}#{root}"), n.clone());
                         }
                         *args = vec![Type::Named(root.to_owned(), vec![]), head];
                         *path = format!("#as:#extent#{item}");
+                    } else if let Some((root, item)) = path.split_once('.')
+                        && own != Some(root) && root != "Self" && !item.starts_with('#')
+                        && !outer.iter().chain(inner).any(|g| g == root)
+                        && let Some(head) = self.unique(root, &format!("#item#{item}"), at)? {
+                        if let Type::Named(n, _) = &head {
+                            self.implicit.insert(format!("#item#{path}"), n.clone());
+                        }
+                        args.splice(0..0, [Type::Named(root.to_owned(), vec![]), head]);
+                        *path = format!("#as:{item}");
+                        pending.extend(&mut args[2..]);
                     } else { pending.extend(args); }
                 }
                 Type::Borrow { inner, .. } | Type::Slice(inner) | Type::Array { element: inner, .. } => pending.push(inner),
@@ -167,7 +210,7 @@ impl Names {
         Ok(())
     }
 
-    fn function(&mut self, f: &mut Function, outer: &[String], own: Option<&str>, layouts: bool) -> Result<(), Diagnostic> {
+    fn function(&mut self, f: &mut Function, outer: &[String], own: Option<&str>, annotations: bool) -> Result<(), Diagnostic> {
         let mut names: Vec<_> = f.parameters.iter().map(|(n, _)| n.clone()).collect();
         names.extend_from_slice(outer);
         names.extend_from_slice(&f.generics);
@@ -191,8 +234,8 @@ impl Names {
         f.clauses(&mut |e, binder| e.visit_mut(&mut |node| field(node, &names, binder)));
         a::visit_scoped(&mut f.body, &mut names, &mut |e, scope| field(e, scope, None));
         status?;
-        if layouts {
-            let mut read = |t: &mut Type| self.lengths(t, outer, &f.generics, own, &f.span);
+        if annotations {
+            let mut read = |t: &mut Type| self.annotations(t, outer, &f.generics, own, &f.span);
             for (_, t) in &mut f.parameters { read(t)?; }
             read(&mut f.result)?;
             for (t, _) in &mut f.predicates { read(t)?; }
