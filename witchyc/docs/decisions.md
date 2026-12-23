@@ -11348,8 +11348,12 @@ separate obligations.
   It proves that the count is never below the number of handles. That the count is never too large,
   a leak, is not proved. An `Rc` of anything else, and the two operations' lowering, are trusted as
   a box's are.
-- **Private for now:** `counted` is `pub sealed fn` until channels use it and are measured. The
-  fixtures that make an `Rc` wait in `tests/pending/counted`.
+- **Private:** `counted` is `pub sealed fn`, so only the standard library makes an `Rc`. Channels
+  now use it and were measured, and it stays private (2026-12-23): handles that hold each other
+  still leak, and a channel sent its own receiver still does. A rule that refuses such a message
+  type, with a proof that nothing then leaks, is left for later. Programs have `arena` with `ghost`,
+  and `pool`, for values that name each other. The fixtures that make an `Rc` wait in
+  `tests/pending/counted`.
 
 ## Channels, exchanges and task results are held by counted owners (2026-12-23)
 
