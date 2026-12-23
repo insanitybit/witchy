@@ -1,0 +1,20 @@
+type Duo<A, B>:
+    first: A
+    second: B
+
+fn choose<A, B>(left: &A, right: &B) -> U64:
+    0
+
+specialize<Duo<Y, X>, U64> fn choose<X, Y>(left: &Duo<Y, X>, right: &U64) -> U64:
+    1
+
+specialize<Duo<U64, Bool>, U64> fn choose(left: &Duo<U64, Bool>, right: &U64) -> U64:
+    3
+
+specialize<Duo<U64, Bool>, Z> fn choose<Z>(left: &Duo<U64, Bool>, right: &Z) -> U64:
+    2
+
+fn main():
+    let p: Duo<U64, Bool> = Duo(42, false)
+    let n: U64 = 7
+    let answer = choose(&p, &n)

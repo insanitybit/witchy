@@ -9272,6 +9272,22 @@ checking the case's written requirements. Use `T: Any + ?Move` for a
 marker that can name both owners and immovable types. These tests never
 choose the body by ownership. Exact keys still win first.
 
+### Matching a structural case against several inputs (2026-12-23)
+
+Keep each case's binder numbers local. A call with
+`Duo<Bool, U64>` matching `Duo<Y, X>` must pass `U64` first to a
+body declared with `<X, Y>`. Replay the whole key in the
+[reference rule](../type-model/StructuralCases.lean). Check the
+intersection of each pair of structural declarations independently
+of exact keys and uses. An exhausted validation budget cannot
+establish disjointness. The priority proof now receives its candidate
+lists from this matcher. It still requires each body's contract and
+the relationship between the normalized inputs and the storage
+layouts. The [comparison](../type-model/StructuralGrid.lean) checks
+the result of a direct call and the edge reached through a forwarder.
+The [executable example](../tests/fixtures/specialization/ordered-slots.wy)
+uses the substitution in a second specialized call.
+
 ## Constraints from direct bindings (2026-12-20)
 
 Use later constraints on a direct constructor call even when its

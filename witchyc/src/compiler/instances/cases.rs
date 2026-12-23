@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[cfg(test)]
 mod evidence;
+#[cfg(test)]
+mod multiple;
 
 struct Pattern {
     keys: Vec<Ty>,

@@ -39,8 +39,9 @@ affine normalization and range analysis open.
 `Dispatch.lean` checks a priority rule over a table of supplied matches.
 `select_sound` derives a choice and `unique` shows it is the only one
 for a valid table. The table assumes the structural predicates and exact
-keys. Checking a structural pattern, ruling out intersections and proving
-the selected body meets its interface remain separate obligations.
+keys. [StructuralCases](StructuralCases.lean) discharges the matching
+and disjointness obligations for normalized nominal input trees.
+Each eligible body must still meet its interface.
 
 `CaseSlot.lean` models copy and move permissions for structural
 specialization. `check_sound` proves by induction on the storage
@@ -1280,3 +1281,46 @@ host operations and how to connect all inferred summaries to task
 execution. The compiler schedules whole summaries and coalesces
 requests for a caller. The comparison checks the resulting answers.
 The proof does not cover the Rust scheduling implementation.
+
+## Structural dispatch on several inputs
+
+[StructuralCases](StructuralCases.lean) builds the priority table
+from normalized input trees for one fallback. Every structural binder
+occurs exactly once. At least one input must have a fixed constructor.
+The validator checks the two lists separately with [HeaderSelection](HeaderSelection.lean).
+Two exact definitions of the same key conflict. An intersection
+between two structural cases also conflicts, even if an exact
+definition shadows it. The two lists can intersect each other.
+
+A match takes the value at each slot, checks the complete key again
+and returns the body with its arguments in binder order. For example,
+matching `Duo<Y, X>, U64` against `Duo<Bool, U64>, U64` gives
+`X = U64` and `Y = Bool`. A nested argument remains a whole tree.
+An exact case has no remaining arguments. The fallback receives the
+original inputs.
+
+`resolve_iff` characterizes accepted resolutions, including the
+arity and validation checks. `enough_to_dispatch` gives a finite
+sufficient budget for a well-formed plan. Running out while checking
+a collision cannot authorize the fallback. `reachable` gives the
+unique choice and `reordered` permits separate declaration orders
+and budgets. `checked_contract` composes selection with the
+[permission proof](CaseSlot.lean). It requires the storage layouts,
+formation of the call and a proof of the common contract for each
+eligible body given the permissions on its slots.
+
+The [offline test](../src/compiler/instances/cases/multiple.rs) follows
+the instantiated call from the entry function, optionally through an
+adapter. It reads the body identifier from the returned integer and
+the actual substitution from the reached instance. It checks that no
+other case was instantiated. The [independent validator](StructuralGrid.lean)
+reconstructs 1,024 `structural-v1` observations. They include 48
+exact matches, 264 structural matches, 328 fallbacks and 384 refusals.
+Ten altered transcripts exercise binder order, priority, forwarding,
+a nested substitution, the fallback, all three refusal reasons and
+the number of entries. The earlier 512 `case-v1` observations still
+run through [their own entry point](CaseSlotGrid.lean).
+
+The proofs start with normalized types and supplied layouts. They
+leave the derivation of legal keys, the link to concrete storage,
+the bodies' proofs, forwarder extraction and the emitted code open.

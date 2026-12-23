@@ -28,13 +28,14 @@ done
 "$lean_bin/lean" -R witchyc/type-model -o "$dir/Dispatch.olean" witchyc/type-model/Dispatch.lean
 t/test rust --incremental --lib compiler::instances::cases::evidence::grid -- --ignored --exact --nocapture >"$dir/case-test" || { cat "$dir/case-test"; exit 1; }
 grep '^case-v1 ' "$dir/case-test" >"$dir/case-rust"
-LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/CaseSlot.lean "$dir/case-rust"
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/CaseSlot.olean" witchyc/type-model/CaseSlot.lean
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/CaseSlotGrid.lean "$dir/case-rust"
 sed 's/^case-v1 4 exact$/case-v1 4 case U64/' "$dir/case-rust" >"$dir/case-order"
 sed 's/^case-v1 8 case Bool$/case-v1 8 case U64/' "$dir/case-rust" >"$dir/case-slot"
 sed 's/^case-v1 64 copy$/case-v1 64 fallback Bool/' "$dir/case-rust" >"$dir/case-copy"
 sed 's/^case-v1 256 move$/case-v1 256 fallback Bool/' "$dir/case-rust" >"$dir/case-move"
 for mutation in order slot copy move; do
-    if LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/CaseSlot.lean "$dir/case-$mutation" >"$dir/case-refusal" 2>&1; then
+    if LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/CaseSlotGrid.lean "$dir/case-$mutation" >"$dir/case-refusal" 2>&1; then
         echo "incorrect specialization $mutation accepted" >&2
         exit 1
     fi
@@ -571,6 +572,24 @@ t/test rust --incremental --lib compiler::traits_tests::header_selection::grid -
 grep '^selection-v1 ' "$dir/selection-test" >"$dir/selection-rust"
 test "$(wc -l <"$dir/selection-rust")" -eq 1648
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/HeaderSelection.olean" witchyc/type-model/HeaderSelection.lean
+t/test rust --incremental --lib compiler::instances::cases::multiple::grid -- --ignored --exact --nocapture >"$dir/structural-test" || { tail -40 "$dir/structural-test"; exit 1; }
+grep '^structural-v1 ' "$dir/structural-test" >"$dir/structural-rust"
+test "$(wc -l <"$dir/structural-rust")" -eq 1024
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/StructuralCases.olean" witchyc/type-model/StructuralCases.lean
+sed '/^structural-v1 4 /s/U64 Bool/Bool U64/' "$dir/structural-rust" >"$dir/structural-binders"
+sed '/^structural-v1 9 /s/3 \[\]/1 [Bool U64]/' "$dir/structural-rust" >"$dir/structural-priority"
+sed '/^structural-v1 24 /s/direct/relay/' "$dir/structural-rust" >"$dir/structural-route"
+sed '/^structural-v1 32 /s/Duo<U64,Bool>/U64/' "$dir/structural-rust" >"$dir/structural-nested"
+sed '/^structural-v1 64 /s/direct 0/direct 1/' "$dir/structural-rust" >"$dir/structural-fallback"
+sed '/^structural-v1 648 /s/overlap/direct 3 []/' "$dir/structural-rust" >"$dir/structural-shadow"
+sed '/^structural-v1 770 /s/duplicate/direct 0 []/' "$dir/structural-rust" >"$dir/structural-identical"
+sed '/^structural-v1 896 /s/repeated/overlap/' "$dir/structural-rust" >"$dir/structural-linear"
+sed '1p' "$dir/structural-rust" >"$dir/structural-extra"
+sed '1d' "$dir/structural-rust" >"$dir/structural-missing"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/StructuralGrid.lean "$dir/structural-rust" --reject \
+    "$dir/structural-binders" "$dir/structural-priority" "$dir/structural-route" "$dir/structural-nested" \
+    "$dir/structural-fallback" "$dir/structural-shadow" "$dir/structural-identical" "$dir/structural-linear" \
+    "$dir/structural-extra" "$dir/structural-missing"
 sed '1s/overlap/apart/' "$dir/selection-rust" >"$dir/selection-overlap"
 sed '/^selection-v1 0 3 apart$/s/apart/overlap/' "$dir/selection-rust" >"$dir/selection-cycle"
 sed '/^selection-v1 0 3 0 0 /s/body 0/body 3/' "$dir/selection-rust" >"$dir/selection-method"

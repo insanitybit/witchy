@@ -1,0 +1,43 @@
+import console
+fn classify<T>(n: &T) -> U64:
+    return 2
+
+specialize<U64> fn classify(n: &U64) -> U64:
+    return 12
+
+specialize<Bool> fn classify(n: &Bool) -> U64:
+    return 11
+
+type Duo<A, B>:
+    first: A
+    second: B
+
+fn choose<A, B>(left: &A, right: &B) -> U64:
+    0
+
+specialize<Duo<Y, X>, U64> fn choose<X, Y>(left: &Duo<Y, X>, right: &U64) -> U64:
+    return classify<X>(&left.second)
+
+specialize<Duo<X, Y>, Bool> fn choose<X, Y>(left: &Duo<X, Y>, right: &Bool) -> U64:
+    return classify<X>(&left.first)
+
+specialize<Duo<U64, Bool>, U64> fn choose(left: &Duo<U64, Bool>, right: &U64) -> U64:
+    3
+
+fn relay<A, B>(left: &A, right: &B) -> U64:
+    choose(left, right)
+
+fn main(c: Console<Write>):
+    let a: U64 = 42
+    let b: U64 = 4
+    let d: U64 = 3
+    let key = Duo(a, false)
+    let other = Duo(true, b)
+    let nested = Duo(key, d)
+    let right: U64 = 7
+    let flag = true
+    c.print_int(relay(&key, &right))
+    c.print_int(relay(&other, &right))
+    c.print_int(relay(&other, &flag))
+    c.print_int(relay(&nested, &flag))
+    c.print_int(relay(&right, &flag))

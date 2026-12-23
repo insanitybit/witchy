@@ -79,6 +79,15 @@ Two structural cases cannot intersect, even when an exact case would win
 at the intersection. Scope identities, lifetimes and authority cannot
 select a case.
 
+In a [case with two inputs](../tests/fixtures/specialization/ordered-slots.wy),
+`specialize<Duo<Y, X>, U64> fn choose<X, Y>` binds `X` to the second
+field's type. With `Duo<Bool, U64>` and `U64`, the selected body
+receives `X = U64` and `Y = Bool`. The second input can distinguish
+two patterns with the same outer constructor. Adding
+`specialize<Duo<U64, Bool>, Z>` would [create an intersection](../tests/fixtures/specialization/shadowed-crossing.refused.wy)
+at `Duo<U64, Bool>` and `U64`. A [repeated slot](../tests/fixtures/specialization/slot-twice.refused.wy)
+cannot test whether two field types happen to agree.
+
 Every type that could bind a case parameter must be allowed by that
 parameter. For example, `Vec<T>` can hold owners, so the case above
 needs `T: Any` even if all current calls use bytes. When a fallback
@@ -129,6 +138,12 @@ return value. Equal extents on two graphs still leave the graphs distinct.
   storage and reporting a failure at compile time.
 
 ## Verification boundary
+
+For specialization, the [offline type model](../type-model/StructuralCases.lean)
+checks disjointness and proves that selection determines one body and
+substitution on normalized inputs. Its contract theorem requires the
+storage facts for each input and the contracts of the individual bodies.
+See [the comparison and its limits](../type-model/README.md#structural-dispatch-on-several-inputs).
 
 The reference model covers the ordinary slot reads and writes that the exporter
 can express as record operations. A reborrow through a unique inner pointer uses

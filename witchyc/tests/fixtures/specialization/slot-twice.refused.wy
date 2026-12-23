@@ -1,0 +1,12 @@
+type Duo<A, B>:
+    first: A
+    second: B
+
+fn choose<A, B>(left: &A, right: &B) -> U64:
+    0
+
+specialize<Duo<X, X>, U64> fn choose<X>(left: &Duo<X, X>, right: &U64) -> U64:
+    1
+
+fn main():
+    return
