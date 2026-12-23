@@ -110,8 +110,20 @@ if the program never calls it.
 The fallback supplies the preconditions and postconditions. Each case must
 prove the inherited guarantees and may add no preconditions. Purity and
 the no-panic guarantee must agree. The checker resolves projected types
-before checking a projected signature. Suspending and compile-time
-functions remain excluded. In the [downstream example](../tests/fixtures/specialization/downstream.wy),
+before checking a projected signature.
+
+Specialization is for synchronous runtime functions. Neither the
+[fallback](../tests/fixtures/specialization/pausing-call.refused.wy)
+nor a [case](../tests/fixtures/specialization/pausing-added.refused.wy)
+can declare `suspends`. Calling a function that
+[may pause](../tests/fixtures/specialization/effect.refused.wy)
+inside a case is also an error. A task can pause outside the call.
+In this [example](../tests/fixtures/specialization/synchronous-task.wy),
+it resumes or receives cancellation before choosing a case. Each
+path runs cleanup once. [Compile-time functions](../tests/fixtures/specialization/compile-time.refused.wy)
+remain excluded.
+
+In the [downstream example](../tests/fixtures/specialization/downstream.wy),
 the forwarding module accepts any copied type. The defining module picks
 the exact case for `Wrap<U64>`, the structural case for `Wrap<Bool>` and
 the fallback for `Bool`. Removing the exact case changes the first result

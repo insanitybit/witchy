@@ -1,0 +1,11 @@
+type Packet<T>:
+    value: T
+
+fn examine<T>(item: &T) -> U64 suspends:
+    return 1
+
+specialize<Packet<X>> fn examine<X>(item: &Packet<X>) -> U64:
+    return 2
+
+fn main():
+    return

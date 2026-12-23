@@ -1,0 +1,11 @@
+import console
+
+fn run<T>(v: &T, c: &Console<Write>) -> U64 noblock:
+    0
+
+specialize<U64> fn run(v: &U64, c: &Console<Write>) -> U64:
+    c.print_int(*v)
+    42
+
+fn main():
+    return

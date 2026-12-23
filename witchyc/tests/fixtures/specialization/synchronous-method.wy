@@ -1,0 +1,47 @@
+import console
+import tasks
+
+type Score:
+    base: U64
+
+impl Score:
+    fn score<X>(self: &Score, item: X) -> U64:
+        return self.base
+
+    specialize<U64> fn score(self: &Score, item: U64) -> U64:
+        return self.base + item
+
+fn forward<X>(s: &Score, item: X) -> U64 suspends:
+    let score = s.score(item)
+    if score > s.base:
+        let response = pause_for(s.base)
+        if response == CANCELLED:
+            return 0
+    return score
+
+fn worker(n: U64) suspends:
+    let s = Score(39)
+    let first = forward(&s, true)
+    let second = forward(&s, n)
+    report(first + second)
+
+fn main(c: Console<Write>, allocator: Allocator):
+    let Ok(made): Task = Task.spawn(&allocator, 4096, worker, 3) else Err(back):
+        return
+    let mut task = made
+    match task.step():
+        Ok:
+            c.print_int(0)
+        Err(token):
+            c.print_int(token)
+    match task.step():
+        Ok:
+            c.print_int(0)
+        Err(token):
+            c.print_int(token - REPORTED)
+    match task.step():
+        Ok:
+            c.print_int(42)
+        Err(token):
+            c.print_int(0)
+    task.close()

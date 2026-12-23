@@ -1,0 +1,13 @@
+type Packet<T>:
+    value: T
+
+fn apply<T>(tag: &T, value: &mut U64) -> U64:
+    return 0
+
+specialize<Packet<U64>> fn apply(tag: &Packet<U64>, value: &mut U64) -> U64:
+    let held = &*value
+    *value += tag.value
+    return *held
+
+fn main():
+    return

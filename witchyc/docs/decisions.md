@@ -9307,6 +9307,18 @@ exact precedence, a slot, multiple named heads and a fallback.
 Different patterns with identical outer heads may still require
 pairwise comparison.
 
+### Checking synchronous cases (2026-12-23)
+
+Require a synchronous runtime signature for the fallback and for
+every case. Diagnose an explicit `suspends` at declaration time,
+even if no call will select the case. Check inferred pauses in
+private case bodies independently, including through generic
+helpers. Retain all other inherited guarantees. This restriction
+does not extend to the caller. A task can [resume or cancel](../tests/fixtures/specialization/synchronous-task.wy)
+and then dispatch with live arguments. A [forwarder](../tests/fixtures/specialization/synchronous-method.wy)
+can pause after dispatch. Use the caller's effect bound for that
+continuation.
+
 ## Constraints from direct bindings (2026-12-20)
 
 Use later constraints on a direct constructor call even when its

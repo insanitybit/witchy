@@ -1,0 +1,8 @@
+fn tag<T>(value: &T) -> U64:
+    return 0
+
+specialize<U64> fn tag(value: &U64) -> U64 suspends:
+    return *value
+
+fn main():
+    return

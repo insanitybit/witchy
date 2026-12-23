@@ -1,0 +1,12 @@
+fn tag<T>(value: &T) -> U64 suspends:
+    return 0
+
+specialize<U64> fn tag(value: &U64) -> U64:
+    return *value
+
+fn forward<T>(value: &T) -> U64:
+    return tag(value)
+
+fn main():
+    let n: U64 = 7
+    let number = forward(&n)

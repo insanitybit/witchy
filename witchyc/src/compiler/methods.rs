@@ -1809,10 +1809,12 @@ fn check_cases(declarations: &mut [a::Declaration]) -> Result<(), Diagnostic> {
         if base.bounds.iter().flatten().any(|b| matches!(b.as_str(), "Brand" | "Fresh")) {
             return Err(refuse(&case.span, "a specialization cannot select a scoped identity"));
         }
+        if base.suspends || case.suspends {
+            return Err(refuse(&case.span, "a specialization requires a synchronous fallback and case"));
+        }
         if !base.keeps.is_empty() || !case.keeps.is_empty()
             || base.made.is_some() || base.const_fn || case.const_fn
-            || !case.requires.is_empty()
-            || base.suspends || case.suspends || base.pure != case.pure
+            || !case.requires.is_empty() || base.pure != case.pure
             || base.nopanic.is_some() != case.nopanic.is_some()
         {
             return Err(refuse(&case.span, "a specialization must preserve a synchronous runtime signature and its guarantees"));

@@ -1,0 +1,12 @@
+type Score:
+    base: U64
+
+impl Score:
+    fn score<X>(self: &Score, item: X) -> U64 suspends:
+        return self.base
+
+    specialize<U64> fn score(self: &Score, item: U64) -> U64:
+        return self.base + item
+
+fn main():
+    return

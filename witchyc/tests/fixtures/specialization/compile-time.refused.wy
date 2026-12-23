@@ -1,0 +1,8 @@
+const fn value<T>(x: T) -> U64:
+    return 0
+
+specialize<U64> fn value(x: U64) -> U64:
+    return x
+
+fn main():
+    return

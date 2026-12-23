@@ -1,0 +1,9 @@
+fn tag<T>(value: &T) -> U64:
+    ensures result == 0
+    return 0
+
+specialize<U64> fn tag(value: &U64) -> U64:
+    return 42
+
+fn main():
+    return
