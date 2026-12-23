@@ -1184,3 +1184,55 @@ as free, excludes open arithmetic and unknown associated inputs,
 and does not discharge impl prerequisites or the chosen method's
 body contract. Its result proves the identity of that obligation.
 It does not establish that the body satisfies it.
+
+## Checking a selected generic body
+
+[ImplBody](ImplBody.lean) connects the structured header decision
+to a return expression and the closed action graph of an implementation.
+Each trait has one method. Its ordered type inputs describe its value
+arguments. The receiver and arguments are immutable copyable values,
+drawn from numbers, flags, unary tags and pairs. A return expression
+may read either component of a known pair or build a new value.
+The method's effects run separately from this value computation.
+
+`expression` proves that checking the return expression once under
+the header's private slots suffices for **every** assignment matching
+the actual arguments. The checker looks up the method declaration
+and the body, checks the expression against the associated output,
+checks the body summary against the declaration, and validates
+the actions of every definition. A missing declaration, body or
+host specification is a refusal.
+
+`sound` ties the selected key to a unique result and an actual
+definition. The returned value has the selected type. In any finite
+execution prefix under a host satisfying the named specifications,
+the caller's promises hold and every pending external action has a
+grant. Progress needs host availability. In a completed execution
+the number of entries to each registered cleanup equals its number
+of registrations. This does not establish termination. The example
+takes ordinary and early exits through one registration and a
+modeled `record` operation. Removing the grant or cleanup body
+fails validation.
+
+[ImplBodyGrid](ImplBodyGrid.lean) compares `impl-body-v1` with the
+[offline Rust observations](../src/compiler/traits_tests/impl_body.rs).
+The 216 expression cases cross six output declarations with twelve
+bodies and three calls. One call uses equal concrete types for the
+two slots. A generic body promising the left type must still fail if
+it returns the right field. The other 150 cases vary an actual
+console write and the promises at the trait and generic caller.
+Each accepted row includes the receiver arguments, result, field or
+argument paths, operation and three effect masks. Bit values 1, 2
+and 4 correspond to allocation, blocking and reentry. The direct
+mask records possible effects. The declaration and caller masks
+record excluded effects.
+
+The comparison assumes the Rust observation faithfully represents
+the checked program. The model assumes the supplied constructor
+identities, slot kinds and graph. It treats `Console.print_int` as
+an external operation that may allocate and block. The grant is
+for the whole closed graph. This proof omits general mutable
+inputs, authority transfer between frames, arbitrary impl premises,
+borrowed outputs and dependence of the result on host actions.
+Translation, concrete termination, publication and the behavior of
+either backend have separate obligations.

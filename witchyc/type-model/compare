@@ -572,6 +572,26 @@ LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/SelectionGrid.lean "$
     "$dir/selection-slots" "$dir/selection-hidden" "$dir/selection-extra" "$dir/selection-missing" \
     "$dir/selection-duplicate" "$dir/selection-scope" "$dir/selection-occurs"
 
+t/test rust --incremental --lib compiler::traits_tests::impl_body::grid -- --ignored --exact --nocapture >"$dir/body-test" || { tail -38 "$dir/body-test"; exit 1; }
+grep '^impl-body-v1 ' "$dir/body-test" >"$dir/body-rust"
+test "$(wc -l <"$dir/body-rust")" -eq 366
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/ImplBody.olean" witchyc/type-model/ImplBody.lean
+sed '1s/field0/arg0/' "$dir/body-rust" >"$dir/body-field"
+sed '/^impl-body-v1 value 1 0 0 /s/field0/field1/' "$dir/body-rust" >"$dir/body-same"
+sed '/^impl-body-v1 value 1 0 1 /s/type$/body U64 U64 U64 field1 pure 0 7 7/' "$dir/body-rust" >"$dir/body-concrete"
+sed '/^impl-body-v1 value 1 4 8 /s/arg0,arg1/arg1,arg0/' "$dir/body-rust" >"$dir/body-order"
+sed '/^impl-body-v1 value 0 2 4 /s/Tag<U64>/U64/' "$dir/body-rust" >"$dir/body-result"
+sed '/^impl-body-v1 effect 0 1 0 0 /s/write 3/pure 0/' "$dir/body-rust" >"$dir/body-write"
+sed '/^impl-body-v1 effect 0 1 1 0 /s/effect$/body U64 Bool U64 field0 write 3 1 0/' "$dir/body-rust" >"$dir/body-declared"
+sed '/^impl-body-v1 effect 0 0 0 1 /s/effect$/body U64 Bool U64 field0 pure 0 0 1/' "$dir/body-rust" >"$dir/body-demand"
+sed '/^impl-body-v1 effect 0 1 3 3 /s/3 4 4$/3 2 4/' "$dir/body-rust" >"$dir/body-permission"
+sed '1d' "$dir/body-rust" >"$dir/body-missing"
+sed '1p' "$dir/body-rust" >"$dir/body-duplicate"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/ImplBodyGrid.lean "$dir/body-rust" --reject \
+    "$dir/body-field" "$dir/body-same" "$dir/body-concrete" "$dir/body-order" "$dir/body-result" \
+    "$dir/body-write" "$dir/body-declared" "$dir/body-demand" "$dir/body-permission" \
+    "$dir/body-missing" "$dir/body-duplicate"
+
 t/test rust --incremental --lib compiler::traits_tests::capture_evidence::environments -- --ignored --exact --nocapture >"$dir/capture-test" || { tail -12 "$dir/capture-test"; exit 1; }
 grep '^capture-v1 ' "$dir/capture-test" >"$dir/capture-rows"
 LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/Capture.lean "$dir/capture-rows"

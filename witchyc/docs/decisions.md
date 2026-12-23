@@ -11175,3 +11175,19 @@ Use a separate internal name for the check. In an effect report
 show a forwarding method and the default body it calls separately,
 with `(default)` on the latter. A broken promise in the default
 names the declaring trait and method.
+
+## Check the body identified by a generic method call
+
+For a trait with two type arguments, `Duo<X, Y>` may promise to
+return `X`. A call with `X = Y = U64` alone cannot justify returning
+the right field. A quiet implementation alone cannot justify a
+stronger promise at a generic caller. Keep the body, trait signature,
+receiver substitution and selected result in the comparison.
+
+The [independent check](../type-model/ImplBody.lean) proves this for
+immutable scalars, tags and pairs with a closed graph of actions.
+The [offline test](../src/compiler/traits_tests/impl_body.rs) follows
+the instantiated call and compares both the original and selected
+return paths. The [proof boundary](../type-model/README.md#checking-a-selected-generic-body)
+lists its assumptions. The compiler and existing loan checks keep
+their ordinary paths.
