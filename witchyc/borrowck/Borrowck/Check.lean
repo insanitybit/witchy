@@ -936,8 +936,15 @@ def adtFieldsAre (adts : List AdtDecl) (a : Nat) (fs : List Leaf) : Bool :=
   | some d => d.variants.map (·.fields) == [fs]
   | none => false
 
-/-- The records the token operations build are the first three declarations. -/
+/-- What a node's cell holds is the fourth declaration. -/
+def contentsAre (adts : List AdtDecl) : Bool :=
+  match adts[adtContents]? with
+  | some d => d.variants.map (·.fields) == [[], [.base .node]]
+  | none => false
+
+/-- The records the built-in operations build are the first four declarations. -/
 def builtinAdtsOK (adts : List AdtDecl) : Bool :=
+  contentsAre adts &&
   adtFieldsAre adts adtParts [.base .raw, .base .atok, .base .range] &&
   adtFieldsAre adts adtHalves [.base .range, .base .range] &&
   adtFieldsAre adts adtCellSplit [.base .range, .base .pt, .base .range]

@@ -104,6 +104,7 @@ def elabLt (sc : LtScope) (e : SExp) : Except String (Lt × LtScope) :=
 def baseOf : String → Option Base
   | "int" => some .int | "raw" => some .raw | "pt" => some .pt | "range" => some .range
   | "counted" => some .counted
+  | "node" => some .node
   | "atok" => some .atok | "alloc" => some .alloc | _ => none
 
 def elabLts (sc : LtScope) : List SExp → Except String (List Lt × LtScope)

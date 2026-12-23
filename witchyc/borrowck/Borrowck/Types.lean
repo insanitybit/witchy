@@ -56,7 +56,7 @@ def Ty.toPointee : Ty → Option Pointee
   | .adt a as => some (.adt a as)
 
 def Base.isToken : Base → Bool
-  | .pt | .range | .atok | .alloc | .counted => true
+  | .pt | .range | .atok | .alloc | .counted | .node => true
   | _ => false
 
 def Leaf.isCopy : Leaf → Bool

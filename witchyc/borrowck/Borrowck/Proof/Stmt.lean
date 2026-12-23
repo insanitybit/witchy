@@ -467,10 +467,19 @@ theorem sound_assign (henv : EnvOK env) (henvP : env.adts = P.adts ∧ env.fns =
         · exact Safe.mono (assign_heapwrite_sound henv (Or.inl rfl) hI hs.1 hs.2 hca) hpost
         · exact Safe.mono (assign_heapwrite_sound henv (Or.inr rfl) hI hs.1 hs.2 hca) hpost
         · exact Safe.mono (assign_owned_sound henv henvP hbA
-            (fun hI1 hU _ hvs hl hcs => heapop_share hI1 hU hvs hl hcs) hI hs.1 hs.2 hca) hpost
+            (fun hI1 hU _ hvs hl hcs => heapop_share (Or.inl rfl) hI1 hU hvs hl hcs) hI hs.1 hs.2 hca) hpost
         · exact Safe.mono (assign_get_sound henv hI hs.1 hs.2 hca) hpost
         · exact Safe.mono (assign_owned_sound henv henvP hbA (fun hI1 _ hfl hvs hl hcs =>
             heapop_finish hI1 hfl (base_args (fun p hp => by simp [builtinSig] at hp; exact ⟨_, hp⟩) hvs hl hcs))
+            hI hs.1 hs.2 hca) hpost
+        · exact Safe.mono (assign_owned_sound henv henvP hbA
+            (fun hI1 hU _ hvs hl hcs => heapop_share (Or.inr rfl) hI1 hU hvs hl hcs) hI hs.1 hs.2 hca) hpost
+        · exact Safe.mono (assign_owned_sound henv henvP hbA
+            (fun hI1 hU hfl hvs hl hcs => heapop_nodeSet hI1 hU hfl hvs hl hcs) hI hs.1 hs.2 hca) hpost
+        · exact Safe.mono (assign_owned_sound henv henvP hbA
+            (fun hI1 hU _ hvs hl hcs => heapop_nodeTake hI1 hU hvs hl hcs) hI hs.1 hs.2 hca) hpost
+        · exact Safe.mono (assign_owned_sound henv henvP hbA (fun hI1 _ hfl hvs hl hcs =>
+            heapop_nodeEnd hI1 hfl (base_args (fun p hp => by simp [builtinSig] at hp; exact ⟨_, hp⟩) hvs hl hcs))
             hI hs.1 hs.2 hca) hpost
       · exact Safe.mono (assign_builtin_sound henv henvP hbA ht hI hs.1 hs.2 hca) hpost
     | fn i =>

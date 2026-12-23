@@ -570,19 +570,20 @@ theorem pt_live {stk L st m} (hI : Inv env ext stk L st fr m) {t tr} (hl : Live 
   obtain ⟨w, rw, hlw, hwk, hwa, -⟩ := hI.tok.ivl.cover t tr hl hnw (hI.tok.ivl.pt t tr hl hk)
   rw [← hwa]; exact hI.tok.live w rw hlw.1 hlw.2 (Or.inr hwk)
 
-/-- The allocation a counted handle names is live, with its count and its value. -/
+/-- The allocation a handle names is live, with its count and its value. -/
 theorem _root_.Borrowck.Proof.Counts.cells {m : Mem} (h : Counts m) {t tr} (hl : Live m.toks t tr)
-    (hk : tr.kind = .counted) : isLive m tr.aid = true ∧ tr.lo = 1 ∧ ∃ n x : Int,
-      m.allocs tr.aid = some { live := true, cells := [.lf (.int n), .lf (.int x)] } := by
-  obtain ⟨h1, ts, n, x, -, -, h4⟩ := h t tr hl hk
-  exact ⟨by simp [isLive, h4], h1, n, x, h4⟩
+    (hk : Handle tr.kind) : isLive m tr.aid = true ∧ tr.lo = 1 ∧ ∃ (n : Int) (x : LV),
+      m.allocs tr.aid = some { live := true, cells := [.lf (.int n), .lf x] } ∧
+      (tr.kind = .counted → ∃ i, x = .int i) := by
+  obtain ⟨h1, ts, n, x, -, -, h4, h5⟩ := h t tr hl hk
+  exact ⟨by simp [isLive, h4], h1, n, x, h4, h5⟩
 
 /-- A token a heap edge is taken through names a live allocation. -/
 theorem edge_live {stk L st m} (hI : Inv env ext stk L st fr m) {t tr k} (hl : Live m.toks t tr)
     (hk : EdgeTok tr.kind k) : isLive m tr.aid = true := by
   rcases hk with hk | ⟨hk, -⟩
   · exact pt_live hI hl hk
-  · exact (hI.tok.counts.cells hl hk).1
+  · exact (hI.tok.counts.cells hl (Or.inl hk)).1
 
 /-- The target of a reference: below a root on a frame's storage, or below a heap edge in a heap
 cell holding a number. -/
@@ -642,17 +643,17 @@ theorem ref_target {stk L st m} (hI : Inv env ext stk L st fr m) {S k l pt a l0}
 
 /-- An allocation some live token other than a handle names is not counted. -/
 theorem _root_.Borrowck.Proof.Counts.ne {m : Mem} (h : Counts m) {t tr} (hl : Live m.toks t tr)
-    (hk : tr.kind ≠ .counted) : ∀ t' r', Live m.toks t' r' → r'.kind = .counted → r'.aid ≠ tr.aid :=
+    (hk : ¬ Handle tr.kind) : ∀ t' r', Live m.toks t' r' → Handle r'.kind → r'.aid ≠ tr.aid :=
   fun t' r' hl' hk' ha => by
     obtain ⟨-, ts, n, x, h2, -⟩ := h t' r' hl' hk'
-    exact hk (h2 t tr hl ha.symm).1
+    exact hk ((h2 t tr hl ha.symm).1 ▸ hk')
 
 /-- A `&mut` reference to a heap cell is below a `PointsTo` token, so not to the value of a
 counted allocation. -/
 theorem mut_uncounted {stk L st m} (hI : Inv env ext stk L st fr m) {W l0 r0}
     (h0 : m.loans l0 = some r0) (hk : r0.kind = .mut) (h5 : ChainOK env fr ext m W l0)
     (hnK : r0.addr.aid ∉ allLa fr stk) :
-    ∀ t r, Live m.toks t r → r.kind = .counted → r.aid ≠ r0.addr.aid := by
+    ∀ t r, Live m.toks t r → Handle r.kind → r.aid ≠ r0.addr.aid := by
   have ht := hI.mem.loans
   obtain ⟨y, hy, ry, hry, hanc, hwi, hky, -⟩ := chain_anchor ht l0 r0 h0
   have hv : validLoan m l0 = true := List.all_eq_true.mpr fun d hd => by

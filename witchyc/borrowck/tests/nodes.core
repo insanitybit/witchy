@@ -1,0 +1,162 @@
+; The counted owner of a cell for another owner, `Rc<Cell<Option<Node>>>`. `node` makes an empty
+; one, `node_set` and `node_take` change the cell through a shared loan of a handle and give what
+; it held, and the last `node_end` frees the allocation and gives what the cell holds.
+; `drop` gives up a handle and, if it was the last, what the cell held, and so on.
+(fn drop (params (n node)) (result int)
+  (locals (old (Contents)) (r int))
+  (body
+    (let old (call node_end (move n)))
+    (let r (call drop_all (move old)))
+    (return (copy r))))
+
+(fn drop_all (params (c (Contents))) (result int)
+  (locals (n node) (r int))
+  (body
+    (let r 0)
+    (match c
+      (Empty () (let r 0))
+      (Holds (n) (let r (call drop (move n)))))
+    (return (copy r))))
+
+(fn in_and_out (params) (result int)
+  (locals (a node) (b node) (ra (& a node)) (old (Contents)) (u int) (r int))
+  (body
+    (let a (call node))
+    (let b (call node))
+    (let ra (& a))
+    (let old (call node_set (copy ra) (move b)))
+    (match old
+      (Empty () (let r 1))
+      (Holds (b) (let u (call drop (move b))) (let r 2)))
+    (let old (call node_take (copy ra)))
+    (match old
+      (Empty () (let r 3))
+      (Holds (b) (let u (call drop (move b))) (let r 7)))
+    (let old (call node_end (move a)))
+    (let u (call drop_all (move old)))
+    (return (copy r))))
+
+; The last handle gives what the cell holds, and that is still a live owner.
+(fn last_gives (params) (result int)
+  (locals (a node) (b node) (ra (& a node)) (old (Contents)) (u int) (r int))
+  (body
+    (let a (call node))
+    (let b (call node))
+    (let ra (& a))
+    (let old (call node_set (copy ra) (move b)))
+    (let u (call drop_all (move old)))
+    (let old (call node_end (move a)))
+    (match old
+      (Empty () (let r 1))
+      (Holds (b) (let u (call drop (move b))) (let r 7)))
+    (return (copy r))))
+
+; What one handle puts in, another takes out.
+(fn through_another (params) (result int)
+  (locals (a node) (c node) (b node) (ra (& a node)) (rc (& c node)) (old (Contents)) (u int) (r int))
+  (body
+    (let a (call node))
+    (let ra (& a))
+    (let c (call node_share (copy ra)))
+    (let b (call node))
+    (let old (call node_set (copy ra) (move b)))
+    (let u (call drop_all (move old)))
+    (let old (call node_end (move a)))
+    (let u (call drop_all (move old)))
+    (let rc (& c))
+    (let old (call node_take (copy rc)))
+    (match old
+      (Empty () (let r 1))
+      (Holds (b) (let u (call drop (move b))) (let r 7)))
+    (let old (call node_end (move c)))
+    (let u (call drop_all (move old)))
+    (return (copy r))))
+
+; A handle in its own cell: never freed, and safe.
+(fn cycle (params) (result int)
+  (locals (a node) (b node) (ra (& a node)) (old (Contents)) (u int) (r int))
+  (body
+    (let a (call node))
+    (let ra (& a))
+    (let b (call node_share (copy ra)))
+    (let old (call node_set (copy ra) (move b)))
+    (let u (call drop_all (move old)))
+    (let old (call node_end (move a)))
+    (match old
+      (Empty () (let r 7))
+      (Holds (b) (let u (call drop (move b))) (let r 1)))
+    (return (copy r))))
+
+; Taking the handle back out breaks the cycle, and then the last one frees.
+(fn uncycle (params) (result int)
+  (locals (a node) (b node) (ra (& a node)) (old (Contents)) (u int) (r int))
+  (body
+    (let a (call node))
+    (let ra (& a))
+    (let b (call node_share (copy ra)))
+    (let old (call node_set (copy ra) (move b)))
+    (let u (call drop_all (move old)))
+    (let old (call node_take (copy ra)))
+    (match old
+      (Empty () (let u (call drop (move a))) (let r 2))
+      (Holds (b) (let u (call drop (move b))) (let u (call drop (move a))) (let r 7)))
+    (return (copy r))))
+
+(fn used_after_put (params) (result int)
+  (locals (a node) (b node) (ra (& a node)) (old (Contents)) (u int))
+  (body
+    (let a (call node))
+    (let b (call node))
+    (let ra (& a))
+    (let old (call node_set (copy ra) (move b)))
+    (let u (call drop_all (move old)))
+    (let u (call drop (move b)))
+    (return 0)))
+
+(fn put_twice (params) (result int)
+  (locals (a node) (b node) (ra (& a node)) (old (Contents)) (u int))
+  (body
+    (let a (call node))
+    (let b (call node))
+    (let ra (& a))
+    (let old (call node_set (copy ra) (move b)))
+    (let u (call drop_all (move old)))
+    (let old (call node_set (copy ra) (move b)))
+    (let u (call drop_all (move old)))
+    (return 0)))
+
+(fn into_itself (params) (result int)
+  (locals (a node) (ra (& a node)) (old (Contents)) (u int))
+  (body
+    (let a (call node))
+    (let ra (& a))
+    (let old (call node_set (copy ra) (move a)))
+    (let u (call drop_all (move old)))
+    (return 0)))
+
+(fn put_after_end (params) (result int)
+  (locals (a node) (b node) (ra (& a node)) (old (Contents)) (u int))
+  (body
+    (let a (call node))
+    (let b (call node))
+    (let ra (& a))
+    (let old (call node_end (move a)))
+    (let u (call drop_all (move old)))
+    (let old (call node_set (copy ra) (move b)))
+    (let u (call drop_all (move old)))
+    (return 0)))
+
+(fn taken_twice (params) (result int)
+  (locals (a node) (b node) (ra (& a node)) (old (Contents)) (u int) (r int))
+  (body
+    (let a (call node))
+    (let b (call node))
+    (let ra (& a))
+    (let old (call node_set (copy ra) (move b)))
+    (let u (call drop_all (move old)))
+    (let old (call node_take (copy ra)))
+    (let r 0)
+    (match old
+      (Empty () (let r 1))
+      (Holds (b) (let u (call drop (move b))) (let u (call drop (move b)))))
+    (return (copy r))))

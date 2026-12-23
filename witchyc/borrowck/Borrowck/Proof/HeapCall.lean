@@ -81,17 +81,22 @@ theorem ValOK_ref_pt {m S} {b0 : Base} {ty : Ty} {k : RK} {lt0 : Lt} {v : Val}
 
 /-- The reference argument of a heap operation: a valid loan on a frame cell holding a live
 token. -/
-theorem heap_ref {b0 : Base} (hb0 : b0 = .pt ∨ b0 = .counted) {stk L st m S k lt a l0} (hI : Inv env ext stk L st fr m)
+theorem heap_ref {b0 : Base} (hb0 : b0 = .pt ∨ b0 = .counted ∨ b0 = .node) {stk L st m S k lt a l0} (hI : Inv env ext stk L st fr m)
     (h : LVOK env fr ext m S (.ref k lt (.base b0)) (.ref a l0)) :
     ∃ r0 t, m.loans l0 = some r0 ∧ r0.active = true ∧ r0.kind = k ∧ r0.addr = a ∧
       ChainOK env fr ext m (· ∈ S lt) l0 ∧ validLoan m l0 = true ∧ isLive m a.aid = true ∧
       cellAt m a = some (.lf (.tok t)) ∧ a.aid ∈ allLa fr stk ∧
       ∃ tr, m.toks t = some tr ∧ tr.alive = true := by
-  obtain ⟨r0, w, h0, ha0, hk0, hadr, hch, hw, hpw, hlive, -⟩ := ref_target hI h
+  obtain ⟨r0, w, h0, ha0, hk0, hadr, hch, hw, hpw, hlive, hloc⟩ := ref_target hI h
   obtain ⟨t, rfl⟩ : ∃ t, w = .lf (.tok t) := by
     obtain ⟨_, rfl, h⟩ := hpw
-    rcases hb0 with rfl | rfl <;> (obtain ⟨t, rfl⟩ := h; exact ⟨t, rfl⟩)
-  have hK := hI.tok.heap.tok_in hlive hw
+    rcases hb0 with rfl | rfl | rfl <;> (obtain ⟨t, rfl⟩ := h; exact ⟨t, rfl⟩)
+  have hK : a.aid ∈ allLa fr stk := by
+    rw [allLa_eq]
+    rcases hloc with hloc | ⟨F, hF, hloc, -⟩ | ⟨hb, -⟩
+    · exact List.mem_append_left _ (hloc.aid_mem hI.mem)
+    · exact List.mem_append_right _ (mem_keepLa.mpr ⟨F, hF, hloc.aid_mem (hI.outer F hF).mem⟩)
+    · cases hb; rcases hb0 with h | h | h <;> cases h
   obtain ⟨tr, htr, -, hal⟩ := cell_tok_home hI.tok.toTokBase hK hw
   exact ⟨r0, t, h0, ha0, hk0, hadr, hch, hch.valid, hlive, hw, hK, tr, htr, hal⟩
 
@@ -157,20 +162,21 @@ theorem Pure.within {m : Mem} (ht : LoanTree m) {l rl} (hl : m.loans l = some rl
 theorem HeapInv.write_off {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : HeapInv m)
     (hc : HeapCells K m) (hK : a.aid ∉ K) (hs : setCell m a v = some m2)
     (hno : ∀ d rd p rp, m.loans d = some rd → rd.parent = some p → m.loans p = some rp →
-      ¬ Within rd.addr rp.addr → validLoan m d = true → rd.addr.overlap a = true → False) :
+      ¬ Within rd.addr rp.addr → validLoan m d = true → isLive m rp.addr.aid = true →
+      rd.addr.overlap a = true → False) :
     HeapInv m2 := by
   have hlv := isLive_setCell hs
   have hlo : m2.loans = m.loans := by obtain ⟨al, old, nv, -, -, rfl, -⟩ := setCell_some hs; rfl
   have htk : m2.toks = m.toks := by obtain ⟨al, old, nv, -, -, rfl, -⟩ := setCell_some hs; rfl
   refine h.of_cells (hlo ▸ Deact.refl _) (htk ▸ TokEqv.rfl') (fun _ _ _ hb => by rw [hlv] at hb; exact hb) ?_
-  intro d rd p rp t h1 h2 h3 hw hv _ hl hct hfd
-  have hpK := hc.tok_in hl hct
+  intro d rd p rp t h1 h2 h3 hw hv _ hl hct hfd htn
+  have hpK := hc.tok_in hl hct htn
   refine ⟨cellAt_setCell_other hs (fun e => absurd (e ▸ hpK) hK), Or.inl ?_⟩
   refine cellAt_setCell_other hs fun e1 e2 => ?_
   rw [hlo] at h1 h3
   cases ho : ovlF rd.addr.fld a.fld
   · rfl
-  · exact (hno d rd p rp h1 h2 h3 hw (by rw [← validLoan_congr hlo]; exact hv) (by simp [Addr.overlap, e1, e2, ho])).elim
+  · exact (hno d rd p rp h1 h2 h3 hw (by rw [← validLoan_congr hlo]; exact hv) hl (by simp [Addr.overlap, e1, e2, ho])).elim
 
 /-- After both accesses, no valid heap edge targets the token's cell: the second access ended
 those off `l0`'s chain, and `l0`'s chain is pure, on the token's frame cell. -/
@@ -344,14 +350,14 @@ theorem heap_access {stk live st m vs S k lt a l0 ra} (hI : Inv env ext stk live
 
 /-! `init` and `take`. -/
 
-/-- A number, or nothing, written to a heap cell. -/
+/-- A value without references written to a heap cell. -/
 theorem Inv.heap_write {stk live st} {M2 : Mem} {h : Addr} {nv : Val} {M3 : Mem}
     (hI2 : Inv env ext stk live st fr M2) (hnK : h.aid ∉ allLa fr stk)
     (hlv : isLive M2 h.aid = true) (hlt : h.aid < M2.nextA) (hf : h.fld = none)
-    (hnv : nv = .uninit ∨ ∃ n, nv = .lf (.int n)) (hs : setCell M2 h nv = some M3)
+    (hnv : nv.loans = []) (hs : setCell M2 h nv = some M3)
     (htok : TokInv (allLa fr stk) M3) (hhi : HeapInv M3) : Inv env ext stk live st fr M3 := by
   have hposM : ∀ pos q, RefAt M3 pos q → RefAt M2 pos q := fun _ _ hr =>
-    RefAt_setCell_noref hs (by rcases hnv with rfl | ⟨n, rfl⟩ <;> rfl) hr
+    RefAt_setCell_noref hs hnv hr
   obtain ⟨al, old, nv', hal3, hold, hM3, -⟩ := setCell_some hs
   exact finish_all hI2 hlt (OnlyAt.of_upd hM3) htok
     (hI2.refs.congr hposM (fun l r h => ⟨r, by rw [hM3]; exact h, rfl⟩) fun p hk => hk.congr (by rw [hM3]))
@@ -365,7 +371,7 @@ theorem Inv.heap_write {stk live st} {M2 : Mem} {h : Addr} {nv : Val} {M3 : Mem}
       by_cases ha : r.addr.aid = h.aid
       · exfalso
         obtain ⟨t, fs, rfl⟩ := hc
-        rcases hI2.tok.heap.cell (ha ▸ hnK) (ha ▸ hlv) (cellAt_con_fld hw) hw with h1 | ⟨_, h1⟩ <;> cases h1
+        rcases hI2.tok.heap.cell (ha ▸ hnK) (ha ▸ hlv) (cellAt_con_fld hw) hw with h1 | ⟨_, h1⟩ | ⟨⟨_, _, h1, -⟩, -⟩ <;> cases h1
       · rw [cellAt_setCell_other hs (fun h1 => absurd h1 ha)]; exact hw
 
 /-- The common start of a heap operation: the arguments' facts and the use of the reference. -/
@@ -390,7 +396,8 @@ theorem heapop_write {stk live st m vs avs cs} {b : Builtin} (hb : b = .init ∨
         Inv env ext stk live st fr (revoke (revoke m (some x.2.1) x.1 true) (some x.2.1) x.2.2.1 true) ∧
         x.2.2.1.aid ∉ allLa fr stk ∧ x.2.2.1.aid < m.nextA ∧ x.2.2.1.fld = none ∧
         isLive m x.2.2.1.aid = true ∧
-        (∀ t r, Live m.toks t r → r.kind = .counted → r.aid ≠ x.2.2.1.aid) ∧
+        (∀ t r, Live m.toks t r → Handle r.kind → r.aid ≠ x.2.2.1.aid) ∧
+        (∀ v, ¬ NodeIn m.toks x.2.2.1.aid v) ∧
         (∀ d rd, (revoke (revoke m (some x.2.1) x.1 true) (some x.2.1) x.2.2.1 true).loans d = some rd →
           validLoan (revoke (revoke m (some x.2.1) x.1 true) (some x.2.1) x.2.2.1 true) d = true →
           rd.addr.overlap x.2.2.1 = true → False) := by
@@ -401,6 +408,7 @@ theorem heapop_write {stk live st m vs avs cs} {b : Builtin} (hb : b = .init ∨
     obtain ⟨e1, e2, e3, -⟩ := hx
     subst e1 e2 e3
     exact ⟨hI2, hnK, hlt, rfl, hlh, hI.tok.counts.ne htr (by rw [htk]; simp),
+      (fun v hv => by have := hv.2 t tr htr rfl; rw [htk] at this; cases this),
       heap_cell_free hI.mem.loans hI.haidAll hI.tok.toTokBase h0 (by rw [hadr]; exact hK) htr (by rw [hadr])⟩
   rcases hb with rfl | rfl
   · obtain ⟨a0, a1, a2, rfl⟩ : ∃ a0 a1 a2, avs = [a0, a1, a2] := by
@@ -417,11 +425,11 @@ theorem heapop_write {stk live st m vs avs cs} {b : Builtin} (hb : b = .init ∨
     obtain ⟨x, rfl⟩ := ArgOK_int (ValOK_base (b := .int) (by rw [← e2]; rfl) h2)
     simp only [builtinStep, asInt, res_bind_ok]
     refine Safe.bind (main ra a l0 lt _ _ hlv rfl) ?_
-    rintro ⟨a', l', h, tr⟩ ⟨hI2, hnK, hlt, hf, hlv2, hnc, hno⟩
+    rintro ⟨a', l', h, tr⟩ ⟨hI2, hnK, hlt, hf, hlv2, hnc, hnn, hno⟩
     cases hs : setCell (revoke (revoke m (some l') a' true) (some l') h true) h (.lf (.int x)) with
     | none => exact Safe.stuck
     | some M3 =>
-      exact ⟨hI2.heap_write hnK hlv2 hlt hf (Or.inr ⟨x, rfl⟩) hs
+      exact ⟨hI2.heap_write hnK hlv2 hlt hf rfl hs
         (hI2.tok.setCell_heap hnK hf hs (Or.inr ⟨x, rfl⟩) hnc)
         (hI2.hinv.write_int (Deact.refl _) rfl rfl hI2.tok.heap hnK hf hs), 0, rfl⟩
   · obtain ⟨a0, a1, rfl⟩ : ∃ a0 a1, avs = [a0, a1] := by
@@ -436,19 +444,21 @@ theorem heapop_write {stk live st m vs avs cs} {b : Builtin} (hb : b = .init ∨
     obtain ⟨lt, a, l0, rfl, hlv⟩ := href a1 pv h1 e1
     simp only [builtinStep]
     refine Safe.bind (main ra a l0 lt _ _ hlv rfl) ?_
-    rintro ⟨a', l', h, tr⟩ ⟨hI2, hnK, hlt, hf, hlv2, hnc, hno⟩
+    rintro ⟨a', l', h, tr⟩ ⟨hI2, hnK, hlt, hf, hlv2, hnc, hnn, hno⟩
     cases hc : cellAt (revoke (revoke m (some l') a' true) (some l') h true) h with
     | none => simp only [readPerm, hc]; exact Safe.stuck
     | some v =>
-      rcases hI2.tok.heap.cell hnK hlv2 hf hc with rfl | ⟨n, rfl⟩
+      rcases hI2.tok.heap.cell hnK hlv2 hf hc with rfl | ⟨n, rfl⟩ | hn
+      rotate_right
+      · exact absurd hn (hnn v)
       · simp only [readPerm, hc]; exact Safe.contract
       · simp only [readPerm, hc, res_bind_ok]
         cases hs : setCell (revoke (revoke m (some l') a' true) (some l') h true) h .uninit with
         | none => exact Safe.stuck
         | some M3 =>
-          exact ⟨hI2.heap_write hnK hlv2 hlt hf (Or.inl rfl) hs
+          exact ⟨hI2.heap_write hnK hlv2 hlt hf rfl hs
             (hI2.tok.setCell_heap hnK hf hs (Or.inl rfl) hnc)
-            (hI2.hinv.write_off hI2.tok.heap hnK hs fun d rd _ _ h1 _ _ _ hv hov => hno d rd h1 hv hov),
+            (hI2.hinv.write_off hI2.tok.heap hnK hs fun d rd _ _ h1 _ _ _ hv _ hov => hno d rd h1 hv hov),
             n, rfl⟩
 
 /-- `x := init(raw, p, n)` and `x := take(raw, p)`. -/
@@ -520,7 +530,9 @@ theorem borrow_finish {stk live st m vs k l0 r0 t tr} {a : Addr} {S : Loan → P
   have hch2 : ChainOK env fr ext M2 S l0 :=
     hch.keep ht hs2 (fun e _ re q _ _ _ pos hr => hposM pos q hr)
   have hhc : ∀ v, cellAt m (tokCell tr) = some v → v = .uninit ∨ ∃ n, v = .lf (.int n) :=
-    fun v hv => hI.tok.heap.cell hnK hlh rfl hv
+    fun v hv => (hI.tok.heap.cell hnK hlh rfl hv).imp id fun h => h.resolve_right fun hn => by
+      have := hn.2 t tr htr rfl
+      rcases htk with h | ⟨h, -⟩ <;> rw [h] at this <;> cases this
   cases hcv : cellAt m (tokCell tr) with
   | none => simp only [readPerm, hcM, hcv]; exact Safe.stuck
   | some v =>

@@ -282,10 +282,10 @@ def TgtAt (Fs : List SFrame) (aid : Nat) (M2 M3 : Mem) : Prop :=
     M2.loans l = some r → r.active = true → r.addr = a → a.aid = aid →
     DeepOK F.env F.fr F.ext M3 (getH F.st y).set b as a
 
-/-- A whole heap cell holds a number or nothing. -/
+/-- A whole heap cell holds a number, a node or nothing. -/
 theorem HeapCells.cell {K : List Nat} {m : Mem} (h : HeapCells K m) {b : Addr} (hK : b.aid ∉ K)
     (hl : isLive m b.aid = true) (hf : b.fld = none) {v : Val} (hc : cellAt m b = some v) :
-    v = .uninit ∨ ∃ n, v = .lf (.int n) := by
+    v = .uninit ∨ (∃ n, v = .lf (.int n)) ∨ NodeIn m.toks b.aid v := by
   simp only [cellAt, Option.bind_eq_bind, hf] at hc
   cases hal : m.allocs b.aid with
   | none => simp [hal] at hc
@@ -334,7 +334,7 @@ theorem finish_all {stk L st M2 M3} {aid : Nat} (hI : Inv env ext stk L st fr M2
           · exact hI.outer F hF
         obtain ⟨w, hw, hok⟩ := (hFI.tgt y hy hyl hyi v hv b as a l r hrl hlr hact hra).here
         obtain ⟨tg, fs, _, _, _, _, rfl, _⟩ := hok
-        rcases hI.tok.heap.cell (h ▸ hK) (h ▸ hlv hK) (cellAt_con_fld hw) hw with h1 | ⟨_, h1⟩ <;> cases h1
+        rcases hI.tok.heap.cell (h ▸ hK) (h ▸ hlv hK) (cellAt_con_fld hw) hw with h1 | ⟨_, h1⟩ | ⟨⟨_, _, h1, -⟩, -⟩ <;> cases h1
     · exact Or.inl (by simp [cellAt, ha _ h])
   refine Inv.mk ?_ ?_ hI.las hI.ground hI.sground hI.adts htok
     hrefs hhi hw hb hI.outl

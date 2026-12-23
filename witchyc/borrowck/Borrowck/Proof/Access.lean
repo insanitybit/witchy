@@ -925,14 +925,15 @@ theorem TokEqv.refl (r : TokR) : TokEqv r r := ⟨rfl, rfl, rfl, rfl⟩
 /-- The counts across a step that makes no token and leaves the counted allocations alone. -/
 theorem Counts.of {m m' : Mem} (h : Counts m)
     (hf : ∀ t r', Live m'.toks t r' → ∃ r, Live m.toks t r ∧ TokEqv r r')
-    (ha : ∀ t r, Live m.toks t r → r.kind = .counted → m'.allocs r.aid = m.allocs r.aid) : Counts m' := by
+    (ha : ∀ t r, Live m.toks t r → Handle r.kind → m'.allocs r.aid = m.allocs r.aid) : Counts m' := by
   intro t r' hl hk
   obtain ⟨r, hr, k, a, lo, -⟩ := hf t r' hl
   rw [k] at hk
   obtain ⟨h1, ts, n, x, h2, h3, h4⟩ := h t r hr hk
-  refine ⟨lo.trans h1, ts, n, x, fun t2 r2 hl2 ha2 => ?_, h3, by rw [a, ha t r hr hk]; exact h4⟩
+  refine ⟨lo.trans h1, ts, n, x, fun t2 r2 hl2 ha2 => ?_, h3, by rw [a, ha t r hr hk]; exact h4.1,
+    by rw [k]; exact h4.2⟩
   obtain ⟨s, hs, k2, a2, -⟩ := hf t2 r2 hl2
-  rw [k2]; exact h2 t2 s hs (by rw [← a2, ha2, a])
+  rw [k2, k]; exact h2 t2 s hs (by rw [← a2, ha2, a])
 
 theorem Ivl.map {tk tk' : Toks} (h : Ivl tk)
     (hf : ∀ t r', Live tk' t r' → ∃ r, Live tk t r ∧ TokEqv r r')
@@ -959,18 +960,39 @@ theorem Ivl.map {tk tk' : Toks} (h : Ivl tk)
     obtain ⟨rw', hlw', k', a', -, hi'⟩ := hb w rw hlw
     exact ⟨w, rw', hlw', by rw [k', hk], by rw [a', ha, a], by rw [hi', hi]; exact hh⟩
 
-theorem HeapCells.of {K K' : List Nat} {m m' : Mem} (h : HeapCells K m)
+/-- A step of the token table that makes no live token and keeps the kinds. -/
+def TokMap (tk tk' : Toks) : Prop :=
+  (∀ t r', Live tk' t r' → ∃ r, Live tk t r ∧ TokEqv r r') ∧
+    ∀ t r, tk t = some r → ∃ r', tk' t = some r' ∧ r'.kind = r.kind
+
+theorem TokMap.refl (tk : Toks) : TokMap tk tk := ⟨fun _ r h => ⟨r, h, TokEqv.refl r⟩, fun _ r h => ⟨r, h, rfl⟩⟩
+
+theorem TokMap.of_eq {tk tk' : Toks} (h : tk' = tk) : TokMap tk tk' := h ▸ TokMap.refl tk
+
+theorem NodeIn.map {tk tk' : Toks} {aid : Nat} {v : Val} (h : NodeIn tk aid v) (hm : TokMap tk tk') :
+    NodeIn tk' aid v := by
+  obtain ⟨⟨t, r, h1, h2, h3⟩, h4⟩ := h
+  obtain ⟨r', h5, h6⟩ := hm.2 t r h2
+  refine ⟨⟨t, r', h1, h5, h6.trans h3⟩, fun u s hl ha => ?_⟩
+  obtain ⟨s0, hs, k, a, -⟩ := hm.1 u s hl
+  rw [k]; exact h4 u s0 hs (a ▸ ha)
+
+theorem Holds.of_live {K : List Nat} {m m' : Mem} {aid : Nat} (h : Holds K m aid)
+    (hl : isLive m aid = true → isLive m' aid = true) : Holds K m' aid := h.imp id hl
+
+theorem HeapCells.of {K K' : List Nat} {m m' : Mem} (h : HeapCells K m) (hm : TokMap m.toks m'.toks)
     (hc : ∀ aid, aid ∉ K' → isLive m' aid = true → aid ∉ K ∧ m'.allocs aid = m.allocs aid) :
     HeapCells K' m' := by
   intro aid hK hl al hal v hv
   obtain ⟨hK0, he⟩ := hc aid hK hl
   have hl0 : isLive m aid = true := by simp only [isLive] at hl ⊢; rw [← he]; exact hl
-  exact h aid hK0 hl0 al (he ▸ hal) v hv
+  exact (h aid hK0 hl0 al (he ▸ hal) v hv).imp id (Or.imp id fun h => h.map hm)
 
 /-- The token invariant depends only on the cells, the token table and the counters. -/
 theorem TokInv.congr {K : List Nat} {m m' : Mem} (h : TokInv K m) (ha : m'.allocs = m.allocs)
     (hA : m'.nextA = m.nextA) (ht : m'.toks = m.toks) (hT : m'.nextT = m.nextT) : TokInv K m' where
-  homes := by rw [ha, ht]; exact h.homes
+  homes := fun aid hK => by
+    rw [ha, ht]; exact h.homes aid (hK.of_live fun hl => by simpa [isLive, ha] using hl)
   fresh := by rw [ht, hT]; exact h.fresh
   aid := by rw [ht, hA]; exact h.aid
   live := by
@@ -978,7 +1000,7 @@ theorem TokInv.congr {K : List Nat} {m m' : Mem} (h : TokInv K m) (ha : m'.alloc
     intro t r h1 h2 h3; rw [this]; rw [ht] at h1; exact h.live t r h1 h2 h3
   uniq := by rw [ht]; exact h.uniq
   ivl := by rw [ht]; exact h.ivl
-  heap := h.heap.of fun aid hK hl => ⟨hK, by rw [ha]⟩
+  heap := h.heap.of (TokMap.of_eq ht) fun aid hK hl => ⟨hK, by rw [ha]⟩
   counts := h.counts.of (fun t r hl => ⟨r, by unfold Live at hl ⊢; rw [← ht]; exact hl, TokEqv.refl r⟩)
     fun _ _ _ _ => by rw [ha]
 

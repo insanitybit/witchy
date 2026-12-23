@@ -56,6 +56,14 @@ generic code arrives monomorphised, and closures arrive as records with a call.
   tokens are. `(call counted n)` makes the first, `counted_share` makes another from a
   loan of one, `counted_get` lends the value with the handle's loan, and `counted_end`
   gives a handle up: the last frees the allocation and gives the value, another gives 0.
+- **Nodes.** `node` is one handle of an `Rc` of a cell that is empty or holds another node:
+  `Rc<Cell<Option<Node>>>`. It stands for an owner kept in a counted allocation, as channels
+  and task exchanges keep theirs, though not for their queues or records. `(call node)` makes an empty one and `node_share` another handle.
+  `node_set` and `node_take` change the cell through a shared loan of a handle, and give
+  what it held as a `Contents`, which is `Empty` or `Holds` a node. `node_end` gives a
+  handle up: the last frees the allocation and gives what the cell holds, another gives
+  `Empty`. No operation lends what the cell holds. Nodes may hold each other and are then
+  never freed; that is a leak, and the proof says it is no worse.
 
 Each local's type names its own lifetime variables, which stand for its loan sets. A
 function's signature names its lifetime parameters and `outlives` bounds.
@@ -205,8 +213,9 @@ running frame and one for each suspended frame:
   either leaves every chain element pinned.
 - The frames' storage is disjoint, and a symbolic loan stands for a site of a frame below.
 - The token table (`TokInv`) is physical: it speaks of the cells of every frame's storage,
-  not of the checker's states. A token in a cell is in the table, appears once in its
-  cell, and has that cell's allocation as its ghost `home`. A live token names an
+  not of the checker's states. It covers the live heap's cells too (`Holds`). A token in a
+  cell is in the table, appears once in its cell, and has that cell's allocation as its
+  ghost `home`. A live token names an
   allocation that is not frame storage. A live owner or `AllocationToken` names a live
   allocation, and no other live one names it. A value being moved (an argument, a
   result, a value about to be stored) is in flight (`Flight`): its tokens are distinct
@@ -217,13 +226,19 @@ running frame and one for each suspended frame:
   (`noPart_owner`), `from_parts` and `release` consume the only one (`only_whole_range`),
   one cell has at most one live `PointsTo` (`Ivl.unique_at`), and a nonempty part names a
   live allocation (`part_live`). A live allocation off the frames' storage (the heap)
-  holds only numbers and uninitialized cells (`HeapCells`). Both are part of `TokInv`
+  holds only numbers, uninitialized cells, and nodes, and a node only in an allocation all
+  of whose live tokens are nodes (`HeapCells`). Both are part of `TokInv`
   and hold across every token operation.
-- A live handle names the second cell of a live allocation of two numbers, the count and
-  the value. Every live token of that allocation is a handle, and there are no more of
+- A live handle names the second cell of a live allocation of two cells, the count and
+  the value. Every live token of that allocation is a handle of the same kind, and there are no more of
   them than the count (`Counts`). So the handle that finds the count at one is the last,
   and nothing names what it frees. The proof needs only this side: that the count is never
-  too large, which would be a leak, is not proved. `Counted.lean` has the three operations.
+  too large, which would be a leak, is not proved. `Counted.lean` has the operations.
+- What a node's cell holds is alive and homed there (`TokInv.held`), so it is in no other
+  cell. What a swap replaces, or the last handle frees, is therefore in flight
+  (`swap_safe`, `end_safe`), and what goes in was in flight before. No heap edge names a
+  node's cell, since each is taken through a `PointsTo` or a counted handle, so a change
+  through a shared reference ends no loan and leaves no reference to what was there.
 - A token in a frame's cell is alive (`HomeOK`), so `borrow`, `borrow_mut`, `init` and
   `take` find the token their reference names. A loan may have a child on another
   allocation (a heap edge, which `borrow` and `borrow_mut` take through the token's loan)
@@ -375,6 +390,7 @@ a bad state. For refused functions, the runs show the bad state that the refusal
 | `well-formed.core` | A copy through a reference of a reference to a record holding references, and a `&mut` written through a `&mut` (accepted) |
 | `write-mut.core` | A `&mut`, and records and sums that hold one, written through a `&mut`: what the place may hold, and no more |
 | `moves.core`, `heap-uninit.core`, `match-bind.core`, `write-operand.core`, `self-borrow.core` | The slips the proof found (below) |
+| `nodes.core` | Owners in the cell of a counted owner: put in, taken out, given by the last handle, seen through another handle, a cycle made and broken (accepted); a node used after it was put in, put in twice, put in itself, put through an ended handle, or ended twice (refused) |
 | `basics.core` | Liveness, disjoint fields, strong update, moves, loops with a loan carried across the back edge |
 
 The checker takes about 10 ms on the whole corpus (`time ./.lake/build/bin/witchy-borrowck

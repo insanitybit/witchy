@@ -1027,16 +1027,25 @@ theorem isLive_freeAll : ∀ {la : List Nat} {m : Mem} {b : Nat}, b ∈ la → i
 theorem HeapInv.freeAll {m : Mem} (h : HeapInv m) (la : List Nat) : HeapInv (Sem.freeAll m la) := by
   obtain ⟨f1, -, -, f4, f5, -⟩ := freeAll_spec la m
   refine h.of_cells (by rw [f1]; exact Deact.refl _) (by rw [f4]; exact TokEqv.rfl') (fun _ rp _ hl => ?_)
-    fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ => ⟨cellAt_freeAll _ _ _, Or.inl (cellAt_freeAll _ _ _)⟩
+    fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => ⟨cellAt_freeAll _ _ _, Or.inl (cellAt_freeAll _ _ _)⟩
   by_cases hb : rp.addr.aid ∈ la
   · rw [isLive_freeAll hb] at hl; cases hl
   · unfold isLive at hl ⊢; rw [f5 _ hb] at hl; exact hl
+
+/-- What holds cells after a frame's storage is freed held them before, off that storage. -/
+theorem holds_freeAll {fr2 : Frame} {stk : List SFrame} {m2 : Mem} (hlas : (allLa fr2 stk).Nodup) {aid : Nat}
+    (h : Holds (keepLa stk) (Sem.freeAll m2 fr2.la) aid) : aid ∉ fr2.la ∧ Holds (allLa fr2 stk) m2 aid := by
+  obtain ⟨-, -, -, -, f5, -⟩ := freeAll_spec fr2.la m2
+  rcases h with hK | hl
+  · exact ⟨fun hin => nodup_append_disj hlas hin hK, Or.inl (List.mem_append_right _ hK)⟩
+  · have hn : aid ∉ fr2.la := fun hin => by rw [isLive_freeAll hin] at hl; cases hl
+    exact ⟨hn, Or.inr (by unfold isLive at hl ⊢; rw [f5 _ hn] at hl; exact hl)⟩
 
 theorem TokInv.freeAll {fr2 : Frame} {stk : List SFrame} {m2 : Mem} (h : TokInv (allLa fr2 stk) m2)
     (hlas : (allLa fr2 stk).Nodup) : TokInv (keepLa stk) (freeAll m2 fr2.la) := by
   obtain ⟨f1, f2, f3, f4, f5, f6⟩ := freeAll_spec fr2.la m2
   have hnot : ∀ b ∈ keepLa stk, b ∉ fr2.la := fun b hb hin => nodup_append_disj hlas hin hb
-  refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, by rw [f4]; exact h.ivl, h.heap.of fun b hb hl => ?_,
+  refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, by rw [f4]; exact h.ivl, h.heap.of (TokMap.of_eq f4) fun b hb hl => ?_,
     h.counts.of (fun t r hl => ⟨r, by rw [f4] at hl; exact hl, TokEqv.refl r⟩)
       fun t r hl _ => f5 _ fun hin => (h.aid t r hl.1 hl.2).2 (List.mem_append_left _ hin)⟩
   rotate_right
@@ -1046,8 +1055,9 @@ theorem TokInv.freeAll {fr2 : Frame} {stk : List SFrame} {m2 : Mem} (h : TokInv 
       · exact hnf h'
       · exact hb h', f5 b hnf⟩
   · intro aid hK al hal w hw
-    rw [f5 aid (hnot aid hK)] at hal
-    rw [f4]; exact h.homes aid (List.mem_append_right _ hK) al hal w hw
+    obtain ⟨hn, hK⟩ := holds_freeAll hlas hK
+    rw [f5 aid hn] at hal
+    rw [f4]; exact h.homes aid hK al hal w hw
   · intro t ht; rw [f4]; rw [freeAll_nextT] at ht; exact h.fresh t ht
   · intro t r h1 h2
     rw [f4] at h1
@@ -1065,13 +1075,14 @@ theorem Flight.freeAll {fr2 : Frame} {stk : List SFrame} {m2 : Mem} {ts : List N
     (h : Flight (allLa fr2 stk) m2 ts) (hlas : (allLa fr2 stk).Nodup) :
     Flight (keepLa stk) (freeAll m2 fr2.la) ts := by
   obtain ⟨-, -, -, -, f5, -⟩ := freeAll_spec fr2.la m2
-  refine ⟨h.1, fun t ht ⟨aid, hK, al, hal, w, hw, htw⟩ => h.2 t ht ⟨aid, List.mem_append_right _ hK, al, ?_, w, hw, htw⟩⟩
-  rw [← f5 aid (fun hin => nodup_append_disj hlas hin hK)]; exact hal
+  refine ⟨h.1, fun t ht ⟨aid, hK, al, hal, w, hw, htw⟩ => ?_⟩
+  obtain ⟨hn, hK⟩ := holds_freeAll hlas hK
+  exact h.2 t ht ⟨aid, hK, al, by rw [← f5 aid hn]; exact hal, w, hw, htw⟩
 
 theorem TokInv.perm {K K' : List Nat} {m : Mem} (h : TokInv K m) (hK : ∀ b, b ∈ K' ↔ b ∈ K) : TokInv K' m :=
-  ⟨⟨fun aid ha => h.homes aid ((hK aid).mp ha), h.fresh,
+  ⟨⟨fun aid ha => h.homes aid (ha.imp (hK aid).mp id), h.fresh,
    fun t r h1 h2 => ⟨(h.aid t r h1 h2).1, fun hin => (h.aid t r h1 h2).2 ((hK _).mp hin)⟩, h.live, h.uniq⟩, h.ivl,
-   h.heap.of fun b hb _ => ⟨fun hin => hb ((hK b).mpr hin), rfl⟩, h.counts⟩
+   h.heap.of (TokMap.refl _) fun b hb _ => ⟨fun hin => hb ((hK b).mpr hin), rfl⟩, h.counts⟩
 
 /-- A new local's storage, holding a value in flight. -/
 theorem TokInv.newLocal {K : List Nat} {m : Mem} {v : Val} {vs : List Val} (h : TokInv K m)
@@ -1088,8 +1099,13 @@ theorem TokInv.newLocal {K : List Nat} {m : Mem} {v : Val} {vs : List Val} (h : 
     intro aid; simp [setHomes, newAlloc, upd]
   have htk : (setHomes (newAlloc m [v]).1 v m.nextA).toks = (setHomes m v m.nextA).toks := rfl
   have hnd := List.nodup_append.mp hfl.1
+  have hho : ∀ aid, aid ≠ m.nextA → Holds (m.nextA :: K) (setHomes (newAlloc m [v]).1 v m.nextA) aid → Holds K m aid := by
+    intro aid hne hK
+    rcases hK with hK | hl
+    · exact Or.inl ((List.mem_cons.mp hK).resolve_left hne)
+    · exact Or.inr (by simpa [isLive, hal, hne] using hl)
   refine ⟨⟨⟨?_, ?_, ?_, ?_, ?_⟩, by rw [htk]; exact h.ivl.setHomes v m.nextA,
-    h.heap.of fun b hb _ => ⟨fun hin => hb (List.mem_cons_of_mem _ hin), by
+    h.heap.of (TokMap.setHomes m v m.nextA) fun b hb _ => ⟨fun hin => hb (List.mem_cons_of_mem _ hin), by
       rw [hal]; simp [show b ≠ m.nextA from fun he => hb (he ▸ List.mem_cons_self)]⟩,
     h.counts.of (fun t r' hl => by rw [htk] at hl; exact live_setHomes hl) fun t r hl _ => by
       rw [hal]; simp [show r.aid ≠ m.nextA by have := (h.aid t r hl.1 hl.2).1; omega]⟩, ⟨hnd.2.1, ?_⟩, ?_, ?_⟩
@@ -1104,10 +1120,7 @@ theorem TokInv.newLocal {K : List Nat} {m : Mem} {v : Val} {vs : List Val} (h : 
       obtain ⟨r, hr, hra⟩ := hex t (List.mem_append_left _ ht)
       exact ⟨{ r with home := m.nextA }, by rw [setHomes_toks_eq]; simp [hr, ht], rfl, hra⟩
     · rename_i hne
-      have hK0 : aid ∈ K := by
-        rcases List.mem_cons.mp hK with h | h
-        · exact absurd h hne
-        · exact h
+      have hK0 := hho aid hne hK
       obtain ⟨hnd0, hall⟩ := h.homes aid hK0 al hal' w hw
       refine ⟨hnd0, fun t ht => ?_⟩
       have htv : t ∉ v.toks := fun htv => hfl.2 t (List.mem_append_left _ htv) ⟨aid, hK0, al, hal', w, hw, ht⟩
@@ -1145,10 +1158,7 @@ theorem TokInv.newLocal {K : List Nat} {m : Mem} {v : Val} {vs : List Val} (h : 
       simp at hw; subst hw
       exact hnd.2.2 t htw t ht rfl
     · rename_i hne
-      have hK0 : aid ∈ K := by
-        rcases List.mem_cons.mp hK with h | h
-        · exact absurd h hne
-        · exact h
+      have hK0 := hho aid hne hK
       exact hfl.2 t (List.mem_append_right _ ht) ⟨aid, hK0, al, hal', w, hw, htw⟩
   · intro t ht
     obtain ⟨r, hr, hra⟩ := hex t (List.mem_append_right _ ht)
@@ -1462,7 +1472,7 @@ theorem entry_inv {P : Program} {fd : FnDecl} {body : Stmt} {stk : List SFrame} 
     have hcl : ∀ b : Addr, b.aid < m.nextA → cellAt (allocLocals m vals).1 b = cellAt m b := fun b hb => by
       simp only [cellAt, h6 _ (Or.inl hb)]
     refine hpre.hinv.of_cells (by rw [h3]; exact Deact.refl _) (allocLocals_eqv vals m)
-      (fun q rq hq hl => ?_) fun d rd q rq _ h1 _ h3' _ _ _ _ _ _ => ?_
+      (fun q rq hq hl => ?_) fun d rd q rq _ h1 _ h3' _ _ _ _ _ _ _ => ?_
     · rw [h3] at hq
       unfold isLive at hl ⊢; rw [h6 _ (Or.inl (hG.aid_lt q rq hq))] at hl; exact hl
     · rw [h3] at h1 h3'

@@ -54,10 +54,15 @@ theorem setCell_toks {a : Addr} {v old nv : Val}
     · exact Or.inl (by rw [toks_con]; exact h)
     · exact Or.inr (by rw [toks_lf, h]; simp)
 
+theorem Holds_setCell {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (hs : setCell m a v = some m2)
+    {aid : Nat} : Holds K m2 aid ↔ Holds K m aid := by
+  simp only [Holds, isLive_setCell hs]
+
 theorem InCells_setCell {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (hs : setCell m a v = some m2)
     {t : Nat} (h : InCells K m2 t) : InCells K m t ∨ t ∈ v.toks := by
-  obtain ⟨al, old, nv, hal, hold, rfl, hnv⟩ := setCell_some hs
   obtain ⟨aid, hK, al', hal', w, hw, ht⟩ := h
+  rw [Holds_setCell hs] at hK
+  obtain ⟨al, old, nv, hal, hold, rfl, hnv⟩ := setCell_some hs
   by_cases ha : aid = a.aid
   · subst ha
     simp only [upd_same, Option.some.injEq] at hal'
@@ -78,6 +83,7 @@ theorem isLive_upd {m : Mem} {aid b : Nat} {al : Alloc} (h : b ≠ aid) :
 theorem TokInv.setCell {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokInv K m)
     (hK : a.aid ∈ K) (hs : setCell m a v = some m2)
     (hv : a.fld = none → HomeOK m.toks a.aid v) (hv' : a.fld ≠ none → v.toks = []) : TokInv K m2 := by
+  have hho := fun aid => Holds_setCell (K := K) hs (aid := aid)
   obtain ⟨al, old, nv, hal, hold, rfl, hnv⟩ := setCell_some hs
   have hnew : HomeOK m.toks a.aid nv := by
     rcases hnv with ⟨hf, rfl⟩ | ⟨i, tg, fs, x, hf, rfl, rfl, hi, rfl⟩
@@ -88,34 +94,37 @@ theorem TokInv.setCell {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : Tok
         cases h : tokOf x <;> simp_all
       have hsub : List.Sublist (Val.con tg (fs.set i x)).toks (Val.con tg fs).toks := by
         rw [toks_con, toks_con]; exact filterMap_set_sublist tokOf hx fs i
-      obtain ⟨hnd, hall⟩ := h.homes _ hK al hal _ (List.mem_of_getElem? hold)
+      obtain ⟨hnd, hall⟩ := h.homes _ (Or.inl hK) al hal _ (List.mem_of_getElem? hold)
       exact ⟨hnd.sublist hsub, fun t ht => hall t (hsub.subset ht)⟩
   have hne : ∀ t r, m.toks t = some r → r.alive = true → r.aid ≠ a.aid :=
     fun t r h1 h2 he => (h.aid t r h1 h2).2 (he ▸ hK)
-  refine ⟨⟨?_, h.fresh, h.aid, ?_, h.uniq⟩, h.ivl, h.heap.of fun b hb hl => ?_,
+  refine ⟨⟨?_, h.fresh, h.aid, ?_, h.uniq⟩, h.ivl, h.heap.of (TokMap.refl _) fun b hb hl => ?_,
     h.counts.of (fun t r hl => ⟨r, hl, TokEqv.refl r⟩) fun t r hl _ => upd_other _ _ (hne t r hl.1 hl.2)⟩
   rotate_right
   · have hne : b ≠ a.aid := fun he => hb (he ▸ hK)
     refine ⟨hb, ?_⟩; show upd m.allocs a.aid _ b = _; simp [upd, hne]
   · intro aid hK' al' hal' w hw
+    rw [hho] at hK'
     by_cases ha : aid = a.aid
     · subst ha
       simp only [upd_same, Option.some.injEq] at hal'
       subst hal'
       rcases List.mem_or_eq_of_mem_set hw with hw | rfl
-      · exact h.homes _ hK al hal w hw
+      · exact h.homes _ hK' al hal w hw
       · exact hnew
     · simp only [upd_other _ _ ha] at hal'
       exact h.homes aid hK' al' hal' w hw
   · intro t r h1 h2 h3
     rw [isLive_upd (hne t r h1 h2)]; exact h.live t r h1 h2 h3
 
-/-- A write of a number or an uninitialized value to a whole heap cell that keeps the counts. -/
-theorem TokInv.setCell_heap' {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokInv K m)
-    (hK : a.aid ∉ K) (hfa : a.fld = none) (hs : Sem.setCell m a v = some m2)
-    (hv : v = .uninit ∨ ∃ n, v = .lf (.int n))
+/-- A write to a whole heap cell that keeps the counts, of a value a heap cell may hold whose
+tokens are homed there. -/
+theorem TokInv.setCell_heapV {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokInv K m)
+    (hK : a.aid ∉ K) (hfa : a.fld = none) (hs : Sem.setCell m a v = some m2) (hh : HomeOK m.toks a.aid v)
+    (hv : v = .uninit ∨ (∃ n, v = .lf (.int n)) ∨ NodeIn m.toks a.aid v)
     (hcn : Counts m2) : TokInv K m2 := by
   have hlv := isLive_setCell hs
+  have hho := fun aid => Holds_setCell (K := K) hs (aid := aid)
   obtain ⟨al, old, nv, hal, hold, rfl, hnv⟩ := setCell_some hs
   have hnv' : nv = v := by
     rcases hnv with ⟨-, h⟩ | ⟨i, _, _, _, h, -⟩
@@ -124,9 +133,16 @@ theorem TokInv.setCell_heap' {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h
   subst hnv'
   refine ⟨⟨?_, h.fresh, h.aid, fun t r h1 h2 h3 => by rw [hlv]; exact h.live t r h1 h2 h3, h.uniq⟩, h.ivl, ?_, hcn⟩
   · intro aid hK' al' hal' w hw
-    have ha : aid ≠ a.aid := fun he => hK (he ▸ hK')
-    simp only [upd_other _ _ ha] at hal'
-    exact h.homes aid hK' al' hal' w hw
+    rw [hho] at hK'
+    by_cases ha : aid = a.aid
+    · subst ha
+      simp only [upd_same, Option.some.injEq] at hal'
+      subst hal'
+      rcases List.mem_or_eq_of_mem_set hw with hw | rfl
+      · exact h.homes _ hK' al hal w hw
+      · exact hh
+    · simp only [upd_other _ _ ha] at hal'
+      exact h.homes aid hK' al' hal' w hw
   · intro aid hK' hl al' hal' w hw
     rw [hlv] at hl
     by_cases ha : aid = a.aid
@@ -139,12 +155,19 @@ theorem TokInv.setCell_heap' {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h
     · simp only [upd_other _ _ ha] at hal'
       exact h.heap aid hK' hl al' hal' w hw
 
+/-- A write of a number or an uninitialized value to a whole heap cell that keeps the counts. -/
+theorem TokInv.setCell_heap' {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokInv K m)
+    (hK : a.aid ∉ K) (hfa : a.fld = none) (hs : Sem.setCell m a v = some m2)
+    (hv : v = .uninit ∨ ∃ n, v = .lf (.int n)) (hcn : Counts m2) : TokInv K m2 :=
+  h.setCell_heapV hK hfa hs (by rcases hv with rfl | ⟨n, rfl⟩ <;>
+    exact ⟨by simp [Val.toks], fun t ht => by simp [Val.toks] at ht⟩) (hv.imp id Or.inl) hcn
+
 /-- A write of a number or an uninitialized value to a whole heap cell, not of a counted
 allocation. -/
 theorem TokInv.setCell_heap {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokInv K m)
     (hK : a.aid ∉ K) (hfa : a.fld = none) (hs : Sem.setCell m a v = some m2)
     (hv : v = .uninit ∨ ∃ n, v = .lf (.int n))
-    (hnc : ∀ t r, Live m.toks t r → r.kind = .counted → r.aid ≠ a.aid) : TokInv K m2 := by
+    (hnc : ∀ t r, Live m.toks t r → Handle r.kind → r.aid ≠ a.aid) : TokInv K m2 := by
   refine h.setCell_heap' hK hfa hs hv ?_
   obtain ⟨al, old, nv, -, -, rfl, -⟩ := setCell_some hs
   exact h.counts.of (fun t r hl => ⟨r, hl, TokEqv.refl r⟩) fun t r hl hk => upd_other _ _ (hnc t r hl hk)
@@ -162,12 +185,22 @@ theorem setHomes_toks_eq (m : Mem) (v : Val) (aid t : Nat) :
   | none => rfl
   | some r => by_cases ht : t ∈ v.toks <;> simp [ht]
 
+theorem TokMap.setHomes (m : Mem) (v : Val) (aid : Nat) : TokMap m.toks (setHomes m v aid).toks := by
+  refine ⟨fun t r' hl => ?_, fun t r h => ⟨_, by rw [setHomes_toks_eq, h]; rfl, by split <;> rfl⟩⟩
+  obtain ⟨h1, h2⟩ := hl
+  rw [setHomes_toks_eq] at h1
+  cases hm : m.toks t with
+  | none => rw [hm] at h1; cases h1
+  | some r =>
+    rw [hm] at h1; simp only [Option.map_some, Option.some.injEq] at h1; subst h1
+    refine ⟨r, ⟨hm, ?_⟩, ?_⟩ <;> split at h2 <;> simp_all [TokEqv]
+
 theorem HeapInv.setHomes {m : Mem} (h : HeapInv m) (v : Val) (aid : Nat) : HeapInv (setHomes m v aid) :=
   h.of_cells (Deact.refl _) (fun t tr hl => by
       refine ⟨if v.toks.contains t then { tr with home := aid } else tr, ?_, ?_⟩
       · unfold Live; rw [setHomes_toks_eq, hl.1]; split <;> simp [hl.2]
       · split <;> exact ⟨rfl, rfl, rfl, rfl⟩)
-    (fun _ _ _ hb => hb) fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ => ⟨rfl, Or.inl rfl⟩
+    (fun _ _ _ hb => hb) fun _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ => ⟨rfl, Or.inl rfl⟩
 
 theorem setHomes_toks_some {m : Mem} {v : Val} {aid t : Nat} {r' : TokR}
     (h : (setHomes m v aid).toks t = some r') :
@@ -210,6 +243,7 @@ theorem Ivl.setHomes {m : Mem} (h : Ivl m.toks) (v : Val) (aid : Nat) : Ivl (set
 theorem TokInv.store {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokInv K m)
     (hK : a.aid ∈ K) (hf : a.fld = none) (hs : Sem.setCell m a v = some m2) (hfl : Flight K m v.toks)
     (hex : ∀ t ∈ v.toks, ∃ r, m.toks t = some r ∧ r.alive = true) : TokInv K (setHomes m2 v a.aid) := by
+  have hho := fun aid => Holds_setCell (K := K) hs (aid := aid)
   obtain ⟨al, old, nv, hal, hold, rfl, hnv⟩ := setCell_some hs
   have hnv' : nv = v := by
     rcases hnv with ⟨-, h⟩ | ⟨i, _, _, _, h, -⟩
@@ -218,8 +252,8 @@ theorem TokInv.store {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokIn
   subst hnv'
   have hne : ∀ t r, m.toks t = some r → r.alive = true → r.aid ≠ a.aid :=
     fun t r h1 h2 he => (h.aid t r h1 h2).2 (he ▸ hK)
-  -- a token of a cell of `K` is not in flight
-  have hold_home : ∀ aid ∈ K, ∀ al', m.allocs aid = some al' → ∀ w ∈ al'.cells,
+  -- a token of a cell is not in flight
+  have hold_home : ∀ aid, Holds K m aid → ∀ al', m.allocs aid = some al' → ∀ w ∈ al'.cells,
       HomeOK (setHomes m nv a.aid).toks aid w := by
     intro aid hK' al' hal' w hw
     obtain ⟨hnd, hall⟩ := h.homes aid hK' al' hal' w hw
@@ -229,7 +263,7 @@ theorem TokInv.store {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokIn
     refine ⟨r, ?_, hh⟩
     rw [setHomes_toks_eq]; simp [hr, htv]
   refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, Ivl.setHomes (m := { m with allocs := _ }) h.ivl _ _,
-    h.heap.of fun b hb hl => ?_, h.counts.of (fun t r' hl => ?_)
+    h.heap.of (TokMap.setHomes { m with allocs := _ } _ _) fun b hb hl => ?_, h.counts.of (fun t r' hl => ?_)
       fun t r hl _ => upd_other _ _ (hne t r hl.1 hl.2)⟩
   rotate_right 2
   · have hne : b ≠ a.aid := fun he => hb (he ▸ hK)
@@ -237,12 +271,13 @@ theorem TokInv.store {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} (h : TokIn
   · exact live_setHomes (m := { m with allocs := _ }) hl
   · intro aid hK' al' hal' w hw
     simp only [setHomes_allocs] at hal'
+    replace hK' := (hho aid).mp hK'
     by_cases ha : aid = a.aid
     · subst ha
       simp only [upd_same, Option.some.injEq] at hal'
       subst hal'
       rcases List.mem_or_eq_of_mem_set hw with hw | rfl
-      · exact hold_home _ hK al hal w hw
+      · exact hold_home _ hK' al hal w hw
       · refine ⟨hfl.1, fun t ht => ?_⟩
         obtain ⟨r, hr, hal⟩ := hex t ht
         exact ⟨{ r with home := a.aid }, by rw [setHomes_toks_eq]; simp [hr, ht], rfl, hal⟩
@@ -277,7 +312,7 @@ theorem TokMove.nil {K : List Nat} {m : Mem} : TokMove K m m [] :=
   ⟨fun _ h => h, ⟨List.nodup_nil, fun _ h => by cases h⟩, fun _ h => by cases h⟩
 
 theorem TokMove.congr {K : List Nat} {m m1 : Mem} (ha : m1.allocs = m.allocs) : TokMove K m m1 [] :=
-  ⟨fun t ⟨aid, hK, al, hal, w, hw, ht⟩ => ⟨aid, hK, al, by rw [← ha]; exact hal, w, hw, ht⟩,
+  ⟨fun t ⟨aid, hK, al, hal, w, hw, ht⟩ => ⟨aid, hK.of_live fun hl => by simpa [isLive, ha] using hl, al, by rw [← ha]; exact hal, w, hw, ht⟩,
    ⟨List.nodup_nil, fun _ h => by cases h⟩, fun _ h => by cases h⟩
 
 theorem TokMove.append {K : List Nat} {m m1 m2 : Mem} {ts us : List Nat} (h1 : TokMove K m m1 ts)
@@ -441,16 +476,18 @@ end
 theorem TokMove.take {K : List Nat} {m m2 : Mem} {a : Addr} {v : Val} {live : Bool} (h : TokInv K m)
     (hK : a.aid ∈ K) (hal : m.allocs a.aid = some { live, cells := [v] }) (hi : a.idx = 0)
     (hs : Sem.setCell m a .uninit = some m2) : TokMove K m m2 v.toks := by
-  have hv : HomeOK m.toks a.aid v := h.homes _ hK _ hal v (by simp)
+  have hho := fun aid => Holds_setCell (K := K) hs (aid := aid)
+  have hv : HomeOK m.toks a.aid v := h.homes _ (Or.inl hK) _ hal v (by simp)
   have hback : ∀ t, InCells K m2 t → InCells K m t := by
     intro t ht
     rcases InCells_setCell hs ht with h | h
     · exact h
     · simp [Val.toks] at h
-  refine ⟨hback, ⟨hv.1, fun t ht hc => ?_⟩, fun t ht => ⟨_, hK, _, hal, v, by simp, ht⟩⟩
+  refine ⟨hback, ⟨hv.1, fun t ht hc => ?_⟩, fun t ht => ⟨_, Or.inl hK, _, hal, v, by simp, ht⟩⟩
   obtain ⟨al, old, nv, hal', hold, rfl, hnv⟩ := setCell_some hs
   rw [hal] at hal'; cases hal'
   obtain ⟨aid, hK', al', hal2, w, hw, htw⟩ := hc
+  rw [hho] at hK'
   by_cases ha : aid = a.aid
   · subst ha
     simp only [upd_same, Option.some.injEq] at hal2
