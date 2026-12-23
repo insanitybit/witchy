@@ -1,0 +1,10 @@
+// What a handle lends ends with it: another handle may end next, and free the value.
+import counted
+
+fn bad(handle: Rc<U64>) -> U64:
+    let value = handle.get()
+    let last = handle.end()
+    return *value
+
+fn main():
+    return

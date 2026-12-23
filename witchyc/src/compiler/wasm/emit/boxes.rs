@@ -246,6 +246,40 @@ impl Emitter<'_> {
             }
             return;
         }
+        // An `Rc<T>`'s handles (library/wasm-counted.wy): the count is the record's first cell.
+        if matches!(op, BoxOp::CountedShare | BoxOp::CountedEnd) {
+            let address = if op == BoxOp::CountedShare {
+                self.box_word(out, op, &args[0])
+            } else {
+                self.expr(out, &args[0]);
+                let address = self.temporary(Ty::U64);
+                indexed(out, 0x21, address);
+                address
+            };
+            let count = self.layouts.cells(element).expect("counted cells")[0];
+            debug_assert_eq!(count.slot, 0);
+            let left = self.temporary(Ty::U64);
+            Self::heap_address(out, address, count.byte_offset);
+            Self::memory(out, count.ty, false);
+            out.push(0x42);
+            signed(out, if op == BoxOp::CountedShare { 1 } else { -1 });
+            out.push(0x7c);
+            indexed(out, 0x21, left);
+            Self::heap_address(out, address, count.byte_offset);
+            get(out, left);
+            Self::memory(out, count.ty, true);
+            if op == BoxOp::CountedShare {
+                get(out, address);
+            } else {
+                // `Result<Box<_>, ()>` is its box alone, zero for `Err(())`.
+                debug_assert_eq!(self.layouts.flat(result).len(), 1);
+                out.extend([0x42, 0]);
+                get(out, address);
+                get(out, left);
+                out.extend([0x50, 0x45, 0x1b]); // others are left: no box
+            }
+            return;
+        }
         let address = self.box_word(out, op, &args[0]);
         if op == BoxOp::IntoInner {
             Self::load_cells(out, &self.layouts.cells(element).expect("box cells"), &self.layouts.guards(element), address, None);

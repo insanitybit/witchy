@@ -1,0 +1,43 @@
+// The handles of one `Rc`: each reads the same value, a change made through one is seen through
+// the others, and the last one ended gives the value back.
+import counted
+import console
+import interior
+
+type Seat:
+    number: U64
+    taken: Cell<U64>
+
+impl Discard for Seat:
+    fn discard(self: Seat):
+        let Seat(number, taken) = self
+
+fn read(handle: &Rc<Seat>) -> U64:
+    let seat = handle.get()
+    return seat.number * 100 + seat.taken.get()
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let Ok(first): Rc<Seat> = counted(&allocator, Seat(7, Cell.new(0))) else Err(back):
+        return
+    let second = first.share()
+    let third = second.share()
+    second.get().taken.set(5)
+    out.print_int(read(&first))
+    // Ended in an order other than they were made.
+    match first.end():
+        Some(seat):
+            out.print_int(1)
+        None:
+            out.print_int(0)
+    third.get().taken.set(read(&second) - 700 + 1)
+    out.print_int(read(&second))
+    match third.end():
+        Some(seat):
+            out.print_int(1)
+        None:
+            out.print_int(0)
+    match second.end():
+        Some(seat):
+            out.print_int(seat.number * 100 + seat.taken.get())
+        None:
+            out.print_int(0)

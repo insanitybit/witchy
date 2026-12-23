@@ -346,11 +346,11 @@ fn only_takes_apart(body: &[a::Statement]) -> bool {
     })
 }
 /// The memory primitives that change a value through a shared reference to it: `Cell<T>`'s
-/// `cell_set` and `cell_replace`, `GhostCell<G, T>`'s `ghost_mut`, a pool's `claim` and `pool_add`, an arena's
+/// `cell_set` and `cell_replace`, `Rc<T>`'s `counted_share`, `GhostCell<G, T>`'s `ghost_mut`, a pool's `claim` and `pool_add`, an arena's
 /// `chunk_push` and `chunk_claim`, and `box_from_word`, which makes an owner of what an
 /// address names (`Shared<T>`'s `update`). A pool and an arena's chunks are such values
 /// themselves (`GhostPool<T>`, `GhostChunks<H>`).
-pub(super) const CHANGES_THROUGH_SHARED: [&str; 8] = ["cell_set", "cell_replace", "ghost_mut", "claim", "pool_add", "chunk_push", "chunk_claim", "box_from_word"];
+pub(super) const CHANGES_THROUGH_SHARED: [&str; 9] = ["cell_set", "cell_replace", "counted_share", "ghost_mut", "claim", "pool_add", "chunk_push", "chunk_claim", "box_from_word"];
 /// The sealed records whose own file changes a value of them through a shared reference: a
 /// function given one `&` (`self: &Cell<T>`) whose body calls one of `CHANGES_THROUGH_SHARED`.
 /// Such a type is invariant in every parameter it has (Rust's `UnsafeCell<T>`), and so is any

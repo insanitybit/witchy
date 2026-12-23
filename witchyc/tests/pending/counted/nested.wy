@@ -1,0 +1,52 @@
+// Values are disposed of once, by the last handle, and a handle inside another's value is
+// ended with it. Each `Noted` adds one to a count when it is disposed of.
+import counted
+import console
+import interior
+
+type Gone:
+    count: Cell<U64>
+
+impl Discard for Gone:
+    fn discard(self: Gone):
+        return
+
+type Noted:
+    gone: Rc<Gone>
+    inner: Option<Rc<Noted>>
+    room: [U64; 32]
+
+impl Discard for Noted:
+    fn discard(self: Noted):
+        let Noted(gone, inner, room) = self
+        gone.get().count.set(gone.get().count.get() + 1)
+        gone.discard()
+        if let Some(held) = inner:
+            held.discard()
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let Ok(gone): Rc<Gone> = counted(&allocator, Gone(Cell.new(0))) else Err(back):
+        return
+    let Ok(leaf): Rc<Noted> = counted(&allocator, Noted(gone.share(), None, [0; 32])) else Err(back):
+        return
+    let kept = leaf.share()
+    let Ok(root): Rc<Noted> = counted(&allocator, Noted(gone.share(), Some(leaf), [0; 32])) else Err(back):
+        return
+    let other = root.share()
+    root.discard()
+    out.print_int(gone.get().count.get())
+    other.discard()
+    out.print_int(gone.get().count.get())
+    kept.discard()
+    out.print_int(gone.get().count.get())
+    // Memory is given back: more allocations in turn than a small heap could hold at once.
+    let mut round = 0
+    while round < 500:
+        let Ok(one): Rc<Noted> = counted(&allocator, Noted(gone.share(), None, [0; 32])) else Err(back):
+            out.print_int(999)
+            return
+        let two = one.share()
+        one.discard()
+        two.discard()
+        round += 1
+    out.print_int(gone.get().count.get())

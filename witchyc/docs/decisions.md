@@ -11331,3 +11331,17 @@ separate obligations.
   model refused that body for its types, and the comparison reported a disagreement.
 - **Decision:** the field is `slot~`. Such a body is outside the model, as it already was for a field
   of any other name. Compiled programs are not affected.
+
+## `Rc<T>`: a counted owner for the library (2026-12-22)
+
+- **Context:** the ends of a channel share one allocation. Each kept its address as a word and made
+  a `Box` of it at every use, trusted to name a live box.
+- **Decision:** `Rc<T>` (`library/wasm-counted.wy`) is a `Box` of a count and a value. Two
+  operations, `memory.counted_share` and `memory.counted_end`, change the count and the number of
+  handles together, so neither changes alone. Layout, storage and disposal are a box's.
+- **Rejected:** an erased share token in each handle. Tokens are not stored in memory or given as a
+  generic `T`, and this one would only ever travel with its pointer.
+- **Leaks:** handles that hold each other are never freed. It is safe: `T` is `'static` and
+  `Discard`. A channel sent its own receiver already did this.
+- **Private for now:** `counted` is `pub sealed fn` until channels use it and are measured. The
+  fixtures that make an `Rc` wait in `tests/pending/counted`.

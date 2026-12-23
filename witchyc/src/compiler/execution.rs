@@ -302,6 +302,10 @@ impl Visit for Local<'_> {
                     self.add("read heap", "replace");
                     self.add("write heap", "replace");
                 }
+                B::CountedShare | B::CountedEnd => {
+                    self.add("read heap", format!("{op:?}"));
+                    self.add("write heap", format!("{op:?}"));
+                }
                 B::TokenTake => {
                     self.add("write heap", "take");
                     self.add("read heap", "take");

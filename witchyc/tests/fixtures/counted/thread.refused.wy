@@ -1,0 +1,8 @@
+// The count is a plain word, so a handle stays on its thread.
+import counted
+import thread_channel
+
+fn main(allocator: Allocator):
+    let Ok(pair): ThreadChannel<Rc<U64>> = ThreadChannel.new(&allocator, 1) else Err(why):
+        return
+    let ThreadChannel(a, b) = pair

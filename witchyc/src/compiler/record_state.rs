@@ -412,7 +412,7 @@ pub(super) fn has_unchecked_operations(body: &[Stmt]) -> bool {
 struct ProofOnlyNodes {
     storage: BTreeSet<usize>,
     utf8: bool,
-    /// A box turned into a word or taken back from one.
+    /// A box turned into a word or taken back from one, or a counted box's handle made or ended.
     words: bool,
     /// Every unsigned `+ - *`, and every statement that does one as it stores (`x += n`).
     arithmetic: BTreeSet<usize>,
@@ -426,7 +426,8 @@ fn proof_only_nodes(body: &[Stmt]) -> ProofOnlyNodes {
         }
         Value::Storage{receiver,index,value:payload,..}=>{value(receiver,out);value(index,out);if let Some(v)=payload{value(v,out);}out.storage.insert(e as *const Expr as usize);},
         Value::ProofUtf8(source) => { out.utf8 = true; value(source, out); },
-        Value::BoxOp(crate::compiler::operations::BoxOp::IntoWord | crate::compiler::operations::BoxOp::FromWord | crate::compiler::operations::BoxOp::AskToken | crate::compiler::operations::BoxOp::AddressOf, _, fs) => { out.words = true; for v in fs { value(v, out); } },
+        Value::BoxOp(crate::compiler::operations::BoxOp::IntoWord | crate::compiler::operations::BoxOp::FromWord | crate::compiler::operations::BoxOp::AskToken | crate::compiler::operations::BoxOp::AddressOf
+            | crate::compiler::operations::BoxOp::CountedShare | crate::compiler::operations::BoxOp::CountedEnd, _, fs) => { out.words = true; for v in fs { value(v, out); } },
         // A pause whose token is not masked (`memory.pause_forwarded`): the scheduler may write
         // where it says.
         Value::Pause(v) if !matches!(v.kind, Value::BoxOp(crate::compiler::operations::BoxOp::PauseToken | crate::compiler::operations::BoxOp::AskToken, _, _)) => { out.words = true; value(v, out); },

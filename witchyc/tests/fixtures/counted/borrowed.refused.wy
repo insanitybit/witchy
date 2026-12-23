@@ -1,0 +1,8 @@
+// Handles may outlive the call that made them, so what they hold borrows nothing.
+import counted
+
+fn bad<'a>(handle: &Rc<&'a U64>) -> Rc<&'a U64>:
+    return handle.share()
+
+fn main():
+    return

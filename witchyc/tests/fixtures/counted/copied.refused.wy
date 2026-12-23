@@ -1,0 +1,10 @@
+// A handle is an owner: a second one is made by `share`, which counts it.
+import counted
+
+fn bad(handle: Rc<U64>) -> Rc<U64>:
+    let other = handle
+    handle.discard()
+    return other
+
+fn main():
+    return

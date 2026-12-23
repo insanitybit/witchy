@@ -1,0 +1,1 @@
+memory.counted_share is `Rc<T>`'s own
