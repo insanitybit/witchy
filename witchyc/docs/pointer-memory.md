@@ -148,7 +148,7 @@ Two compiler operations do the counting. `memory.counted_share(&held)` adds one 
 
 Handles that hold each other are never freed. That is safe, and it is a leak. `T` is `'static` and `Discard`, so nothing in such a cycle borrows, and a group or scope, which must be drained, is not in one.
 
-Only the standard library can make one for now (`pub sealed fn counted`).
+Only the standard library can make one (`pub sealed fn counted`). A program whose values name each other uses an [arena](library-arena.md) with [ghost cells](library-ghost.md), or a [pool](library-pool.md).
 
 ## A box as a word
 
