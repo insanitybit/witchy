@@ -326,6 +326,14 @@ giving other modules permission to select a private trait. A projected
 owner still moves once and an opaque output still exposes only its
 declared interface.
 
+Take an [entry with two keys](../tests/fixtures/qualified-types/selected-alias-head.wy).
+`Alias<U64>` expands to `Entry<U64>` and `Arg<U64>` expands to `Bool`.
+After checking the bounds on both aliases, the read
+`(Alias<U64> as Row<Arg<U64>>).Key` selects `Row<Bool>`. Its key is
+a boolean. The key of `Row<U64>` is a number. Removing the
+[boolean implementation](../tests/fixtures/qualified-types/selected-alias-missing.refused.wy)
+makes that read fail even though the numeric one is available.
+
 ### Giving a lifetime to an associated type
 
 In this example each result borrows the field for the duration of a
@@ -373,6 +381,16 @@ is allowed. A [write before that read](../tests/fixtures/qualified-types/step-wr
 or [returning the loan as static](../tests/fixtures/qualified-types/step-static.refused.wy)
 is refused. A [unique reference](../tests/fixtures/qualified-types/step-unique.wy)
 also needs an output declaration that admits a value that cannot be copied.
+
+When two inputs have separate lifetimes, the result can borrow
+just one of them. In [this example](../tests/fixtures/qualified-types/borrowed-outer.wy)
+`pick` borrows its receiver. The call `reverse(&left, &right)`
+passes `right` as the receiver through two generic helpers. You
+can replace `left` before reading the result. Passing
+[the same variable twice](../tests/fixtures/qualified-types/borrowed-outer-aliased.refused.wy)
+would make that replacement invalidate the reference. It is also
+an error to [write between two reads](../tests/fixtures/qualified-types/borrowed-between.refused.wy)
+of the borrowed field. You can [write after its last use](../tests/fixtures/qualified-types/borrowed-last.wy).
 
 ### Equations on a constructed receiver
 

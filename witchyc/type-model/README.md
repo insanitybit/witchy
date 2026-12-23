@@ -830,8 +830,11 @@ The `carry-v1` comparison reads the generic function's equations and
 result and the concrete caller's substitutions, including a hidden
 key slot when the last equality was omitted. There are 32 acceptances
 and 280 refusals over both orders, two trait inputs, two keys, erased
-aliases and conflicting equations. Eleven altered transcripts check
-individual fields, forged acceptances, omission and duplication.
+aliases and conflicting equations. An alias that names a closed
+receiver with the wrong trait argument must give the missing
+implementation for that receiver and the other argument. Eleven
+altered transcripts check individual fields, forged acceptances,
+omission and duplication.
 
 The grid supplies normalized input equations and the concrete row
 implementation's output. It leaves source elaboration, validation of
@@ -1102,3 +1105,41 @@ and continuations, and relating them to the loan core and to either
 backend remain open. The existing nested origin comparison still uses
 the same 512 cases with its [runner](NestedOriginGrid.lean) kept
 separate so its definitions can be imported.
+
+## Borrowed fields through method arguments
+
+[LastRead](LastRead.lean) checks a finite continuation of reads
+and updates on one shared field. The check runs backwards from
+the last use. The interpreter runs forwards, recording invalidation
+even on a write of the same value. For an initialized field,
+`exact_execution` proves that acceptance gives the original value
+at every read and precisely the store obtained from all changes.
+A refusal gives a stuck read.
+
+[BorrowedMethod](BorrowedMethod.lean) selects an associated
+type in a supplied catalogue and checks a method returning a
+shared scalar field of one input. Formal origins are independent
+when checking the body. `instantiated` proves the lifetime in
+the result agrees with the source after substitution, including
+when two inputs become aliases. A list of forwarders can reorder
+and duplicate arguments. The body follows arguments in call order.
+The caller propagates the requirement in reverse. `sound` shows
+that the selected implementation supplies the promised field
+and the reads see its original value for every initial valuation.
+`changes_exact` and `stale` give the converse once the header,
+field type and body checks have passed.
+
+[BorrowedMethodGrid](BorrowedMethodGrid.lean) checks the 384
+`borrowed-method-v1` rows from the
+[Rust comparison](../src/compiler/traits_tests/borrowed_method.rs).
+Of these, 192 fail the signature, 96 the body and 32 a write.
+The 64 accepted rows identify the implementing method, field
+source, actual argument route and borrowed address. Eleven corrupt
+transcripts vary those fields, refusal stages, early and late writes,
+aliasing and row counts.
+
+This fragment assumes the elaborated interface and its connection
+to the scalar representation. It models a single borrowed result,
+initialized inputs, forwarding without effects and a linear sequence
+of events. Arbitrary method bodies, branching, mutable aliases,
+disposal obligations, extraction and code generation remain open.

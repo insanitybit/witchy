@@ -429,6 +429,33 @@ for mutation in receiver trait input reuse length missing ambiguous premise; do
     fi
     grep -q 'invalid closed projection transcript' "$dir/closed-refusal"
 done
+
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/LastRead.olean" witchyc/type-model/LastRead.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/BorrowedMethod.olean" witchyc/type-model/BorrowedMethod.lean
+t/test rust --incremental --lib compiler::traits_tests::borrowed_method::grid -- --ignored --exact --nocapture >"$dir/borrowed-test" || { tail -35 "$dir/borrowed-test"; exit 1; }
+grep '^borrowed-method-v1 ' "$dir/borrowed-test" >"$dir/borrowed-rust"
+test "$(wc -l <"$dir/borrowed-rust")" -eq 384
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/BorrowedMethodGrid.lean "$dir/borrowed-rust"
+sed '1s/write/ok Word.pick 0 01,01 0/' "$dir/borrowed-rust" >"$dir/borrowed-early"
+sed '2s/body/signature/' "$dir/borrowed-rust" >"$dir/borrowed-body"
+sed '3s/signature/body/' "$dir/borrowed-rust" >"$dir/borrowed-signature"
+sed '8s/Word.pick/Other.pick/' "$dir/borrowed-rust" >"$dir/borrowed-call"
+sed '8s/pick 1/pick 0/' "$dir/borrowed-rust" >"$dir/borrowed-donor"
+sed '9s/1$/0/' "$dir/borrowed-rust" >"$dir/borrowed-address"
+sed '168s/ok.*/write/' "$dir/borrowed-rust" >"$dir/borrowed-last"
+sed '193s/01,10,01/01,01,10/' "$dir/borrowed-rust" >"$dir/borrowed-forward"
+sed '209s/write/ok Word.pick 0 00,10,01 0/' "$dir/borrowed-rust" >"$dir/borrowed-alias"
+sed '1d' "$dir/borrowed-rust" >"$dir/borrowed-missing"
+sed '1p' "$dir/borrowed-rust" >"$dir/borrowed-duplicate"
+for mutation in early body signature call donor address last forward alias missing duplicate; do
+    if cmp -s "$dir/borrowed-rust" "$dir/borrowed-$mutation" ||
+        LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/BorrowedMethodGrid.lean "$dir/borrowed-$mutation" >"$dir/borrowed-refusal" 2>&1; then
+        echo "borrowed method $mutation mutation missing or accepted" >&2
+        exit 1
+    fi
+    grep -q 'invalid borrowed method transcript' "$dir/borrowed-refusal"
+done
+
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Inherited.olean" witchyc/type-model/Inherited.lean
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Forward.olean" witchyc/type-model/Forward.lean
 t/test rust --incremental --lib compiler::premises_tests::forwarded_grid -- --ignored --exact --nocapture >"$dir/forward-test" || { tail -24 "$dir/forward-test"; exit 1; }

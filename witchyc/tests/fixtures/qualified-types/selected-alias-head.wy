@@ -1,0 +1,27 @@
+import console
+trait Permit:
+    fn code(self: &Self) -> U64
+impl Permit for U64:
+    fn code(self: &U64) -> U64:
+        return *self
+trait Row<H>:
+    type Key
+    fn key(self: &Self) -> Self.Key
+type Entry<V>:
+    data: V
+impl Row<U64> for Entry<U64>:
+    type Key = U64
+    fn key(self: &Entry<U64>) -> U64:
+        return self.data
+impl Row<Bool> for Entry<U64>:
+    type Key = Bool
+    fn key(self: &Entry<U64>) -> Bool:
+        return true
+type Alias<A: Permit> = Entry<U64>
+type Arg<A: Permit> = Bool
+fn read() -> (Alias<U64> as Row<Arg<U64>>).Key:
+    return true
+fn main(c: Console<Write>):
+    let key: (Alias<U64> as Row<U64>).Key = 42
+    if read():
+        c.print_int(key)

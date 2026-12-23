@@ -1586,3 +1586,5 @@ mod closed_evidence;
 mod equation_scope;
 
 mod equation_use;
+
+mod borrowed_method;

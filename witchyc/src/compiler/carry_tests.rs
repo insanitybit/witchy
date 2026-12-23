@@ -75,18 +75,14 @@ fn main():
 ")
 }
 
-fn observe(source: &str) -> String {
-    let parsed = match super::parse(source) {
-        Ok(p) => p,
-        Err(e) if e.message.contains("no bound gives") && e.message.contains(" as Row<") => return "refuse".into(),
-        Err(e) => panic!("{}\n{source}", e.message),
-    };
+fn observe(source: &str, missing: Option<&str>) -> String {
+    let parsed = super::parse(source).unwrap_or_else(|e| panic!("{}\n{source}", e.message));
     let program = match super::check::program(&parsed) {
         Ok(p) => p,
         Err(e) if e.message.contains("does not implement `Permit`") ||
             e.message.contains("unknown type `Missing`") ||
             e.message.contains("as its `Key`") ||
-            (e.message.contains("no bound gives") && e.message.contains(" as Row<")) => return "refuse".into(),
+            missing == Some(e.message.as_ref()) => return "refuse".into(),
         Err(e) => panic!("{}\n{source}", e.message),
     };
     let names = parsed.declarations.iter().find_map(|d| match d {
@@ -123,7 +119,15 @@ fn carry_grid() {
                 for claim in 0..3 {
                     for reverse in [false, true] {
                         let source = source(head, key, shape, claim, reverse);
-                        let observed = observe(&source);
+                        // A closed qualified read checks the actual trait
+                        // application, including the normalized alias input.
+                        // Only the deliberately different head can be missing.
+                        let missing = (shape != 0 && (shape - 1) % 4 == 3).then(|| {
+                            let entry = ["U64", "Bool"][key];
+                            let other = ["U64", "Bool"][1 - head];
+                            format!("`Entry<{entry}>` does not implement `Row<{other}>`")
+                        });
+                        let observed = observe(&source, missing.as_deref());
                         println!("carry-v1 {head} {key} {shape} {claim} {reverse} {observed}");
                     }
                 }

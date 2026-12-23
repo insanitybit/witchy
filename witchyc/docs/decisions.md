@@ -11086,3 +11086,27 @@ decisions. The proofs assume their inputs, including who protects
 the returned address. General source extraction, method bodies,
 loan translation and backend behavior remain open. These rules
 change neither the blocking loan comparison nor program proof checks.
+
+## Compare field borrows through method calls (2026-12-22)
+
+The source of a returned reference has to satisfy the trait for
+independent inputs. Passing one variable twice cannot justify an
+implementation that returns the wrong field. At a call, follow the
+arguments through each forwarding function to determine which
+actual place to protect. An intervening replacement of that place
+invalidates the reference, even if the replacement has the same
+value. The protection ends after the last read.
+
+[BorrowedMethod](../type-model/BorrowedMethod.lean) checks a
+specific implementation body that returns a shared scalar field.
+[LastRead](../type-model/LastRead.lean) derives the protection
+condition for finite sequences of reads and updates. The offline
+comparison inspects instantiated calls as well as the selected
+trait contract. It leaves general method bodies, source translation,
+the loan model and both backends separate.
+
+For alias-qualified reads in the database example, a missing closed
+`Row` application must identify the concrete receiver and the missing
+argument. Check the original 312 decisions against the unchanged
+reference rules. Exercise both available applications with distinct
+result types in the [two-key fixture](../tests/fixtures/qualified-types/selected-alias-head.wy).

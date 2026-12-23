@@ -1,0 +1,18 @@
+import console
+trait Reader:
+    type Item<'s> where Self: 's
+    fn pick<'a, 'b>(self: &'a Self, other: &'b Self) -> Self.Item<'a>
+type Word:
+    field: U64
+impl Reader for Word:
+    type Item<'local> = &'local U64
+    fn pick<'x, 'y>(self: &'x Word, other: &'y Word) -> &'x U64:
+        return &other.field
+fn forward<'u, 'v, W: Reader>(p: &'u W, q: &'v W) -> W.Item<'u>:
+    return p.pick(q)
+fn main(c: Console<Write>):
+    let mut left = Word(42)
+    let mut right = Word(43)
+    let r = forward(&left, &right)
+    left = Word(0)
+    c.print_int(*r)
