@@ -1,1 +1,1 @@
-cannot exchange ownership of a box through an unchecked address
+memory.box_from_word is private to the standard library

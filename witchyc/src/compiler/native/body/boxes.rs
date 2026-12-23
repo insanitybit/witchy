@@ -45,6 +45,16 @@ impl Body<'_, '_> {
                 self.store_typed(address, element, &payload)?;
                 Ok(Vec::new())
             }
+            // Both operands are ready before the old value is read: making the new one may
+            // itself change the cell.
+            CellReplace => {
+                let address = self.one(&args[0])?;
+                let payload = self.abi_lanes(&args[1])?;
+                self.reads.clear();
+                let held = self.load_typed(address, element)?;
+                self.store_typed(address, element, &payload)?;
+                Ok(held)
+            }
             FreshPosition => unreachable!("handled before reading the element layout"),
             TryGrow => {
                 let grant = self.allocator_grant(&args[0])?;

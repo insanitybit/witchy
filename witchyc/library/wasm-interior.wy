@@ -4,19 +4,16 @@
 //     let next = Cell.new(0)
 //     next.set(next.get() + 1)
 //
-// `T` is copied, and `get`, `set` and `replace` move values in and out: no reference into a
-// cell is ever handed out, so changing it through `&` breaks no loan. `T` holds no reference
-// (`T: 'static`), so a cell is never given a reference that outlives what it borrows. A proof
+// `get` and `set` copy a value out and in. `replace` moves one in and the one held out, so it
+// takes any value, an owner included: the cell always holds exactly one. No reference into a
+// cell is ever handed out, so changing it through `&` breaks no loan. A cell is invariant in
+// `T`, so it is never given a reference that outlives what it borrows. A proof
 // knows nothing of a cell's value (`get` gives a number it has no facts about), except in a
 // function that holds an arena's chunks (docs/pointer-memory.md "An arena's chunks").
 pub sealed type Cell<T>:
     value: T
 
 impl<T: 'static> Cell<T>:
-    // A cell holding `value`.
-    pub fn new(value: T) -> Cell<T>:
-        return Cell(value)
-
     // A copy of the value.
     pub fn get(self: &Cell<T>) -> T:
         return memory.cell_get(self)
@@ -25,11 +22,14 @@ impl<T: 'static> Cell<T>:
     pub fn set(self: &Cell<T>, value: T):
         memory.cell_set(self, value)
 
+impl<T: Any> Cell<T>:
+    // A cell holding `value`.
+    pub fn new(value: T) -> Cell<T>:
+        return Cell(value)
+
     // The value becomes `value`; the one it was is given back.
     pub fn replace(self: &Cell<T>, value: T) -> T:
-        let was = memory.cell_get(self)
-        memory.cell_set(self, value)
-        return was
+        return memory.cell_replace(self, value)
 
     // The value, the cell given up.
     pub fn into_inner(self: Cell<T>) -> T:

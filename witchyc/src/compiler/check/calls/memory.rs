@@ -391,6 +391,11 @@ impl Checker<'_> {
         if matches!(method, "ask" | "pause_forwarded") && !self.reach.standard(self.module) {
             return Err(error("raw scheduler tokens are private to the standard library; use import tasks or scheduler"));
         }
+        // A word is any number: a box made of one is memory nothing gave the caller, and with it
+        // any capability. No proof covers it, so no other code may ask.
+        if matches!(method, "box_into_word" | "box_from_word") && !self.reach.standard(self.module) {
+            return Err(error(format!("memory.{method} is private to the standard library: a word is not proof of a live box")));
+        }
         if method == "utf8_unchecked" {
             if !self.memory_proof {
                 return Err(self.proof_required("refining bytes to UTF-8 requires a memory proof"));
@@ -946,7 +951,7 @@ impl Checker<'_> {
             // `Cell<T>` (library/wasm-interior.wy): its value copied out of, or into, a shared
             // reference to it. Only that type's own file in the standard library names these,
             // so nothing else is written through `&` (docs/language.md, "Cell").
-            "cell_get" | "cell_set" => {
+            "cell_get" | "cell_set" | "cell_replace" => {
                 let arity = if method == "cell_get" { 1 } else { 2 };
                 if args.len() != arity { return Err(error(format!("memory.{method} takes {arity} operand{}", if arity == 1 { "" } else { "s" }))); }
                 let cell = self.expr(&args[0])?;
@@ -961,7 +966,11 @@ impl Checker<'_> {
                 } else {
                     self.element_limits.push(element);
                     let value = self.expect(&args[1], element)?;
-                    (Ty::Unit, Value::BoxOp(crate::compiler::operations::BoxOp::CellSet, id, vec![cell, value]))
+                    if method == "cell_set" {
+                        (Ty::Unit, Value::BoxOp(crate::compiler::operations::BoxOp::CellSet, id, vec![cell, value]))
+                    } else {
+                        (element, Value::BoxOp(crate::compiler::operations::BoxOp::CellReplace, id, vec![cell, value]))
+                    }
                 }
             }
             // `GhostCell<G, T>` (library/wasm-ghost.wy): its value lent `&mut` through a shared

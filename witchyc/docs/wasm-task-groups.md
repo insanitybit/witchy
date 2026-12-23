@@ -154,8 +154,8 @@ Two operations turn a box into the word of its address and back, `memory.box_int
 and `memory.box_from_word`, and `memory.ask` gives one up as a pause token. The scheduler
 and the group use them to share a task's core, its result cell and a request between the
 task and the code stepping it. They are trusted as raw pointers are: nothing checks that a
-word names a live box of the type asked for. A program that uses them is reported as
-holding unchecked operations. Application code needs none of them.
+word names a live box of the type asked for. So the compiler refuses them outside the
+standard library.
 
 ## Borrowing from the caller
 

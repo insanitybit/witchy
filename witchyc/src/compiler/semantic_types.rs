@@ -346,11 +346,11 @@ fn only_takes_apart(body: &[a::Statement]) -> bool {
     })
 }
 /// The memory primitives that change a value through a shared reference to it: `Cell<T>`'s
-/// `cell_set`, `GhostCell<G, T>`'s `ghost_mut`, a pool's `claim` and `pool_add`, an arena's
+/// `cell_set` and `cell_replace`, `GhostCell<G, T>`'s `ghost_mut`, a pool's `claim` and `pool_add`, an arena's
 /// `chunk_push` and `chunk_claim`, and `box_from_word`, which makes an owner of what an
 /// address names (`Shared<T>`'s `update`). A pool and an arena's chunks are such values
 /// themselves (`GhostPool<T>`, `GhostChunks<H>`).
-pub(super) const CHANGES_THROUGH_SHARED: [&str; 7] = ["cell_set", "ghost_mut", "claim", "pool_add", "chunk_push", "chunk_claim", "box_from_word"];
+pub(super) const CHANGES_THROUGH_SHARED: [&str; 8] = ["cell_set", "cell_replace", "ghost_mut", "claim", "pool_add", "chunk_push", "chunk_claim", "box_from_word"];
 /// The sealed records whose own file changes a value of them through a shared reference: a
 /// function given one `&` (`self: &Cell<T>`) whose body calls one of `CHANGES_THROUGH_SHARED`.
 /// Such a type is invariant in every parameter it has (Rust's `UnsafeCell<T>`), and so is any
@@ -2724,7 +2724,7 @@ impl Types {
     }
     /// A permission token for cells of `element`: cells of a direct allocation, as
     /// `Allocation<T>`'s are (docs/pointer-memory.md, "Permission tokens").
-    /// The element layout of a `Cell<T>`'s value, for `memory.cell_get` and `memory.cell_set`.
+    /// The element layout of a `Cell<T>`'s value, for `memory.cell_get`, `cell_set` and `cell_replace`.
     pub fn cell_element(&mut self, element: Ty) -> Result<u32> { self.element_layout_id(element, true) }
     pub fn token(&mut self, kind: super::logical_body::Ghost, element: Ty) -> Result<Ty> {
         Ok(Ty::Token(kind, self.element_layout_id(element, true)?))

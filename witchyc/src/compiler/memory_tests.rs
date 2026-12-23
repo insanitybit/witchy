@@ -228,3 +228,13 @@ fn a_forall_body_speaks_of_single_cells_so_no_inner_quantifier_captures_its_vari
     let pointwise=nested.replace("memory.initialized_range(buffer, 0, j)","memory.initialized(buffer, j) == (j < count)");
     assert!(prepared(&pointwise).is_ok());
 }
+
+/// A box made of a number would be memory, or a capability, that nothing gave the program.
+#[test]
+fn only_the_standard_library_turns_a_box_into_a_word_or_back(){
+    for body in ["    let forged: Box<U64> = memory.box_from_word(0)\n", "    let word = memory.box_into_word(owner)\n"] {
+        let source=format!("fn bad(owner: Box<U64>):\n{body}fn main():\n    return\n");
+        let refusal=prepared(&source).err().expect("refused").message;
+        assert!(refusal.contains("is private to the standard library"),"{refusal}");
+    }
+}

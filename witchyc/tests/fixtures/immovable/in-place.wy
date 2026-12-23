@@ -7,18 +7,12 @@
 // 3. Disposed of in place, at its scope's end: the outer record's `discard` first, with the
 //    fields still there, then each field's, the last first; a boxed one in its box.
 // 4. A type parameter that says `?Move` takes a `!Move` type (`Links<Node>`, `Probe<Node>`).
+import channel
 import console
 
-type Count:
-    n: U64
-
-// Adds `by` to the count at `counter` (a boxed Count's word), and multiplies by 10 first,
-// so the order of the calls shows.
-fn tally(counter: U64, by: U64):
-    let mut owner: Box<Count> = memory.box_from_word(counter)
-    let inner = memory.box_mut(&mut owner)
-    (*inner).n = (*inner).n * 10 + by
-    let kept = memory.box_into_word(owner)
+// Says that `mark` was disposed of. The channel keeps the order.
+fn tally(gone: &Sender<U64>, mark: U64):
+    let _ = gone.try_send(mark)
 
 type Links<T: ?Move>:
     prev: U64
@@ -26,27 +20,27 @@ type Links<T: ?Move>:
 
 type Node:
     links: Links<Node>
-    counter: U64
+    gone: Sender<U64>
     mark: U64
 impl !Move for Node
 
 impl Discard for Node:
     fn discard(self: &mut Node):
-        tally((*self).counter, (*self).mark)
+        tally(&(*self).gone, (*self).mark)
 
 type Pair:
     first: Node
     second: Node
-    counter: U64
+    gone: Sender<U64>
 impl !Move for Pair
 
 impl Discard for Pair:
     fn discard(self: &mut Pair):
         // The fields are still here.
-        tally((*self).counter, (*self).first.mark + (*self).second.mark)
+        tally(&(*self).gone, (*self).first.mark + (*self).second.mark)
 
-fn node(counter: U64, mark: U64) -> Node:
-    return Node(Links(0, 0), counter, mark)
+fn node(gone: Sender<U64>, mark: U64) -> Node:
+    return Node(Links(0, 0), gone, mark)
 
 fn where(n: &Node) -> U64:
     return memory.address(n)
@@ -59,18 +53,20 @@ fn probe<T: ?Move>(value: &T) -> Probe<T>:
     return Probe(memory.address(value))
 
 fn main(console: Console<Write>, allocator: Allocator):
-    let made: Result<Box<Count>, Count> = memory.try_box(&allocator, Count(0))
-    let Ok(owner): Box<Count> = made else Err(lost):
+    let made: Result<Channel<U64>, U64> = Channel.new(&allocator, 8)
+    let Ok(both): Channel<U64> = made else Err(why):
         return
-    let word: U64 = memory.box_into_word(owner)
+    let Channel(gone, order) = both
+    let mut marks: Receiver<U64> = order
     if true:
-        let a = node(word, 1)
+        let a = node(gone.share(), 1)
         let first = where(&a)
-        let p = Pair(node(word, 2), Node(Links(0, 0), word, 3), word)
+        let p = Pair(node(gone.share(), 2), Node(Links(0, 0), gone.share(), 3), gone.share())
         let seen: Probe<Node> = probe(&a)
         if first == where(&a) && seen.seen == first && where(&p.first) != where(&p.second):
             console.line("same place")
-        let boxed: Result<Box<Node>, ()> = memory.try_box_with(&allocator, fn() -> Node: Node(Links(0, 0), word, 4))
+        let lent: &Sender<U64> = &gone
+        let boxed: Result<Box<Node>, ()> = memory.try_box_with(&allocator, fn() -> Node: Node(Links(0, 0), lent.share(), 4))
         let Ok(b): Box<Node> = boxed else Err(none):
             return
         let r = memory.box_ref(&b)
@@ -78,6 +74,9 @@ fn main(console: Console<Write>, allocator: Allocator):
         if at == memory.address(memory.box_ref(&b)):
             console.line("boxed in place")
     // The box (4), then the pair (5, then its fields 3 and 2), then `a` (1).
-    let back: Box<Count> = memory.box_from_word(word)
-    let Count(n) = memory.unbox(back)
-    console.print_int(n)
+    let mut seen: U64 = 0
+    while let Ok(next) = marks.try_receive():
+        let Some(mark) = next else None:
+            break
+        seen = seen * 10 + mark
+    console.print_int(seen)

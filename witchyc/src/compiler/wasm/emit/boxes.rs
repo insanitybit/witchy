@@ -203,15 +203,17 @@ impl Emitter<'_> {
         }
         // `Cell<T>`'s value, copied out of or into the cell a shared reference designates: the
         // reference is the cell's address, and its one field is at offset 0.
-        if matches!(op, BoxOp::CellGet | BoxOp::CellSet) {
+        if matches!(op, BoxOp::CellGet | BoxOp::CellSet | BoxOp::CellReplace) {
             self.expr(out, &args[0]);
             out.push(0xad);
             let address = self.temporary(Ty::U64);
             indexed(out, 0x21, address);
             let cells = self.layouts.cells(element).expect("cell value cells");
             let guards = self.layouts.guards(element);
-            if op == BoxOp::CellSet {
+            if op != BoxOp::CellGet {
                 let given = self.capture(out, &args[1]);
+                // What was held is left on the stack, the result.
+                if op == BoxOp::CellReplace { Self::load_cells(out, &cells, &guards, address, None); }
                 Self::store_cells(out, &cells, &guards, address, given);
             } else {
                 Self::load_cells(out, &cells, &guards, address, None);

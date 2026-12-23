@@ -1,0 +1,26 @@
+// A generic holder of the cell keeps the loan too.
+import console
+import interior
+import option
+import vec
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..5:
+        let _ = items.push_mut(allocator, i + base)
+    return items
+
+type Holder<T>:
+    cell: Cell<Option<T>>
+
+fn put<T: Any>(holder: &Holder<T>, next: T) -> Option<T>:
+    return (*holder).cell.replace(Some(next))
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let holder: Holder<&U64> = Holder(Cell.new(None))
+    if true:
+        let short = fill(&allocator, 50)
+        let was = put(&holder, &short[1])
+        short.close()
+    if let Some(held) = holder.cell.replace(None):
+        console.print_int(*held)

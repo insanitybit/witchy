@@ -1,0 +1,20 @@
+// `replace` puts a reference in a cell only if what it borrows lives as long as the cell.
+import console
+import interior
+import vec
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..5:
+        let _ = items.push_mut(allocator, i + base)
+    return items
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let first: U64 = 7
+    let cell: Cell<&U64> = Cell.new(&first)
+    if true:
+        let short = fill(&allocator, 50)
+        let was = cell.replace(&short[1])
+        short.close()
+    let held = cell.into_inner()
+    console.print_int(*held)

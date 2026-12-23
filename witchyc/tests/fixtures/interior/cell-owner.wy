@@ -1,0 +1,26 @@
+// `Cell<T>.replace` moves a value in and the one held out, through `&Cell<T>`: an owner in a
+// cell is neither copied nor lost.
+import console
+import interior
+import vec
+
+fn swap(cell: &Cell<Vec<U64>>, next: Vec<U64>) -> U64:
+    let was = cell.replace(next)
+    let count = was.len()
+    was.close()
+    return count
+
+fn numbers(allocator: &Allocator, count: U64) -> Vec<U64>:
+    let mut made: Vec<U64> = Vec.new()
+    for i in 0..count:
+        let _ = made.push_mut(allocator, i)
+    return made
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let cell = Cell.new(numbers(&allocator, 3))
+    let other: &Cell<Vec<U64>> = &cell
+    console.print_int(swap(other, numbers(&allocator, 5)))
+    console.print_int(swap(&cell, numbers(&allocator, 1)))
+    let last = cell.into_inner()
+    console.print_int(last.len())
+    last.close()

@@ -41,12 +41,12 @@ A cell is lent like any value. While a reference to it is in use it is not ended
 of a [scope](wasm-borrowed-tasks.md) is lent `&Shared<T>` and the scope keeps the cell
 lent until it drains.
 
-## What is trusted
+## How it is safe
 
-`update` reaches the value through a shared reference to the cell. The compiler does
-not check that: the library's `lent` word does, set before the function has the value
-and cleared after. That at most one `&mut` to the value exists at a time rests on those
-few lines of `library/wasm-shared.wy` and on `nosuspend`, which the compiler checks.
+A `Shared<T>` is a [`Cell`](language.md) of `Option<Box<T>>`. `update` takes the box out,
+leaving `None`, lends the value it now owns, and puts the box back. The compiler checks all of
+it: the library file has no unchecked operation. What it relies on is `Cell.replace`, which
+moves one value in and the other out and lends nothing.
 
 ## Limits
 

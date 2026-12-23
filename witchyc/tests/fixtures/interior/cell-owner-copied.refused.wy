@@ -1,0 +1,13 @@
+// `Cell<T>.get` copies the value, so a cell that holds an owner has none: two names of one
+// owner would each release it.
+import console
+import interior
+import vec
+
+fn main(console: Console<Write>):
+    let empty: Vec<U64> = Vec.new()
+    let cell = Cell.new(empty)
+    let copied = cell.get()
+    console.print_int(copied.len())
+    copied.close()
+    cell.into_inner().close()

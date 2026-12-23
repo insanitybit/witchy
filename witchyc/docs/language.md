@@ -396,10 +396,11 @@ value)` lends each one `&mut` through `&arena`, so many are in use at once, and 
 disposes of them, newest first, and gives back every chunk. It is written in Witchy over
 `GhostChunks<H>`, the permission tokens of its chunks. [Arenas](library-arena.md)
 
-`Cell<T>` (`import interior`) holds a copied value that changes through a shared reference:
-`Cell.new(value)`, `cell.get()`, `cell.set(value)`, `cell.replace(value)` and
-`cell.into_inner()`. Its value is never lent, so no reference into it outlives a `set`; it holds
-only `'static` values, and its field is reached only through these methods.
+`Cell<T>` (`import interior`) holds a value that changes through a shared reference:
+`Cell.new(value)`, `cell.replace(value)` and `cell.into_inner()` for any value, an owner
+included, and `cell.get()` and `cell.set(value)` for a copied `'static` one. Its value is never
+lent, so no reference into it outlives a change, and its field is reached only through these
+methods.
 
 `Box<T>` owns one initialized heap value. `Option<Box<T>>` represents an
 optional owner. A typed raw pointer can name the allocation after its owner is
