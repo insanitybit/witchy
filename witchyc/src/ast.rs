@@ -34,6 +34,14 @@ impl Type {
             Type::Unit | Type::Lifetime(_) => self.clone(),
         }
     }
+    /// The rigid lifetime prefix is internal syntax. It survives
+    /// qualification, substitution and projection to a family slot.
+    pub fn quantified_family(&self) -> bool {
+        let Type::Named(name, args) = self else { return false };
+        let first = if name.starts_with("#as:") { 2 } else { 0 };
+        matches!(args.get(first), Some(Type::Lifetime(l)) if l == "'#bound#0")
+    }
+
     /// Every lifetime written in it, in order (`'a`, `'self.text`), repeats kept. One the
     /// compiler writes for what borrows several things names each (`'self.one+'self.other`).
     pub fn lifetimes_written(&self, out: &mut Vec<String>) {

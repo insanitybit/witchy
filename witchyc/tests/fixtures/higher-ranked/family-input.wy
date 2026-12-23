@@ -1,0 +1,14 @@
+import console
+import "parts/lending.wy"
+
+trait Score:
+    fn score(self: Self) -> U64
+impl Score for &U64:
+    fn score(self: &U64) -> U64:
+        return *self
+fn take<S: Source>(s: &S, x: &U64) -> U64 where for<'a> S.Item<'a, U64>: Score:
+    return s.lend(x).score()
+fn main(out: Console<Write>):
+    let s = Echo(0)
+    let x: U64 = 42
+    out.print_int(take(&s, &x))

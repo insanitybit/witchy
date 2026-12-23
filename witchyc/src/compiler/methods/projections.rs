@@ -996,7 +996,17 @@ impl<'a> Uses<'a, '_> {
             if !self.families { return None; }
             self.complete = false;
         }
-        if self.families { super::families::collect(&mut self.applications, ty); }
+        if self.families {
+            if ty.quantified_family() {
+                // The declaration checks the formation premises. A
+                // caller needs only the head identifying its slot.
+                let mut key = ty.clone();
+                self.clients.traits.synonyms.ranked_head(&mut key, |_| {});
+                super::families::collect(&mut self.applications, &key);
+            } else {
+                super::families::collect(&mut self.applications, ty);
+            }
+        }
         Some(())
     }
 
@@ -1321,6 +1331,14 @@ impl<'a> Uses<'a, '_> {
                 if inputs.len() != decl.generics.len() { return None; }
                 map.extend(decl.generics.iter().cloned().zip(inputs));
             }
+            if self.families {
+                for item in decl.outputs.iter().filter(|o| !o.parameters.is_empty()) {
+                    let head = a::Type::Named(super::bound_name(bound).into(),
+                        decl.generics.iter().map(|g| map[g].clone()).collect());
+                    map.insert(format!("Self.{}", item.name), a::Type::Named(
+                        format!("#FamilyHead:{}", item.name), vec![map["Self"].clone(), head]));
+                }
+            }
             // The method's own parameters may project independently
             // of the receiver. Apply its arguments before recording a
             // path, so a coincidentally equal caller name cannot bind it.
@@ -1410,7 +1428,16 @@ impl<'a> Uses<'a, '_> {
             if self.families && !needs.applications.is_empty()
                 && let Some(map) = super::families::arguments(f, written, 0, &operands) {
                 for ty in &needs.applications {
-                    super::families::collect(&mut self.applications, &super::for_type(ty, &map));
+                    let applied = super::families::forward(ty, f, self.clients.traits, &map);
+                    // A nominal receiver has no caller slot, even when
+                    // applied to some of the caller's parameters. Its
+                    // impl must still meet the premises at the call.
+                    if let a::Type::Named(name, args) = &applied && name.starts_with("#as:")
+                        && let Some(a::Type::Named(root, _)) = args.first()
+                        && !root.contains('.') && self.bounds(root).is_none() {
+                        continue;
+                    }
+                    super::families::collect(&mut self.applications, &applied);
                 }
             }
             visited?;

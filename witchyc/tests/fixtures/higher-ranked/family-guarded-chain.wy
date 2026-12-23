@@ -1,0 +1,24 @@
+import console
+import "parts/keyed.wy"
+
+trait Score:
+    fn score(self: Self) -> U64
+impl Score for &U64:
+    fn score(self: &U64) -> U64:
+        return *self
+fn take<S: Source<U64>>(s: &S, x: &U64) -> U64 where for<'a> S.Item<'a, U64>: Score:
+    return s.lend(x).score()
+type Code = U64
+type Mark:
+    value: U64
+impl Score for Mark:
+    fn score(self: Mark) -> U64:
+        return self.value
+type Guard<T: Score> = U64
+type Test<T: Score> = Guard<T>
+fn relay<V: Source<Code>>(v: &V, x: &U64) -> U64 where for<'a> (V as Source<Test<Mark>>).Item<'a, U64>: Score:
+    return take(v, x)
+fn main(out: Console<Write>):
+    let s = Echo(0)
+    let x: U64 = 42
+    out.print_int(relay(&s, &x))

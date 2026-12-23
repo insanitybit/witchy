@@ -251,6 +251,32 @@ each fresh lifetime once in binder order in the receiver. The names
 leave scope before the trait inputs and the next clause. These binders
 range over lifetimes only.
 
+A lending family can take more inputs after the step lifetime.
+Here a source lends back a reference to an element. The caller
+must be able to score the result for every step at `U64`.
+
+```witchy
+fn take<S: Source>(s: &S, x: &U64) -> U64 where for<'s> S.Item<'s, U64>: Score:
+    return s.lend(x).score()
+```
+
+The binder introduces only `'s`. The [element](../tests/fixtures/higher-ranked/family-open.wy)
+and any [length](../tests/fixtures/higher-ranked/family-length-open.wy)
+or flag come from the surrounding scope. A bound for one
+[element](../tests/fixtures/higher-ranked/family-heads-missing.refused.wy)
+or [length](../tests/fixtures/higher-ranked/family-length.refused.wy)
+gives no guarantee at another. The result of a particular call
+keeps the loan from that call.
+
+When several bounds give an `Item`, write the trait as well.
+For example, `for<'s> (V as Source<U64>).Item<'s, U64>: Score`
+lets [a helper](../tests/fixtures/higher-ranked/family-two-heads.wy)
+call a function that requires this family. A guarantee about
+[`Source<Bool>`](../tests/fixtures/higher-ranked/family-two-heads.refused.wy)
+does not suffice, even when both implementations use the same
+representation. A [record](../tests/fixtures/higher-ranked/family-data.wy)
+can require the same guarantee before any of its fields are read.
+
 When the receiver is a reference, a qualified result can select a
 particular input lifetime. In this example `Pick` can return a value
 borrowing from its receiver.

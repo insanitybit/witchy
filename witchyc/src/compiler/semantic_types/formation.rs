@@ -424,7 +424,7 @@ impl Types {
             let own = scope.as_ref().map(|(definition, scope)| Own { definition: *definition, projections: &scope.projections });
             let inputs = self.apply_data(&projection.arguments, &data.parameters, &given)?;
             let lending = matches!(&projection.ty, a::Type::Named(slot, inner)
-                if inner.is_empty() && slot.contains("#familyL") && data.parameters.get(given.len()) == Some(slot)
+                if inner.is_empty() && data.parameters.get(given.len()) == Some(slot)
                     && data.bounds[given.len()].iter().any(|b| b == crate::compiler::check::LENT));
             let actual = if lending && data.name.starts_with("#Read#")
                 && impls.inputs(&projection.trait_name) == Some(inputs.len()) {
@@ -481,9 +481,10 @@ impl Types {
             }
         }
         for (index, &ty) in given.iter().enumerate().skip(data.arity) {
+            let lending = data.bounds[index].iter().any(|b| b == crate::compiler::check::LENT);
             for bound in &data.bounds[index] {
                 if bound == crate::compiler::check::LENT { continue; }
-                self.require_data(impls, ty, bound, &data.parameters, &given, false)?;
+                self.require_data(impls, ty, bound, &data.parameters, &given, lending)?;
             }
         }
         Ok(given)
@@ -667,12 +668,20 @@ impl Types {
                 }
                 continue;
             }
+            // A computed lending slot has an origin in the selected
+            // projection. An ordinary header parameter has no such origin.
+            if found.bounds[idx].iter().any(|b| b == crate::compiler::check::LENT)
+                && found.projections.iter().any(|p| p.ty == Ty::Param { owner: IMPL, index: idx as u32 }) {
+                self.associated_argument(argument, found.any[idx], true)?;
+                continue;
+            }
             if self.lends(argument) || matches!(argument, Ty::Borrow { .. }) {
                 return Err(error("a data prerequisite on a borrowed argument needs a lifetime origin"));
             }
             self.function_argument(argument, found.any[idx], false)?;
         }
         for premise in &found.predicates {
+            if premise.name == crate::compiler::check::LENT { continue; }
             let (receiver, inputs) = premise.apply(self, IMPL, &given)?;
             if let Some(op) = sizes::operation(&premise.name) {
                 let [rhs] = inputs.as_slice() else { return Err(error("invalid size comparison in impl")); };

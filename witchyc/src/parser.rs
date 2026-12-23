@@ -1289,6 +1289,28 @@ impl Parser {
                         first = first.min(i);
                         bounds[i].push(format!(".{path}<{}>: {}", used.join(","), more.join(WHERE_BETWEEN)));
                     }
+                    Type::Named(name, mut args) if predicates.is_some() && (name.contains('.') || name.starts_with("#as:")) => {
+                        // Alpha-normalize only the fresh prefix. The trait head and
+                        // the remaining inputs stay in the enclosing scope.
+                        let (root, terms) = if name.starts_with("#as:") {
+                            let [Type::Named(root, empty), _, terms @ ..] = args.as_mut_slice() else {
+                                return Err(self.error("a higher-ranked output needs a type parameter receiver"));
+                            };
+                            if !empty.is_empty() { return Err(self.error("a higher-ranked output needs a type parameter receiver")); }
+                            (root.as_str(), terms)
+                        } else {
+                            (name.split_once('.').unwrap().0, args.as_mut_slice())
+                        };
+                        let Some(i) = generics.iter().position(|g| g == root) else { return Err(self.error("a higher-ranked output needs a type parameter receiver")); };
+                        first = first.min(i);
+                        if terms.len() < used.len() || !terms.iter().zip(&used).all(|(a,l)| matches!(a, Type::Lifetime(k) if k == l)) {
+                            return Err(self.error("a higher-ranked family uses its fresh lifetimes before its type and constant arguments"));
+                        }
+                        for (i, arg) in terms[..used.len()].iter_mut().enumerate() {
+                            *arg = Type::Lifetime(format!("'#bound#{i}"));
+                        }
+                        predicates.as_deref_mut().unwrap().push((Type::Named(name, args), more));
+                    }
                     Type::Borrow { mutable, inner, lifetime: Some(_) } if used.len() == 1 && predicates.is_some() => {
                         // A bound reference is always arbitrary in this
                         // slot. Its lifetime is never a substitution variable.

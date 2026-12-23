@@ -1,0 +1,24 @@
+import console
+trait Score:
+    fn score(self: Self) -> U64
+impl Score for &Bool:
+    fn score(self: &Bool) -> U64:
+        return 1
+trait Source:
+    type Item<'a, T> where Self: 'a
+    fn lend<'s, T>(self: &Self, x: &'s T) -> Self.Item<'s, T>
+type Echo<K>:
+    tag: K
+impl<K> Source for Echo<K>:
+    type Item<'step, E> = &'step E
+    fn lend<'s, E>(self: &Echo<K>, x: &'s E) -> &'s E:
+        return x
+fn take<S: Source>(s: &S, x: &U64) -> U64 where for<'a> S.Item<'a, U64>: Score:
+    return s.lend(x).score()
+fn shared<S: Source>(s: &S, x: &U64) -> U64 where for<'x> S.Item<'x, U64>: Score:
+    let echo: Echo<U64> = Echo(0)
+    return take<Echo<U64>>(&echo, x) + take<S>(s, x)
+fn main(out: Console<Write>):
+    let s: Echo<U64> = Echo(0)
+    let x: U64 = 42
+    out.print_int(shared(&s, &x))

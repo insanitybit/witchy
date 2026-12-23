@@ -1,0 +1,18 @@
+import console
+import "parts/single.wy"
+
+trait Score:
+    fn score(self: Self) -> U64
+impl Score for &U64:
+    fn score(self: &U64) -> U64:
+        return *self
+type Saved<'a, S: Source> where for<'x> S.Item<'x>: Score:
+    item: S.Item<'a>
+    data: S
+fn make<'a, S: Source>(s: &'a S) -> Saved<'a, S> where for<'r> S.Item<'r>: Score:
+    return Saved(s.lend(), *s)
+fn main(out: Console<Write>):
+    let mut s = Echo(42)
+    let q = make(&s)
+    s.tag = 7
+    out.print_int(q.item.score())

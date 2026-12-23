@@ -1,0 +1,18 @@
+import console
+import "parts/lending.wy"
+
+trait Other:
+    type Item<'a, T> where Self: 'a
+impl Other for Echo:
+    type Item<'t, K> = &'t K
+trait Score:
+    fn score(self: Self) -> U64
+impl Score for &U64:
+    fn score(self: &U64) -> U64:
+        return *self
+fn take<S: Other + Source>(s: &S, x: &U64) -> U64 where for<'a> (S as Source).Item<'a, U64>: Score:
+    return s.lend(x).score()
+fn main(out: Console<Write>):
+    let s = Echo(0)
+    let x: U64 = 42
+    out.print_int(take(&s, &x))

@@ -11556,3 +11556,24 @@ first occurrence supplies the diagnostic position for a repetition.
 The original loan, method effect and authority checks still apply.
 See [borrowed views](wasm-generic-functions.md#borrowing-a-dynamic-interface)
 and the [model and its limits](../type-model/README.md#closed-interfaces).
+
+## Bind the step of one associated application
+
+A higher-ranked bound on a lending family quantifies the leading
+lifetimes. Keep the trait, its arguments, the receiver, the item and
+the remaining type and scalar inputs in their enclosing scope. Only
+the declared step varies. Require a fresh lifetime at every bound
+position, in order. Preserve the spelling of a checked alias long
+enough to discharge its formation premises.
+
+Give the demanded application one projection slot. Attach the
+requested traits and output equalities to that slot. At each use
+retain the actual origins separately. A method that refers to its
+own family keeps its declaring trait. A generic call carries that
+choice through substitution, even if the caller has more bounds.
+Recheck the universal obligation at concrete calls, data formation
+and impl selection. A witness limited to a static borrow cannot
+justify a step drawn from a local value.
+
+See [the source rule](wasm-generic-functions.md#a-bound-for-every-step)
+and [the model](../type-model/README.md#one-step-with-fixed-inputs).

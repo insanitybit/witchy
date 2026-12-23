@@ -125,6 +125,27 @@ pub(super) fn arguments(f: &a::Function, written: &str, skip: usize, actual: &[O
     (names.len() == f.generics.len()).then_some(names)
 }
 
+/// Carry the family selected in the callee's scope through a call.
+/// A second trait on the caller must neither hide it nor supply it.
+pub(super) fn forward(ty: &a::Type, f: &a::Function, traits: &Traits,
+    map: &BTreeMap<String, a::Type>) -> a::Type {
+    let applied = for_type(ty, map);
+    let a::Type::Named(original, _) = ty else { return applied };
+    let Some((root, item)) = original.split_once('.') else { return applied };
+    let Some(slot) = f.generics.iter().position(|n| n == root) else { return applied };
+    let mut candidates = f.bounds[slot].iter().filter(|b| traits.get(bound_name(b))
+        .is_some_and(|t| t.outputs.iter().any(|o| o.name == item && !o.parameters.is_empty())));
+    let Some(bound) = candidates.next() else { return applied };
+    if candidates.any(|other| other != bound) { return applied; }
+    let Ok((head, inputs, _)) = crate::parser::parse_bound(bound) else { return applied };
+    let Some(receiver) = map.get(root) else { return applied };
+    let a::Type::Named(_, terms) = applied else { return applied };
+    let inputs = inputs.iter().map(|t| for_type(t, map)).collect();
+    let mut args = vec![receiver.clone(), a::Type::Named(head, inputs)];
+    args.extend(terms);
+    a::Type::Named(format!("#as:{item}"), args)
+}
+
 pub(super) fn collect(requested: &mut Vec<a::Type>, ty: &a::Type) {
     if requested.len() > 4096 { return; }
     match ty {
@@ -183,6 +204,29 @@ fn same_element(a: &a::Type, b: &a::Type) -> bool {
 }
 
 impl Applications<'_> {
+    /// A quantified clause contributes guarantees to just this trait
+    /// application. Process its outputs in the next projection round.
+    pub fn quantified(&mut self, written: &super::Written,
+        clauses: Vec<(a::Type, Vec<String>)>, predicates: &mut Vec<(a::Type, Vec<String>)>) -> Result<(), Diagnostic> {
+        let start = self.generics.len();
+        for (mut receiver, requirements) in clauses {
+            written.form(&mut receiver, self.at, predicates)?;
+            self.read(&mut receiver)?;
+            let slot = match &receiver {
+                a::Type::Named(name, _) if name.contains("#familyL") =>
+                    self.generics.iter().position(|n| n == name),
+                _ => None,
+            };
+            let Some(index) = slot else {
+                return Err(refuse(self.at, "a higher-ranked family needs a bound declaring a lending associated type with these arguments"));
+            };
+            for bound in requirements {
+                if !self.bounds[index].contains(&bound) { self.bounds[index].push(bound); }
+            }
+        }
+        super::constants::outputs(&self.generics[start..], &mut self.bounds[start..], predicates, self.at, self.traits)
+    }
+
     pub fn read(&mut self, ty: &mut a::Type) -> Result<(), Diagnostic> {
         match ty {
             a::Type::Named(path, args) => {
@@ -257,6 +301,13 @@ impl Applications<'_> {
 
     fn application(&mut self, ty: &mut a::Type, selected: Option<&a::Type>, layout_only: bool) -> Result<(), Diagnostic> {
         let a::Type::Named(path, args) = ty else { return Ok(()) };
+        // The ordinary projection pass has already chosen this
+        // lifetime-only slot. A second bound may offer a family with
+        // the same name and additional inputs.
+        if selected.is_none() && !args.is_empty() && args.iter().all(|t| matches!(t, a::Type::Lifetime(_)))
+            && self.generics.iter().any(|n| n == path) {
+            return Ok(());
+        }
         let Some((root, name)) = path.rsplit_once('.') else { return Ok(()) };
         let Some(i) = self.generics.iter().position(|n| n == root) else { return Ok(()) };
         let mut found = None;
@@ -266,7 +317,7 @@ impl Applications<'_> {
                 (!o.parameters.is_empty() || root == "Read#Receiver" && o.lifetimes.len() == 1)) else { continue };
             let (head, inputs, _) = crate::parser::parse_bound(bound)?;
             if let Some(a::Type::Named(want, args)) = selected {
-                if head != *want || inputs != *args { continue; }
+                if head != *want || !self.traits.synonyms.covers_inputs(&inputs, args) { continue; }
             } else if selected.is_some() {
                 return Err(refuse(self.at, "a family qualification must name a trait"));
             }

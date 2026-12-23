@@ -99,11 +99,32 @@ impl Synonyms {
         args.iter().map(|ty| expansion.read(ty, aliases, &[], &[], 0)).collect()
     }
 
+    /// The clause disappears when its slot is chosen. Keep each
+    /// stronger spelling for formation before using the underlying
+    /// trait input as the same key here and in demand collection.
+    pub(super) fn ranked_head(&self, ty: &mut Type, mut require: impl FnMut(Type)) {
+        let Some(aliases) = &self.0 else { return };
+        let Type::Named(name, args) = ty else { return };
+        if !name.starts_with("#as:") { return; }
+        let Some(Type::Named(_, inputs)) = args.get_mut(1) else { return };
+        for term in inputs {
+            let mut expansion = Expansion::default();
+            if let Some(base) = expansion.read(term, aliases, &[], &[], 0)
+                && !expansion.required.is_empty() {
+                require(std::mem::replace(term, base));
+            }
+        }
+    }
+
     /// True when checking the first term also checks the second. A use
     /// may qualify an existing premise, never add a hidden obligation.
     pub(super) fn covers(&self, first: &Type, second: &Type) -> bool {
         let (Type::Named(name, a), Type::Named(other, b)) = (first, second) else { return false };
-        name == other && a.len() == b.len() && a.iter().zip(b).all(|(x, y)| self.keep(x, y) == Some(Keep::Left))
+        name == other && self.covers_inputs(a, b)
+    }
+
+    pub(super) fn covers_inputs(&self, a: &[Type], b: &[Type]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| self.keep(x, y) == Some(Keep::Left))
     }
 
     /// Keep the application that requires more evidence. Incomparable

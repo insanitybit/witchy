@@ -1,0 +1,9 @@
+pub trait Source<K>:
+    type Item<'a, T> where Self: 'a
+    fn lend<'s, T>(self: &Self, x: &'s T) -> Self.Item<'s, T>
+pub type Echo:
+    tag: U64
+impl Source<U64> for Echo:
+    type Item<'step, E> = &'step E
+    fn lend<'s, E>(self: &Echo, x: &'s E) -> &'s E:
+        return x

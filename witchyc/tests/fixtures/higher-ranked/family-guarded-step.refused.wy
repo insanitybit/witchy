@@ -1,0 +1,31 @@
+import console
+trait Score:
+    fn score(self: Self) -> U64
+impl Score for &U64:
+    fn score(self: &U64) -> U64:
+        return *self
+trait Source<K>:
+    type Item<'s> where Self: 's
+    fn lend<'s>(self: &'s Self) -> Self.Item<'s>
+type Echo:
+    tag: U64
+impl Source<U64> for Echo:
+    type Item<'s> = &'s U64
+    fn lend<'s>(self: &'s Echo) -> &'s U64:
+        return &self.tag
+
+fn take<S: Source<U64>>(s: &S, _x: &U64) -> U64 where for<'a> S.Item<'a>: Score:
+    return s.lend().score()
+type Code = U64
+type Mark:
+    value: U64
+impl Score for Mark:
+    fn score(self: Mark) -> U64:
+        return self.value
+type Guard<T: Score> = U64
+fn relay<V: Source<Code>>(v: &V, x: &U64) -> U64 where for<'a> (V as Source<Guard<Bool>>).Item<'a>: Score:
+    return take(v, x)
+fn main(out: Console<Write>):
+    let s = Echo(42)
+    let x: U64 = 42
+    out.print_int(relay(&s, &x))

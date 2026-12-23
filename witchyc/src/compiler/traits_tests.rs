@@ -1583,6 +1583,8 @@ mod named_evidence;
 
 mod closed_evidence;
 
+mod ranked;
+
 mod equation_scope;
 
 mod equation_use;

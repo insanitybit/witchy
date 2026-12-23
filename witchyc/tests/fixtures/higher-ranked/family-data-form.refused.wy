@@ -1,0 +1,14 @@
+import console
+import "parts/lending.wy"
+
+trait Score:
+    fn score(self: Self) -> U64
+impl Score for &U64:
+    fn score(self: &U64) -> U64:
+        return *self
+type Bag<S: Source> where for<'a> S.Item<'a, Bool>: Score:
+    data: S
+fn main(out: Console<Write>):
+    let s = Bag(Echo(0))
+    let x: U64 = 42
+    out.print_int(x)

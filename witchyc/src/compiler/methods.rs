@@ -106,6 +106,14 @@ fn for_type(ty: &a::Type, names: &BTreeMap<String, a::Type>) -> a::Type {
             if let Some(a::Type::Named(marker, parts)) = names.get(name) && marker == "#Family" {
                 let args = arguments.iter().map(|t| for_type(t, names)).collect::<Vec<_>>();
                 if let Some(result) = families::instantiate(parts, &args) { return result; }
+            } else if let Some(a::Type::Named(head, inputs)) = names.get(name)
+                && let Some(item) = head.strip_prefix("#FamilyHead:") {
+                // A method's own family belongs to its declaring trait.
+                // Only substitute the method arguments here. The head
+                // and receiver already came from the caller's scope.
+                let mut args = inputs.clone();
+                args.extend(arguments.iter().map(|t| for_type(t, names)));
+                return a::Type::Named(format!("#as:{item}"), args);
             }
             let (root, tail) = name.split_once('.').unwrap();
             let path = match names.get(root) {
@@ -335,17 +343,33 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
             }
             let Some((output, listed)) = bound.strip_prefix('.').and_then(|rest| rest.split_once(": ")) else { return true };
             let (path, arity) = output.split_once('<').map_or((output, None), |(path, args)| (path, Some(args.split(',').count())));
-            clauses.push((format!("{}.{path}", generics[parameter]), arity, listed.split(crate::parser::WHERE_BETWEEN).map(str::to_string).collect::<Vec<_>>()));
+            clauses.push((format!("{}.{path}", generics[parameter]), None, arity, listed.split(crate::parser::WHERE_BETWEEN).map(str::to_string).collect::<Vec<_>>()));
             false
         });
     }
     let mut projections: Vec<a::Projection> = Vec::new();
     // The parameters written, then those made here, whose own bounds may give more
     // (`where I.Item: Seq`).
+    // A qualified lifetime-only clause selects one of the ordinary
+    // outputs. Resolve families with fixed inputs after their surrounding
+    // scope, so a projected input has the same meaning as in the body.
+    let mut ranked = Vec::new();
+    let mut formation = Vec::new();
+    for (mut receiver, requirements) in predicates.extract_if(.., |(ty, _)| ty.quantified_family()) {
+        traits.synonyms.ranked_head(&mut receiver, |term| formation.push((term, Vec::new())));
+        if let a::Type::Named(name, args) = &receiver && let Some(item) = name.strip_prefix("#as:")
+            && let [a::Type::Named(owner, _), head, inputs @ ..] = args.as_slice()
+            && inputs.iter().all(|t| matches!(t, a::Type::Lifetime(_))) {
+            clauses.push((format!("{owner}.{item}"), Some(head.clone()), Some(inputs.len()), requirements));
+        } else {
+            ranked.push((receiver, requirements));
+        }
+    }
+    predicates.extend(formation);
     let mut attached_paths = BTreeSet::new();
     let mut from = 0;
     let mut processed = 0;
-    while processed < predicates.len() || from < generics.len() {
+    while processed < predicates.len() || from < generics.len() || !ranked.is_empty() {
         let end = generics.len();
         // Each associated type in reach: the parameter, its bound's trait and arguments, the name,
         // and the type the bound binds it to.
@@ -496,11 +520,14 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
             }
             // A where clause follows the output whether it is open or
             // equated to an existing type.
-            if clauses.iter().any(|(of, arity, _)| *of == spelled && arity.is_some_and(|n| n != output.lifetimes.len())) {
+            let applies = |of: &String, selected: &Option<a::Type>| {
+                of == &spelled && selected.as_ref().map_or(!shared, |target| traits.synonyms.covers(&head, target))
+            };
+            if clauses.iter().any(|(of, selected, arity, _)| applies(of, selected) && arity.is_some_and(|n| n != output.lifetimes.len())) {
                 return Err(refused(at, format!("higher-ranked bound on `{spelled}` needs {} lifetime arguments", output.lifetimes.len())));
             }
-            clauses.retain(|(of, _, traits)| {
-                if *of != spelled || shared { return true; }
+            clauses.retain(|(of, selected, _, traits)| {
+                if !applies(of, selected) { return true; }
                 for bound in traits { if !asked.contains(bound) { asked.push(bound.clone()); } }
                 false
             });
@@ -558,11 +585,15 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
             projections.push(a::Projection { receiver: parameter.clone(), trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty });
         }
         from = end;
+        if !ranked.is_empty() && processed == predicates.len() && from == generics.len() {
+            let mut apps = families::Applications { data, traits, generics, any, bounds, projections: &mut projections, at };
+            apps.quantified(&written, std::mem::take(&mut ranked), predicates)?;
+        }
     }
     if let Some((path, _)) = equations.first() {
         return Err(refused(at, format!("no bound declares `{path}` in this equality")));
     }
-    if let Some((spelled, _, _)) = clauses.first() {
+    if let Some((spelled, ..)) = clauses.first() {
         return Err(refused(at, format!("a `where` clause bounds an associated type that a bound of the parameter gives and leaves open: `{spelled}` is not one (no bound gives it, a bound binds it to a type, or two bounds each give one)")));
     }
     // A bound type may itself be written as a projection (`J: Seq<Item = I.Item>`).
@@ -1139,6 +1170,9 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
         for (receiver, _) in &mut data.predicates { written.form(receiver, &data.span, &mut additional)?; }
         data.predicates.extend(additional);
         for bound in data.bounds.iter().flatten() {
+            // A lending projection records a lifetime origin beside
+            // its trait bounds. The marker has no trait declaration.
+            if bound == crate::compiler::check::LENT { continue; }
             let Some(declared) = traits.get(bound_name(bound)) else {
                 return Err(refused(&data.span, format!("unknown data bound `{bound}`")));
             };

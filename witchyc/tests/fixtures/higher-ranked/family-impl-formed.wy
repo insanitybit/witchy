@@ -1,0 +1,23 @@
+import console
+import "parts/lending.wy"
+
+trait Score:
+    fn score(self: Self) -> U64
+impl Score for &U64:
+    fn score(self: &U64) -> U64:
+        return *self
+type Bag<S: Source>:
+    data: S
+trait Rate:
+    fn run(self: &Self, x: &U64) -> U64
+impl<S: Source> Rate for Bag<S> where for<'a> S.Item<'a, U64>: Score:
+    fn run(self: &Bag<S>, x: &U64) -> U64:
+        return self.data.lend(x).score()
+fn take<R: Rate>(r: &R, x: &U64) -> U64:
+    return r.run(x)
+type RateHolder<R: Rate>:
+    rate: R
+fn main(out: Console<Write>):
+    let s = RateHolder(Bag(Echo(0)))
+    let x: U64 = 42
+    out.print_int(take(&s.rate, &x))

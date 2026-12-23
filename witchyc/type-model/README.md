@@ -1750,3 +1750,30 @@ labels, the alias table, honest ground premises, the catalog and
 a heap as inputs. The grid exercises closed first-order terms.
 Neither the comparison nor the call theorem proves how the compiler
 obtains those inputs, builds the sum or emits executable code.
+
+## One step with fixed inputs
+
+[Ranked](Ranked.lean) takes a family operator with its receiver and
+trait inputs already selected. The operator takes a lifetime, then
+the listed types, lengths and flags. `check_iff` characterizes its
+kinds and those of the predicate. `lower` weakens the fixed terms
+under a fresh binder. `lower_subst`, `open_step`, `open_typed` and
+`no_escape` relate that binder to a caller's valid substitution and
+one typed step. `one_slot_iff` characterizes when two requests share a
+slot. They may demand different predicates on the same slot.
+
+`accepts_iff` also requires a matching fact whose domain covers every
+valid step. `specialize` obtains the same typed premise at an
+arbitrary permitted step, using [Lending](Lending.lean) and a supplied
+encoding of that step. A static-only fact fails. This argument assumes
+the operator, fixed terms, interpretation of steps and available facts.
+It leaves the extraction of facts from source, proof of implementation
+bodies and representation of concrete loans open.
+
+[RankedGrid](RankedGrid.lean) reads the [Rust observations](../src/compiler/traits_tests/ranked.rs).
+Each `ranked-v1` line records its index, requested and offered keys,
+the sorted family slots and the checker verdict. The keys vary
+the trait, type, length, flag and predicate independently. Varying
+the order of the bounds and the use of a short name in the callee
+gives 4,096 cases, including 128 successes. The comparison also
+requires the reader to reject twelve altered transcripts.

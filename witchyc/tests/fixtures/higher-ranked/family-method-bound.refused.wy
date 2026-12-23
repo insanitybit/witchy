@@ -1,0 +1,22 @@
+import console
+import "parts/lending.wy"
+
+trait Score:
+    fn score(self: Self) -> U64
+impl Score for &U64:
+    fn score(self: &U64) -> U64:
+        return *self
+trait Bench:
+    fn read<S: Source>(self: &Self, s: &S, x: &U64) -> U64 where for<'a> S.Item<'a, U64>: Score
+type Row:
+    n: U64
+impl Bench for Row:
+    fn read<S: Source>(self: &Row, s: &S, x: &U64) -> U64 where for<'z> S.Item<'z, Bool>: Score:
+        return s.lend(x).score()
+fn take<B: Bench, S: Source>(b: &B, s: &S, x: &U64) -> U64 where for<'step> S.Item<'step, U64>: Score:
+    return b.read(s, x)
+fn main(out: Console<Write>):
+    let s = Echo(0)
+    let x: U64 = 42
+    let b = Row(0)
+    out.print_int(take(&b, &s, &x))

@@ -1,0 +1,26 @@
+import console
+import "parts/single.wy"
+
+trait Score:
+    fn score(self: Self) -> U64
+impl Score for &U64:
+    fn score(self: &U64) -> U64:
+        return *self
+trait Other:
+    type Item<'s, T> where Self: 's
+impl Other for Echo:
+    type Item<'s, T> = &'s T
+trait Source:
+    type Item<'s> where Self: 's
+    fn lend<'s>(self: &'s Self) -> Self.Item<'s>
+type Echo:
+    tag: U64
+impl Source for Echo:
+    type Item<'s> = &'s U64
+    fn lend<'s>(self: &'s Echo) -> &'s U64:
+        return &self.tag
+fn take<S: Other + Source>(s: &S) -> U64 where for<'s> (S as Source).Item<'s>: Score:
+    return s.lend().score()
+fn main(out: Console<Write>):
+    let s = Echo(42)
+    out.print_int(take(&s))

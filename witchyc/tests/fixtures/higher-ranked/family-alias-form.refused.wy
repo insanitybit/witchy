@@ -1,0 +1,12 @@
+import console
+import "parts/lending.wy"
+
+trait Score:
+    fn score(self: Self) -> U64
+impl Score for &U64:
+    fn score(self: &U64) -> U64:
+        return *self
+type Allow<S: Source> where for<'a> S.Item<'a, Bool>: Score = U64
+fn main(out: Console<Write>):
+    let v: Allow<Echo> = 42
+    out.print_int(v)

@@ -1,0 +1,14 @@
+import console
+import "parts/array.wy"
+
+trait Score:
+    fn score(self: Self) -> U64
+impl<X> Score for &X:
+    fn score(self: &X) -> U64:
+        return 42
+fn take<S: Source>(s: &S, x: &[U64; 2]) -> U64 where for<'a> S.Item<'a, U64, true>: Score:
+    return s.lend(x).score()
+fn main(out: Console<Write>):
+    let s = Echo(0)
+    let x: [U64; 2] = [0, 42]
+    out.print_int(take(&s, &x))

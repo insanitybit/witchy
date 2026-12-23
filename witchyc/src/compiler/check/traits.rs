@@ -193,7 +193,10 @@ impl Checker<'_> {
             // Resolve alternative applications only to explain a failed obligation.
             let own = if arguments.is_empty() || matches!(ty, Ty::Param { .. }) { Vec::new() } else { this.impl_trait_arguments(name, ty).unwrap_or_default() };
             // A type parameter has no concrete name: its own name, as written.
-            let written = match ty { Ty::Param { owner, index } if owner == this.definition => this.generics.get(index as usize).cloned().unwrap_or_default(),
+            let written = match ty {
+                Ty::Param { owner, index } if owner == this.definition &&
+                    this.generics.get(index as usize).is_some_and(|name| name.contains("#family")) => this.show_type(ty),
+                Ty::Param { owner, index } if owner == this.definition => this.generics.get(index as usize).cloned().unwrap_or_default(),
                 // A type with a type parameter inside has no concrete name either: its own name.
                 _ => this.layouts.display_type(ty, this.definition, this.generics).ok().or_else(|| this.layouts.nominal(ty).map(|n| format!("{n}<...>"))).unwrap_or_else(|| "this type".to_string()) };
             // A trait two files declare is `Name@file` inside: shown as written, with whose it is.

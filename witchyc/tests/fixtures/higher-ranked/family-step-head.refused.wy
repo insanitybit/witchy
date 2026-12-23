@@ -1,0 +1,17 @@
+import console
+import "parts/single.wy"
+
+trait Score:
+    fn score(self: Self) -> U64
+impl Score for &U64:
+    fn score(self: &U64) -> U64:
+        return *self
+trait Other:
+    type Item<'s> where Self: 's
+impl Other for Echo:
+    type Item<'s> = &'s Bool
+fn take<S: Source + Other>(s: &S) -> U64 where for<'s> (S as Other).Item<'s>: Score:
+    return 42
+fn main(out: Console<Write>):
+    let s = Echo(42)
+    out.print_int(take(&s))
