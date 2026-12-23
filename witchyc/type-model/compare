@@ -447,6 +447,29 @@ for mutation in receiver trait input reuse length missing ambiguous premise; do
 done
 
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/LastRead.olean" witchyc/type-model/LastRead.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/QueryLoan.olean" witchyc/type-model/QueryLoan.lean
+t/test rust --incremental --lib compiler::check::nested_evidence::query::grid -- --ignored --exact --nocapture >"$dir/query-test" || { cat "$dir/query-test"; exit 1; }
+grep '^query-loan-v1 ' "$dir/query-test" >"$dir/query-rust"
+test "$(wc -l <"$dir/query-rust")" -eq 480
+sed '/^query-loan-v1 0 0 0 1 0 1 /s/lifetime/loan/' "$dir/query-rust" >"$dir/query-lifetime"
+sed '/^query-loan-v1 1 3 0 0 1 1 /s/refuse lifetime/accept Entry.read#0(2,1,0) \&q.number -> 3/' "$dir/query-rust" >"$dir/query-storage"
+sed '/^query-loan-v1 0 2 0 0 0 0 /s/accept .*/refuse loan/' "$dir/query-rust" >"$dir/query-direct"
+sed '/^query-loan-v1 0 2 1 0 0 0 /s/refuse loan/accept query(2,1) Entry.read#0(2,1) \&self.number -> 2/' "$dir/query-rust" >"$dir/query-generic"
+sed '/^query-loan-v1 1 0 1 0 0 1 /s/accept .*/refuse loan/' "$dir/query-rust" >"$dir/query-last"
+sed '/^query-loan-v1 1 0 2 0 3 0 /s/relay(2,1,0)/relay(2,1,3)/' "$dir/query-rust" >"$dir/query-borrow"
+sed '/^query-loan-v1 1 0 2 0 3 0 /s/query(2,1,0)/query(2,1)/' "$dir/query-rust" >"$dir/query-forward"
+sed '/^query-loan-v1 0 1 2 0 3 0 /s/read#0(2,1)/read#0(2,1,0)/' "$dir/query-rust" >"$dir/query-impl"
+sed '/^query-loan-v1 1 0 2 1 0 0 /s/(2,1,1)/(2,1)/g' "$dir/query-rust" >"$dir/query-alias"
+sed '/^query-loan-v1 1 0 2 1 0 0 /s/q.value/self.value/' "$dir/query-rust" >"$dir/query-field"
+sed '/^query-loan-v1 1 0 2 1 0 0 /s/1$/0/' "$dir/query-rust" >"$dir/query-result"
+sed '/^query-loan-v1 1 0 2 0 3 0 /s/read#0/read#1/' "$dir/query-rust" >"$dir/query-method"
+sed '1d' "$dir/query-rust" >"$dir/query-missing"
+sed '1p' "$dir/query-rust" >"$dir/query-duplicate"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/QueryLoanGrid.lean "$dir/query-rust" --reject \
+    "$dir/query-lifetime" "$dir/query-storage" "$dir/query-direct" "$dir/query-generic" \
+    "$dir/query-last" "$dir/query-borrow" "$dir/query-forward" "$dir/query-impl" "$dir/query-alias" \
+    "$dir/query-field" "$dir/query-result" "$dir/query-method" "$dir/query-missing" "$dir/query-duplicate"
+
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/BorrowedMethod.olean" witchyc/type-model/BorrowedMethod.lean
 t/test rust --incremental --lib compiler::traits_tests::borrowed_method::grid -- --ignored --exact --nocapture >"$dir/borrowed-test" || { tail -35 "$dir/borrowed-test"; exit 1; }
 grep '^borrowed-method-v1 ' "$dir/borrowed-test" >"$dir/borrowed-rust"

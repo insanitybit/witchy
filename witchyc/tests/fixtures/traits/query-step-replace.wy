@@ -1,0 +1,14 @@
+import console
+import "parts/input-origin.wy"
+import "parts/query-step.wy"
+
+fn main(c: Console<Write>):
+    let mut seed: U64 = 42
+    let mut x: U64 = 7
+    let mut key = Key(&x)
+    let owner = Entry(&seed)
+    let held: &U64 = relay(&owner, &key)
+    let spare: U64 = 13
+    key = Key(&spare)
+    c.print_int(*held)
+    c.print_int(*key.value)

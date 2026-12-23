@@ -179,6 +179,15 @@ reference even though the result names the lifetime of the receiver
 borrow. [Use that result](../tests/fixtures/traits/input-origin.wy)
 before changing the value borrowed by the key.
 
+The [direct call](../tests/fixtures/traits/query-step-direct.wy)
+uses an impl with two independent inner lifetimes. The value borrowed
+by the key can change while the result is live. Through a
+[generic helper](../tests/fixtures/traits/query-step-forwarded.refused.wy),
+the same update has to wait. The helper works for both impls.
+You can [replace the key](../tests/fixtures/traits/query-step-replace.wy)
+itself in either case. The method cannot
+[return an address into the key](../tests/fixtures/traits/query-step-storage.refused.wy).
+
 ### Choosing the method
 
 Each impl's methods are functions of their own, `Type.method#n`, a name no source spells

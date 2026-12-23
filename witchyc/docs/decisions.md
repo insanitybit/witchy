@@ -11369,3 +11369,21 @@ help. The comparison records the inferred arguments in the caller
 and the arguments used by the selected method. Forming the equations
 from source and implementing propagation with a queue remain outside
 this proof.
+
+## Distinguish the key from what it borrows
+
+A trait method can name the receiver lifetime on a returned
+reference and still use an inner reference from the query when
+the impl ties the two inner lifetimes together. In a generic
+caller keep the possible results of every permitted header.
+Changing the [referent](../tests/fixtures/traits/query-step-keep.refused.wy)
+before its last read is unsound. Replacing the
+[key container](../tests/fixtures/traits/query-step-replace.wy)
+is allowed if the result cannot point into its storage.
+
+The [offline rule](../type-model/README.md#borrowing-a-value-held-by-a-query)
+checks the selected body against its header, then the continuation
+against the caller's view. The model separates aliases from distinct
+formal paths even if both have the same address. Its proof covers
+finite reads and updates on initially populated addresses. Keep
+source translation and the existing loan comparison separate.

@@ -1,0 +1,13 @@
+import console
+import "parts/input-origin.wy"
+import "parts/query-step.wy"
+
+type Wrong<'a>:
+    value: &'a U64
+
+impl<'a, 'b> Read<Key<'b>, U64> for Wrong<'a>:
+    fn read<'m>(self: &'m Wrong<'a>, q: &Key<'b>) -> &'m U64:
+        return q.value
+
+fn main():
+    return

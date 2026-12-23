@@ -1491,3 +1491,53 @@ does not prove that Rust extracts these equations, that its work
 queue runs the same steps or that it finds every source typing.
 Visibility, coherence, bounds, lifetime origins, scalar normalization
 and the validity of the implementations are separate judgments.
+
+## Borrowing a value held by a query
+
+In the [query example](../tests/fixtures/traits/parts/input-origin.wy)
+the receiver and key both hold references with the same lifetime.
+The impl can return the value held by the key. A second
+[impl](../tests/fixtures/traits/parts/query-step.wy) gives those
+references independent lifetimes. Its body can return the receiver's
+own field. Neither impl may return an address into the storage of
+the briefly borrowed key.
+
+[QueryLoan](QueryLoan.lean) distinguishes four paths. Each input
+has a storage address and the address of its stored reference.
+The rule compares a path's origin with the promised lifetime in
+every world satisfying the input outlives requirements. The
+`decision` theorem uses a counterexample world to exclude the
+paths that the lifetime graph fails to justify.
+
+A direct call sees one impl header. A generic forwarder has to
+admit both choices. Its obligations are the union of the paths
+either header permits. This remains true through any positive
+number of unchanged forwarding steps.
+
+* `continuation` characterizes successful reads in every permitted
+  body for a finite sequence of reads and changes. The addresses
+  need only be populated initially. Aliases are allowed.
+* `risk` gives a permitted body and an invalid execution for a
+  rejected sequence. A different header may witness the failure.
+  `needed` shows why no address can be dropped when arbitrary
+  replacements before a later read are possible.
+* `validation` specifies which claims are accepted. `validated`
+  relates the returned address to the selected field, every
+  intermediate signature and execution of the continuation.
+
+[QueryLoanGrid](QueryLoanGrid.lean) compares 480 `query-loan-v1`
+observations. The [Rust test](../src/compiler/check/nested_evidence/query.rs)
+follows each instantiated edge, checks its substitutions and reads
+the field in the selected body. It translates each signature's
+ordered result origins using the caller's initializers. Two paths
+can have the same address. The comparison includes 227 successes,
+180 lifetime refusals and 73 conflicting updates. Fourteen altered
+transcripts test missing records, the chosen method, forwarding,
+aliasing, the donor, its address and both kinds of refusal.
+
+This proof models a shared scalar result, two records and an
+unchanged argument order. It assumes the initial address map and
+the interpretation of an update. It does not derive these from
+Witchy syntax, model unique borrows or prove Rust's control flow
+analysis. The offline transcript comparison and the separate
+loan comparison exercise different judgments.

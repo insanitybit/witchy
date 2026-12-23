@@ -1,5 +1,6 @@
 //! Ordered lifetime evidence from ordinary signature and body checking.
 //! This comparison is run explicitly by type-model/compare.
+mod query;
 use super::Lifetime;
 use crate::compiler::{check, logical_body::Ty, parse};
 

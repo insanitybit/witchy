@@ -1,0 +1,13 @@
+import "input-origin.wy"
+
+// Only the lifetime inside the entry bounds the result in this impl.
+pub type Separate<'a>:
+    value: &'a U64
+    number: U64
+
+impl<'a, 'b> Read<Key<'b>, U64> for Separate<'a>:
+    fn read<'m>(self: &'m Separate<'a>, q: &Key<'b>) -> &'m U64:
+        return &self.number
+
+pub fn relay<'m, T, V, Z: Read<T, V>>(z: &'m Z, q: &T) -> &'m V:
+    return query(z, q)
