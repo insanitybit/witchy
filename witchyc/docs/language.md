@@ -514,6 +514,19 @@ can have stronger guarantees. In an effect report, `dynamic method
 permission` marks an effect the interface allows even when every current
 implementation happens to avoid it.
 
+In [this extension](../tests/fixtures/source-effects/extension-promises.wy),
+`More.answer` calls `Meter.value`. Both methods promise `noalloc`,
+`noblock` and `noreentry`. The same helper accepts a `Reading` or a
+borrowed `dyn Meter`. If you [remove `noblock` from `Meter.value`](../tests/fixtures/source-effects/extension-noblock.refused.wy),
+the compiler refuses `More.answer` even though `Reading.value` only
+reads a field. Every implementation of `Meter` can use the default.
+
+On a [cycle of generic calls](../tests/fixtures/source-effects/recursive-method.wy),
+pass the type parameters through unchanged. Passing a
+[wrapper around a parameter](../tests/fixtures/source-effects/recursive-method.refused.wy)
+would require a new type on each turn. The compiler checks this
+rule before following the effects of calls around the cycle.
+
 Follow a guard through a [pair of recursive helpers](../tests/fixtures/source-effects/recursive-quiet.wy).
 The helper that returns with the guard still live calls its disposer.
 Incrementing a borrowed counter there keeps all four promises. The

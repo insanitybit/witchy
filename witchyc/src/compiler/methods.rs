@@ -26,6 +26,19 @@ pub(super) fn missing_projection(ty: &a::Type, at: &std::ops::Range<usize>) -> D
 
 /// The function a method becomes.
 pub(super) fn name(owner: &str, method: &str) -> String { format!("{owner}.{method}") }
+
+/// Recover the source name of a lifted default body (`parser::default_function`).
+/// The forwarding method of a blanket impl is instead `#Trait.method`.
+pub(super) fn default_name(function: &str) -> Option<String> {
+    let (owner, method) = function.split_once('#')?;
+    if owner.is_empty() || owner.contains('.') || method.contains(['.', '#'])
+        || !method.starts_with(|c: char| c == '_' || c.is_alphabetic())
+    {
+        return None;
+    }
+    Some(name(owner.split('@').next()?, method.split('@').next()?))
+}
+
 /// The function a method of an impl becomes: `number` is which of the type's impls of the
 /// trait it is in, for a trait with type parameters.
 pub(super) fn lifted(owner: &str, method: &str, number: Option<u32>) -> String {
@@ -194,7 +207,8 @@ fn widen_opaque(f: &mut a::Function, traits: &Traits) -> Result<(), Diagnostic> 
     Ok(())
 }
 /// The function that is given a type to say it implements a trait's supertraits.
-fn supertraits(trait_name: &str) -> String { format!("{trait_name}#supertraits") }
+/// Keep the witness disjoint from a default method named `supertraits`.
+fn supertraits(trait_name: &str) -> String { format!("{trait_name}#witness#supertraits") }
 fn written(name: String, module: u32, span: &std::ops::Range<usize>, body: Vec<a::Statement>) -> a::Function {
     a::Function::generated(name, module, span, body)
 }

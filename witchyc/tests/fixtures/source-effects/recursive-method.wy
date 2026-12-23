@@ -1,0 +1,21 @@
+import console
+trait Work:
+    fn weight<X>(self: &Self, x: X) -> U64
+type Boxed<T>:
+    value: T
+type Meter:
+    n: U64
+impl Work for Meter:
+    fn weight<X>(self: &Meter, x: X) -> U64:
+        return self.n
+fn direct<T: Work, X>(m: &T, x: X, again: Bool) -> U64:
+    if again:
+        return other(m, x)
+    return m.weight(x)
+fn other<T: Work, X>(m: &T, x: X) -> U64:
+    return direct(m, x, false)
+fn sample(m: &Meter) -> U64 noalloc:
+    return direct(m, true, true)
+fn main(out: Console<Write>):
+    let m = Meter(42)
+    out.print_int(sample(&m))

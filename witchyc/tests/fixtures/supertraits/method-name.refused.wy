@@ -1,0 +1,14 @@
+import console
+trait Base:
+    fn amount(self: &Self) -> U64
+trait Bonus: Base:
+    fn supertraits(self: &Self) -> U64:
+        return self.amount() + 1
+type Score:
+    total: U64
+impl Bonus for Score
+fn show<S: Bonus>(s: &S) -> U64:
+    return s.supertraits()
+fn main(out: Console<Write>):
+    let s = Score(41)
+    out.print_int(show(&s))

@@ -1,0 +1,10 @@
+trait Work:
+    fn weight<X>(self: &Self, x: X) -> U64 suspends
+type Boxed<T>:
+    value: T
+fn inner<T: Work, X>(t: &T, x: X, again: Bool) -> U64:
+    if again:
+        return inner(t, Boxed(x), false)
+    return t.weight(x)
+fn main():
+    return

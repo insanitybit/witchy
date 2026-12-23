@@ -104,6 +104,7 @@ fn refuse(at: (usize, usize), message: String) -> Diagnostic { Diagnostic::new("
 /// diagnostic to spell.
 fn shown(name: &str) -> String {
     let (name, number) = match name.rsplit_once('#') { Some((head, n)) if head.contains('.') && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => (head, Some(n)), _ => (name, None) };
+    if let Some(method) = super::methods::default_name(name) { return method; }
     let bare = name.split('@').next().unwrap_or(name).replace('#', "");
     match number { Some(n) => format!("{bare}#{n}"), None => bare }
 }

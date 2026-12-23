@@ -39,25 +39,44 @@ impl Plan {
         let (written, header) = match self.headers.get(written) { Some(header) => (written.rsplit_once('#').map_or(written.as_str(), |(method, _)| method), format!(" ({header})")), 
             // A closure's, which is one impl: its method as written.
             None => (match written.rsplit_once('#') { Some((method, number)) if method.contains('.') && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) => method, _ => written.as_str() }, String::new()) };
-        let name = written.split('@').next().unwrap_or("").replace('#', "");
+        let (name, header) = match super::methods::default_name(written) {
+            Some(method) => (method, " (default)".to_string()),
+            None => (written.split('@').next().unwrap_or("").replace('#', ""), header),
+        };
         let args: Vec<_> = instance.arguments.iter().filter_map(|t| self.types.type_name(*t).ok())
             .map(|name| name.split('@').next().unwrap_or("").to_string()).collect();
         if args.is_empty() { format!("{name}{header}") } else { format!("{name}<{}>{header}", args.join(", ")) }
     }
 }
 
-fn constraints(functions:&mut[Function],types:&mut Types)->Result<()> {
-    let edges:Vec<Vec<usize>>=functions.iter().map(|f|f.calls.iter().map(|e|e.definition.0 as usize).collect()).collect();
-    // A call is recursive exactly when caller and callee are in one strongly connected component.
-    let component=super::call_graph::components(&edges);
-    for (i,f)in functions.iter().enumerate(){for edge in &f.calls{let callee=&functions[edge.definition.0 as usize];
-        if component[edge.definition.0 as usize]==component[i]&&(!f.type_parameters.is_empty()||!callee.type_parameters.is_empty()) {
-            if edge.substitutions.len()!=f.type_parameters.len()||edge.substitutions.iter().zip(&f.type_parameters).any(|(a,p)|*a!=p.ty){
-                let shown=|name:&str|name.split('@').next().unwrap_or(name).to_string();
-                return Err(Diagnostic::new("W0401",f.span.0..f.span.1,format!("polymorphic recursion requires identical type substitutions: `{}` reaches `{}` again with other type arguments than its own type parameters",shown(&f.name),shown(&callee.name))));
+// Check recursive substitutions before any fixed point over instantiated
+// calls. Effect summaries for a generic method include its arguments. A
+// recursive edge that wraps one of them would grow the summary on every pass.
+fn check_recursion(functions: &[Function]) -> Result<()> {
+    let edges: Vec<Vec<usize>> = functions.iter().map(|f|
+        f.calls.iter().map(|e| e.definition.0 as usize).collect()).collect();
+    let component = super::call_graph::components(&edges);
+    for (i, f) in functions.iter().enumerate() {
+        for edge in &f.calls {
+            let j = edge.definition.0 as usize;
+            if component[j] != component[i] { continue; }
+            let callee = &functions[j];
+            if f.type_parameters.is_empty() && callee.type_parameters.is_empty() { continue; }
+            if edge.substitutions.len() != f.type_parameters.len()
+                || edge.substitutions.iter().zip(&f.type_parameters).any(|(a, p)| *a != p.ty)
+            {
+                let shown = |name: &str| super::methods::default_name(name)
+                    .unwrap_or_else(|| name.split('@').next().unwrap_or(name).to_string());
+                return Err(Diagnostic::new("W0401", f.span.0..f.span.1, format!(
+                    "polymorphic recursion requires identical type substitutions: `{}` reaches `{}` again with other type arguments than its own type parameters",
+                    shown(&f.name), shown(&callee.name))));
             }
         }
-    }}
+    }
+    Ok(())
+}
+
+fn constraints(functions:&mut[Function],types:&mut Types)->Result<()> {
     for f in functions.iter_mut(){let mut unique=vec![];for t in &f.element_limits{if !unique.contains(t){unique.push(*t);}}f.element_limits=unique;if f.element_limits.len()+f.type_parameters.len()>4096{return Err(error("generic constraint state limit"));}}
     // A callee's requirements only grow. Each call edge has already substituted
     // the ones before its cursor. Keep declaration and call order for diagnostics.
@@ -800,6 +819,7 @@ fn flatten(body: &mut Vec<Stmt>, selected: Vec<(usize, Vec<Stmt>)>) {
 }
 /// Shared suspension validation and concrete instance selection for both targets.
 pub(super) fn prepare(mut p:Program)->Result<Plan>{
+    check_recursion(&p.functions)?;
     let quiet=super::effects::check(&mut p)?;
     plan(p,quiet)
 }

@@ -1,0 +1,21 @@
+import console
+dyn trait Meter:
+    fn value(self: &Self) -> U64 noalloc noreentry
+trait More: Meter:
+    fn answer(self: &Self) -> U64 noalloc noblock noreentry:
+        return self.value() + 1
+impl<T: Any + Meter> More for T
+type Reading:
+    n: U64
+impl Meter for Reading:
+    fn value(self: &Reading) -> U64:
+        return self.n
+fn helper<T: Any + Meter>(p: &T) -> U64 noalloc noblock noreentry:
+    return p.answer()
+fn through(p: &dyn Meter) -> U64 noalloc noblock noreentry:
+    nosuspend:
+        return helper(p)
+fn main(out: Console<Write>):
+    let x = Reading(41)
+    out.print_int(helper(&x))
+    out.print_int(through(&x))

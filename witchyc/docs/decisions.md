@@ -11156,3 +11156,22 @@ The [offline comparison](../type-model/SelectionGrid.lean) checks
 positive and negative outcomes against the Rust checker and
 instantiated plan. Ordinary checking uses the existing header
 algorithm. No change to source dispatch or the loan model.
+
+## Check recursive calls before computing effects
+
+An effect summary can mention the arguments to a generic trait
+method. If a recursive call substitutes `Boxed<X>` for `X`,
+propagating those arguments can exhaust the substitution limit
+before reaching the check for polymorphic recursion. Run the
+existing check on each recursive edge before propagating effects.
+This includes mutually recursive calls and unused bodies.
+[Forwarding the same arguments](../tests/fixtures/source-effects/recursive-method.wy)
+still permits a fixed point.
+
+A default method and the compiler's check that an impl satisfies
+its parent traits need distinct names. A method can itself be
+called [`supertraits`](../tests/fixtures/supertraits/method-name.wy).
+Use a separate internal name for the check. In an effect report
+show a forwarding method and the default body it calls separately,
+with `(default)` on the latter. A broken promise in the default
+names the declaring trait and method.

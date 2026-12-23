@@ -729,6 +729,14 @@ mod tests {
     }
 
     #[test]
+    fn a_default_body_and_its_forwarder_have_distinct_names() {
+        let source = include_str!("../../tests/fixtures/source-effects/extension-promises.wy");
+        let report = inspect(source.strip_prefix("import console\n").unwrap());
+        assert!(report.contains("More.answer<Reading> -> More.answer<Reading> (default)"), "{report}");
+        assert!(!report.contains("Moreanswer"), "{report}");
+    }
+
+    #[test]
     fn held_authority_is_independent_of_execution() {
         let report = inspect(
             "fn ignore(own: &Allocator) -> U64:\n    return 42\n\nfn main(console: Console<Write>, allocator: Allocator):\n    console.print_int(ignore(&allocator))\n",

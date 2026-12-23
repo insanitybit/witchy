@@ -1,0 +1,1 @@
+polymorphic recursion requires identical type substitutions: `inner` reaches `inner`
