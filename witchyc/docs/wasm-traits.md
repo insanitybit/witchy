@@ -142,6 +142,13 @@ two `Wrap<Row>` inputs [would overlap](../tests/fixtures/traits/header-nested-op
 
 ### Parameters from the receiver and the trait
 
+The [map helpers](../library/wasm-span.wy) such as `get_by_span`
+remain free functions. An inherent impl must cover every instance
+of a type or one specific instance. A trait impl can also bind
+parameters through its trait arguments. The [query on a string
+map](../tests/fixtures/hashmap/query-input.wy) uses the borrowed
+key to supply one of those arguments.
+
 ```
 impl<Y, X> Finish<Y> for Tag<X>:
     type Reply = Duo<Tag<X>, Y>
