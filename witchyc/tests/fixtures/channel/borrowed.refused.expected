@@ -1,1 +1,1 @@
-`number` does not live long enough: argument requires that `number` is borrowed for `'static` (`Sender.try_send` keeps what it is given there for as long as the program runs); give it a value that borrows nothing
+`sender` does not live long enough: argument requires that `sender` is borrowed for `'static` (`Sender.try_send` keeps what it is given there for as long as the program runs); give it a value that borrows nothing

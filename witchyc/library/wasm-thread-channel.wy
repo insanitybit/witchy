@@ -121,7 +121,7 @@ fn changed(gate: U64, token: U64) -> U64 suspends:
         let pipe = memory.box_ref(&owner)
         let head = (*pipe).head
         let kept = memory.box_into_word(owner)
-        return memory.thread_local_park(park(head))
+        return memory.thread_local_park(park_at(head))
     return pause_for(token)
 
 impl<T: 'static + Any + Discard> ThreadChannel<T>:

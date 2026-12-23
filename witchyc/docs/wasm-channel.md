@@ -41,6 +41,15 @@ each value is received, given back or disposed of, once (`tests/fixtures/channel
 Values are `'static` (`channel/borrowed.refused.wy`) and disposable. Neither end is `Send`: both
 stay on the thread that made them.
 
+## Memory
+
+Both ends hold a [counted owner](pointer-memory.md) of one allocation: the ring of values, the
+waiting tasks and the count of open senders. The last end to close frees it. The library names
+none of it by address, so the ownership rules that check a program check the channel too.
+
+The ring is `capacity` cells, each empty or holding a value, and `Channel.new` writes every one.
+Making a channel therefore takes time in proportion to its capacity. A send or a receive does not.
+
 ## Waiting
 
 The channel holds two lists of waiting tasks, for room and for a value
