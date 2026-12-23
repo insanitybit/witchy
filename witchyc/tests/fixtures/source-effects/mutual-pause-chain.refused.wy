@@ -1,0 +1,21 @@
+import console
+
+fn start(n: U64) -> U64:
+    return even(n)
+
+fn even(n: U64) -> U64:
+    if n == 0:
+        return 42
+    return odd(n - 1)
+
+fn odd(n: U64) -> U64:
+    if n == 0:
+        return last()
+    return even(n - 1)
+
+fn last() -> U64 suspends:
+    return 41
+
+fn main(console: Console<Write>):
+    nosuspend:
+        console.print_int(start(4))

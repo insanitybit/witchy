@@ -72,8 +72,11 @@ record, and everything else is library code the ordinary checker sees.
    its trait method is `suspends`; a `nosuspend` parameter is given a type whose methods
    never pause (or another `nosuspend` parameter); no call in a `nosuspend:` block may pause.
    Closures' call trait is `suspends`, so a closure's effect follows its body through
-   generic code. Nothing pauses at run time yet: the check is what makes the lowering of
-   step 7 safe to add.
+   generic code. The checker records each caller that used a summary. Even a quiet
+   summary can acquire an effect from a later definition. A change schedules its
+   earlier callers for another pass. Substituting a type can identify a new method
+   on that pass, so the checker records those reads as well. Each effect starts
+   with a fresh set of dependencies.
 6. Non-blocking host operations and an event loop; echo again, concurrently. **Done**, in
    plain code over a `Group` (docs/wasm-capabilities.md): `wait` is `poll`, sockets have
    `try_read`/`try_write`, listeners `try_accept`. `examples/echo/server.wy`, one thread,

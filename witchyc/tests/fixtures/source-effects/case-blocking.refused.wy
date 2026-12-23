@@ -1,0 +1,20 @@
+import console
+
+fn output<T>(value: T, out: &Console<Write>) noblock:
+    send(value, out)
+
+fn send<T>(value: T, out: &Console<Write>):
+    return
+
+specialize<U64> fn send(value: U64, out: &Console<Write>):
+    relay(value, out)
+
+fn relay(value: U64, out: &Console<Write>):
+    end(value, out)
+
+fn end(value: U64, out: &Console<Write>):
+    out.print_int(value)
+
+fn main(console: Console<Write>):
+    output(7, &console)
+    console.print_int(42)

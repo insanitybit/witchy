@@ -437,6 +437,12 @@ makes a program's own type callable ([call traits](wasm-closures.md#call-traits-
 Public functions that may pause declare `suspends`.
 A `nosuspend:` block limits its calls to functions that cannot pause, and
 a generic bound such as `T: Read nosuspend` limits calls through that bound.
+The check follows intermediate calls, including [recursive
+calls](../tests/fixtures/source-effects/mutual-pause-chain.wy). When a
+helper calls a method on a type parameter, passing a concrete receiver
+can [identify a quiet method](../tests/fixtures/source-effects/selected-implementation.wy).
+If [that implementation can pause](../tests/fixtures/source-effects/selected-implementation.refused.wy),
+an enclosing `nosuspend:` block rejects the call.
 [Suspension rules](design-async.md#the-rules) ·
 [Effect checks](../tests/fixtures/effects/)
 
@@ -505,6 +511,10 @@ cleanup. A trait method promise applies to every implementation. Through
 a type parameter, rely only on the promises the bound makes available.
 For example, a callback parameter with no promise could allocate, even
 if today's callers all supply functions that do arithmetic alone.
+When a generic caller promises `noblock`, its callee's fallback and
+each specialization must uphold that promise. Even a [single blocking
+case](../tests/fixtures/source-effects/case-blocking.refused.wy)
+can invalidate it.
 
 The same rule applies to a [borrowed dynamic view](../tests/fixtures/source-effects/view-promises.wy).
 Each method has its own promises. Passing the view through a generic

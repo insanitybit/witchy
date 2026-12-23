@@ -97,6 +97,19 @@ struct Analysis<'a> {
     bit: u8,
     direct: Vec<u8>,
     cases: BTreeMap<usize, Vec<usize>>,
+    // During one solve, callers that have consulted each summary.
+    readers: Vec<Vec<usize>>,
+}
+
+// The initial pass adds callers in order. A later substitution may
+// discover another implementation, including one earlier in the file.
+fn observe(readers: &mut [Vec<usize>], callee: usize, caller: usize) {
+    let Some(list) = readers.get_mut(callee) else { return };
+    if list.last().is_none_or(|&last| last < caller) {
+        list.push(caller);
+    } else if let Err(index) = list.binary_search(&caller) {
+        list.insert(index, caller);
+    }
 }
 
 fn refuse(at: (usize, usize), message: String) -> Diagnostic { Diagnostic::new("W0401", at.0..at.1, message) }
@@ -185,6 +198,9 @@ impl Analysis<'_> {
     }
     /// Function `g` called from `f` with these type arguments, in terms of `f`'s parameters.
     fn apply(&mut self, f: u32, g: u32, substitutions: &[Ty]) -> Result<Summary> {
+        // An empty summary can grow. Record the read even when the
+        // selected method has no known effects on this pass.
+        observe(&mut self.readers, g as usize, f as usize);
         let summary = self.summaries[g as usize].clone();
         let mut out = Summary { always: summary.always, via: Vec::new() };
         for (index, m, arguments) in summary.via {
@@ -209,9 +225,22 @@ impl Analysis<'_> {
     fn solve(&mut self) -> Result<()> {
         let n = self.program.functions.len();
         self.summaries = vec![Summary::default(); n];
-        loop {
-            let mut changed = false;
-            for f in 0..n {
+        self.readers = vec![Vec::new(); n];
+        if self.bit != 0 {
+            for (&base, cases) in &self.cases {
+                for &case in cases { observe(&mut self.readers, case, base); }
+            }
+        }
+        // Visit every definition once. Thereafter a change can affect
+        // only functions that read the old summary. A reader still due
+        // this round will see it immediately. Revisit earlier readers
+        // in source order, including the definition itself on a back edge.
+        let mut pending: Vec<_> = (0..n).collect();
+        let mut queued = vec![true; n];
+        let mut next = Vec::new();
+        while !pending.is_empty() {
+            for f in pending.drain(..) {
+                queued[f] = false;
                 if self.program.functions[f].required { continue; }
                 let mut summary = Summary { always: if self.bit == 0 { self.program.effects[f].suspends } else { self.direct[f] & self.bit != 0 }, via: Vec::new() };
                 // Substitution needs mutable type interning, but never
@@ -228,10 +257,18 @@ impl Analysis<'_> {
                 if self.bit != 0 && self.cases.get(&f).is_some_and(|ids| ids.iter().any(|&i| self.summaries[i].possible())) {
                     summary.always = true;
                 }
-                if !summary.same(&self.summaries[f]) { self.summaries[f] = summary; changed = true; }
+                if !summary.same(&self.summaries[f]) {
+                    self.summaries[f] = summary;
+                    for &reader in &self.readers[f] {
+                        if !std::mem::replace(&mut queued[reader], true) { next.push(reader); }
+                    }
+                }
             }
-            if !changed { return Ok(()); }
+            next.sort_unstable();
+            std::mem::swap(&mut pending, &mut next);
         }
+        self.readers.clear();
+        Ok(())
     }
 }
 
@@ -310,7 +347,7 @@ impl Quiet {
 pub(super) fn check(program: &mut Program) -> Result<Quiet> {
     if program.effects.len() != program.functions.len() { return Err(Diagnostic::new("W0401", 0..0, "effect facts do not match the functions")); }
     let by_name = program.functions.iter().enumerate().map(|(i, f)| (f.name.clone(), i as u32)).collect();
-    let mut analysis = Analysis { program, by_name, summaries: Vec::new(), filter: true, bit: 0, direct: Vec::new(), cases: BTreeMap::new() };
+    let mut analysis = Analysis { program, by_name, summaries: Vec::new(), filter: true, bit: 0, direct: Vec::new(), cases: BTreeMap::new(), readers: Vec::new() };
     analysis.solve()?;
     // Without a nosuspend parameter the filtered and raw transfer
     // functions coincide, and there are no instance obligations to retain.

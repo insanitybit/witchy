@@ -1,0 +1,28 @@
+import console
+
+trait Read:
+    fn get(self: &Self) -> U64 suspends
+
+type Page:
+    n: U64
+
+fn through(page: &Page) -> U64:
+    return via(page)
+
+fn via<R: Read>(reader: &R) -> U64:
+    return reader.get()
+
+impl Read for Page:
+    fn get(self: &Page) -> U64:
+        return forward(self.n)
+
+fn forward(n: U64) -> U64:
+    return finish(n)
+
+fn finish(n: U64) -> U64:
+    return n
+
+fn main(console: Console<Write>):
+    let page = Page(42)
+    nosuspend:
+        console.print_int(through(&page))

@@ -11191,3 +11191,22 @@ the instantiated call and compares both the original and selected
 return paths. The [proof boundary](../type-model/README.md#checking-a-selected-generic-body)
 lists its assumptions. The compiler and existing loan checks keep
 their ordinary paths.
+
+## Revisit the callers of a changed effect summary
+
+A call chain ending in a suspending function can take one pass per
+definition when callers come first. Scanning the whole program each
+time also revisits unrelated functions. Keep the same least fixed
+point and track which definitions read each summary. Record a read
+even when the summary is empty. In a later pass, substituting a
+receiver may identify another implementation and add a dependency.
+
+Read the effect of each specialization when checking a fallback's
+execution promises. Suspension still has its separate check on each
+case. Start a fresh computation for each effect and for the check
+of unfiltered callback requirements. Process changed callers in
+source order and keep recursive calls in the dependency graph.
+The [method](../tests/fixtures/source-effects/selected-implementation.refused.wy),
+[recursive](../tests/fixtures/source-effects/mutual-pause-chain.refused.wy)
+and [case](../tests/fixtures/source-effects/case-blocking.refused.wy)
+examples have accepted counterparts in the same directory.
