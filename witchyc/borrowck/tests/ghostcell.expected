@@ -1,5 +1,5 @@
 both_live: accepted
 short_cell_borrow: refused: borrowed value does not live long enough: `c` ends here while a reference to it is used later
 short_cell_borrow_mut: refused: borrowed value does not live long enough: `c` ends here while a reference to it is used later
-short_cell_borrow_mut2: refused: borrowed value does not live long enough: `c2` ends here while a reference to it is used later
+short_cell_borrow_both: refused: borrowed value does not live long enough: `c2` ends here while a reference to it is used later
 token_twice: refused: cannot borrow `token` as mutable, or write it, because it is also borrowed as mutable: `token` is borrowed (line 81) and the loan is held by `two`, which is used later

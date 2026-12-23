@@ -1,4 +1,4 @@
-// Two cells lent `&mut` at once need `borrow_mut2`: `borrow_mut` lends the token `&mut` each time.
+// Two cells lent `&mut` at once need `borrow_both`: `borrow_mut` lends the token `&mut` each time.
 import console
 import ghost
 

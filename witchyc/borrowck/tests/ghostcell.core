@@ -1,13 +1,13 @@
 ; GhostCell result lifetimes (OWNERSHIP-DESIGN §6): every result's lifetime bounds both the
 ; token's loan and the cell's. A long-lived token with a short-lived cell is refused through
-; `borrow`, `borrow_mut` and `borrow_mut2`.
+; `borrow`, `borrow_mut` and `borrow_both`.
 (struct GhostToken (brand int))
 (struct GhostCell (value int))
 (struct Two (lt t) (a (&mut t int)) (b (&mut t int)))
 
 (extern cell_borrow (lt a) (params (c (& a GhostCell)) (token (& a GhostToken))) (result (& a int)))
 (extern cell_borrow_mut (lt a) (params (c (& a GhostCell)) (token (&mut a GhostToken))) (result (&mut a int)))
-(extern borrow_mut2 (lt t) (params (token (&mut t GhostToken)) (a (& t GhostCell)) (b (& t GhostCell)))
+(extern borrow_both (lt t) (params (token (&mut t GhostToken)) (a (& t GhostCell)) (b (& t GhostCell)))
   (result (Two t)))
 
 ; Both cells and the token live as long as the results: accepted.
@@ -21,7 +21,7 @@
     (let rt (&mut token))
     (let r1 (& c1))
     (let r2 (& c2))
-    (let two (call borrow_mut2 (move rt) (copy r1) (copy r2)))
+    (let two (call borrow_both (move rt) (copy r1) (copy r2)))
     (match two
       (Two (x y)
         (<- (* x) 10)
@@ -53,7 +53,7 @@
     (<- (* r) 5)
     (return 0)))
 
-(fn short_cell_borrow_mut2 (params) (result int)
+(fn short_cell_borrow_both (params) (result int)
   (locals (token GhostToken) (c1 GhostCell) (c2 GhostCell) (rt (&mut a GhostToken))
           (r1 (& b GhostCell)) (r2 (& c GhostCell)) (two (Two d)) (x (&mut e int)) (y (&mut f int)))
   (body
@@ -63,7 +63,7 @@
     (let rt (&mut token))
     (let r1 (& c1))
     (let r2 (& c2))
-    (let two (call borrow_mut2 (move rt) (copy r1) (copy r2)))
+    (let two (call borrow_both (move rt) (copy r1) (copy r2)))
     (end c2)
     (match two
       (Two (x y) (<- (* x) 10)))
@@ -81,7 +81,7 @@
     (let rt (&mut token))
     (let r1 (& c1))
     (let r2 (& c2))
-    (let two (call borrow_mut2 (move rt) (copy r1) (copy r2)))
+    (let two (call borrow_both (move rt) (copy r1) (copy r2)))
     (let rt2 (&mut token))
     (match two
       (Two (x y) (<- (* x) 10)))

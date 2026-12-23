@@ -1,4 +1,4 @@
-// `borrow_mut2` takes two cells of the token's brand: a cell of another opening does not fit, so two tokens are never mixed in one change.
+// `borrow_both` takes two cells of the token's brand: a cell of another opening does not fit, so two tokens are never mixed in one change.
 import console
 import ghost
 
@@ -7,5 +7,5 @@ fn main(console: Console<Write>):
         brand GhostToken.new() as mut two:
             let a = GhostCell.new(&one, 1)
             let b = GhostCell.new(&two, 2)
-            let Apart(both) = GhostCell.borrow_mut2(&mut one, &a, &b) else Same:
+            let Some(both) = a.borrow_both(&b, &mut one) else None:
                 return

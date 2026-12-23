@@ -381,7 +381,7 @@ a bad state. For refused functions, the runs show the bad state that the refusal
 | `grow.core` | Storing a new borrow through `&mut` after the place's lifetime was made short enough (accepted); without that step, with the value written while the place borrows it, and with the place already lent (refused) |
 | `pair-lifetimes.core` | `Pair<'a, 'b>`: one field's loans only; returning `'b` as `'a` with and without `'b: 'a`; a dangling return |
 | `flatten.core` | Two items of one iterator held at once, flatten over inner items (accepted); the same with a lending `next` (refused) |
-| `ghostcell.core` | GhostCell `borrow`, `borrow_mut`, `borrow_mut2`: a long-lived token with a short-lived cell is refused through each; the token cannot be lent twice |
+| `ghostcell.core` | GhostCell `borrow`, `borrow_mut`, `borrow_both`: a long-lived token with a short-lived cell is refused through each; the token cannot be lent twice |
 | `arena.core` | Arena claim-and-park: two `&mut` results live at once; consuming the arena while one is live (refused) |
 | `tokens.core` | Token round trips at capacity zero and four; double restore at capacity zero (refused); release with a cell missing; consuming a token while its reference is live; copy, overwrite, leak |
 | `self-reference.core` | A record holding a loan through its own reference, returned (refused) |

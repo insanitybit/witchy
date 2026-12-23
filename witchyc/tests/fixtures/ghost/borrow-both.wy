@@ -1,0 +1,32 @@
+// `borrow_both`: two cells changed together through one `&mut` token. The two must be different
+// cells, which one compare of their addresses checks: the same cell twice gives `None`. `swap`
+// exchanges two cells' values, and leaves one cell as it was.
+import console
+import ghost
+
+fn add<G: Brand>(a: &GhostCell<G, U64>, b: &GhostCell<G, U64>, token: &mut GhostToken<G>, by: U64) -> Bool:
+    let Some(both) = a.borrow_both(b, token) else None:
+        return false
+    let (x, y) = both
+    *x += by
+    *y += by * 2
+    return true
+
+fn show<G: Brand>(console: &Console<Write>, token: &GhostToken<G>, a: &GhostCell<G, U64>, b: &GhostCell<G, U64>):
+    let x = *a.borrow(token)
+    let y = *b.borrow(token)
+    console.print_int(x * 100 + y)
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        let a = GhostCell.new(&token, 1)
+        let b = GhostCell.new(&token, 2)
+        a.swap(&b, &mut token)
+        show(&console, &token, &a, &b)
+        a.swap(&a, &mut token)
+        show(&console, &token, &a, &b)
+        if add(&a, &b, &mut token, 10):
+            show(&console, &token, &a, &b)
+        if !add(&a, &a, &mut token, 10):
+            console.line("one cell twice: None")
+        show(&console, &token, &a, &b)
