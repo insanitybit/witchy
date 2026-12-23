@@ -1,0 +1,15 @@
+import console
+trait Keep:
+    type Out<'s> where Self: 's
+type Word:
+    tag: U64
+impl Keep for Word:
+    type Out<'s> = &'s U64
+type Entry<'r> = (Word as Keep).Out<'r>
+fn identity<'x>(n: Entry<'x>) -> Entry<'x>:
+    return n
+fn main(c: Console<Write>):
+    let mut w: U64 = 42
+    let e = identity(&w)
+    w = 0
+    c.print_int(*e)

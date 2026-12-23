@@ -254,7 +254,7 @@ pub(super) fn lower(program: &mut a::Program) -> Result<bool, Diagnostic> {
     }
     for d in &mut program.declarations {
         let a::Declaration::Impl {
-            implements: Some(head), target, trait_arguments, generics, methods, outputs, ..
+            implements: Some(head), target, trait_arguments, generics, methods, outputs, output_lifetimes, ..
         } = d
         else {
             continue;
@@ -290,6 +290,10 @@ pub(super) fn lower(program: &mut a::Program) -> Result<bool, Diagnostic> {
             captured.extend(method.generics.iter().cloned());
             let alias = application(name.clone(), bounds, &captured);
             let params = parameters(method);
+            if params.is_empty() {
+                let names = captures(bounds);
+                if !names.is_empty() { output_lifetimes.push((sig.item.clone(), names)); }
+            }
             outputs.push((sig.item.clone(), a::family_equation(alias.clone(), &[], params), at.clone()));
             program.type_homes.insert(name.clone(), (method.module, at.start));
             aliases.push(a::Declaration::Alias {

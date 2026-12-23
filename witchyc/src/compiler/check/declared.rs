@@ -149,7 +149,28 @@ fn written_out(t: &a::Type, shapes: &Shapes) -> bool {
 /// A transparent equation at a method binder. Require an exact expansion
 /// at explicit method lifetimes. A fresh elision or an impl's own region
 /// cannot serve as evidence for a loan in the trait signature.
-pub(super) fn same_lending_alias(left: &a::Type, right: &a::Type, shapes: &Shapes, regions: &a::Lifetimes) -> bool {
+pub(super) fn same_lending_alias(left: &a::Type, right: &a::Type, shapes: &Shapes,
+    regions: &a::Lifetimes, layouts: &Types, layout: Ty) -> bool {
+    // Formation of a closed read with exactly one step and no
+    // other family arguments has already checked the equation's
+    // origin (project_step). The caller also checked equal layouts.
+    // Compare that step before alias expansion replaces the family
+    // by its private projection slot.
+    fn step(t: &a::Type) -> Option<(&String, bool)> {
+        match t {
+            a::Type::Named(n, args) if n.starts_with("#Read#") => match args.as_slice() {
+                [a::Type::Lifetime(l), receiver] if !receiver.names_lifetime() => Some((l, true)),
+                _ => None,
+            },
+            a::Type::Borrow { lifetime: Some(l), inner, .. } if !inner.names_lifetime() => Some((l, false)),
+            _ => None,
+        }
+    }
+    if let Ty::Borrow { pointee, .. } = layout
+        && let (Some((a, x)), Some((b, y))) = (step(left), step(right))
+        && (x || y) && !layouts.carries(pointee.ty()) {
+        return a == b && regions.names[regions.inherited..].contains(a);
+    }
     let mut fresh = 0;
     let a = explicit_parameter(left, shapes, &mut fresh);
     let b = explicit_parameter(right, shapes, &mut fresh);

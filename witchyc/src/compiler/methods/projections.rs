@@ -93,6 +93,52 @@ struct Choice {
     value: a::Type,
     bound: bool,
     universal: bool,
+    lifetimes: usize,
+}
+
+fn application(name: &str, args: &[a::Type], arity: usize, at: &Range<usize>) -> Result<(), Diagnostic> {
+    if args.len() != arity || args.iter().any(|a| !matches!(a, a::Type::Lifetime(_))) {
+        let plural = if arity == 1 { "" } else { "s" };
+        return Err(refused(at, format!("associated type `{name}` needs {arity} lifetime argument{plural}")));
+    }
+    Ok(())
+}
+
+impl Choice {
+    fn application(&self, name: &str, args: &[a::Type], at: &Range<usize>) -> Result<(), Diagnostic> {
+        application(name, args, self.lifetimes, at)
+    }
+}
+
+/// The trait's own outputs become parameters of its functions. Check
+/// their uses before that step, even when nothing implements the trait.
+/// Only the exact enclosing head is a spelling of the same premise.
+pub(super) fn self_items(owner: &str, inputs: &[String], items: &[a::AssociatedType],
+    ty: &mut a::Type, at: &Range<usize>) -> Result<(), Diagnostic> {
+    use a::Type as T;
+    let visit = |t: &mut T| self_items(owner, inputs, items, t, at);
+    match ty {
+        T::Named(n, args) => {
+            for arg in args.iter_mut() { visit(arg)?; }
+            if let Some(item) = n.strip_prefix("#as:")
+                && let [T::Named(r, xs), T::Named(head, ts), ..] = args.as_slice()
+                && r == "Self" && xs.is_empty() && head == owner && ts.len() == inputs.len()
+                && ts.iter().zip(inputs).all(|(t, p)| matches!(t, T::Named(k, a) if k == p && a.is_empty()))
+                && items.iter().any(|o| o.name == item) {
+                *n = format!("Self.{item}");
+                args.drain(..2);
+            }
+            if let Some(item) = n.strip_prefix("Self.")
+                && let Some(slot) = items.iter().find(|o| o.name == item && o.parameters.is_empty()) {
+                application(n, args, slot.lifetimes.len(), at)?;
+            }
+        }
+        T::Borrow { inner, .. } | T::Slice(inner) | T::Array { element: inner, .. } => visit(inner)?,
+        T::Record(fields) => for (_, t) in fields { visit(t)?; },
+        T::Union(tags) => for (_, t) in tags { if let Some(t) = t { visit(t)?; } },
+        T::Lifetime(_) | T::Unit => {}
+    }
+    Ok(())
 }
 
 #[derive(Default, Clone)]
@@ -119,8 +165,14 @@ impl Written {
         self.applied.push((receiver.clone(), path.to_owned()));
     }
 
-    pub(super) fn add(&mut self, path: String, head: a::Type, value: a::Type, bound: bool, universal: bool) {
-        self.choices.entry(path).or_default().push(Choice { head, value, bound, universal });
+    pub(super) fn add(&mut self, path: String, head: a::Type, value: a::Type, bound: bool, universal: bool, lifetimes: usize) {
+        self.choices.entry(path).or_default().push(Choice { head, value, bound, universal, lifetimes });
+    }
+
+    pub(super) fn open_lending_slot(&self, ty: &a::Type) -> bool {
+        matches!(ty, a::Type::Named(n, args) if args.is_empty() && n.contains('.')
+            && self.choices.get(n).is_some_and(|choices|
+                choices.iter().any(|c| c.lifetimes != 0 && !c.bound && c.value == *ty)))
     }
 
     pub(super) fn bind(&mut self, path: String, value: a::Type) {
@@ -164,6 +216,9 @@ impl Written {
 
     fn expand<'a>(&'a self, value: &'a a::Type, at: &Range<usize>, state: &mut Expansion<'a>) -> Result<a::Type, Diagnostic> {
         if state.active.iter().any(|v| std::ptr::eq(*v, value)) {
+            if matches!(value, a::Type::Named(marker, _) if marker == "#Family") {
+                return Err(refuse(at, "cyclic associated type binding through a generic family"));
+            }
             return Err(refused(at, format!("cyclic associated type binding through `{}`", value.render())));
         }
         if state.active.len() >= 64 { return Err(refuse(at, "associated type binding depth exceeds 64")); }
@@ -214,13 +269,15 @@ impl Written {
                 self.fill(trait_name, inputs, Some(receiver), at, state)?;
                 for arg in applied { self.normalize(arg, at, state)?; }
             }
-            a::Type::Named(name, args) if name.starts_with("#as:") && args.len() > 2 => {
+            a::Type::Named(name, args) if name.starts_with("#as:") && args.len() > 2
+                && (self.choices.is_empty() || matches!(args.first(), Some(a::Type::Named(n, _)) if n == "Read#Receiver")
+                    || !args[2..].iter().all(|t| matches!(t, a::Type::Lifetime(_)))) => {
                 // An applied family chooses its head after normalizing
                 // all the type arguments in the surrounding scope.
                 for arg in args { self.normalize(arg, at, state)?; }
             }
             a::Type::Named(name, args) if name.starts_with("#as:") => {
-                let [receiver, head] = args.as_mut_slice() else {
+                let [receiver, head, applied @ ..] = args.as_mut_slice() else {
                     return Err(refuse(at, "a qualified associated type needs a receiver and a trait"));
                 };
                 let mut path = format!("{}.{}", subject(receiver), &name[4..]);
@@ -277,10 +334,13 @@ impl Written {
                     if name.starts_with("#as:#extent#") { return Ok(()); }
                     return Err(super::missing_projection(ty, at));
                 };
-                *ty = if choice.bound { self.expand(&choice.value, at, state)? } else { choice.value.clone() };
-                if !choice.bound && let Some(l) = region && let a::Type::Named(_, args) = ty {
-                    *args = vec![a::Type::Lifetime(l)];
+                choice.application(&path, applied, at)?;
+                let mut result = if choice.bound { self.expand(&choice.value, at, state)? } else { choice.value.clone() };
+                if !choice.bound && let a::Type::Named(_, args) = &mut result {
+                    if let Some(l) = region { *args = vec![a::Type::Lifetime(l)]; }
+                    args.extend_from_slice(applied);
                 }
+                *ty = result;
             }
             a::Type::Named(name, args) if !args.is_empty() && name.contains('.') && self.local.contains_key(name) => {
                 if let a::Type::Named(alias, slots) = &self.local[name] && alias.starts_with("#Opaque") {
@@ -300,6 +360,19 @@ impl Written {
                     }
                 }
             }
+            a::Type::Named(name, args) if !args.is_empty() && name.contains('.')
+                && args.iter().all(|t| matches!(t, a::Type::Lifetime(_))) && self.choices.contains_key(name) => {
+                let [choice] = self.choices[name].as_slice() else {
+                    let (receiver, item) = name.rsplit_once('.').expect("projection");
+                    let options = self.choices[name].iter().map(|c|
+                        format!("({receiver} as {}).{item}", super::defaults::shown(&c.head))).collect::<Vec<_>>();
+                    return Err(refused(at, format!("ambiguous associated type: write {}", options.join(" or "))));
+                };
+                choice.application(name, args, at)?;
+                let mut result = choice.value.clone();
+                if let a::Type::Named(_, slots) = &mut result { slots.extend_from_slice(args); }
+                *ty = result;
+            }
             a::Type::Named(name, args) if args.is_empty() && name.contains('.') => {
                 let mut path = String::new();
                 let mut parts = name.split('.').peekable();
@@ -318,6 +391,9 @@ impl Written {
                             let alternatives = choices.iter().map(|c| format!("`({receiver} as {}).{part}`", super::defaults::shown(&c.head))).collect::<Vec<_>>();
                             return Err(refused(at, format!("`{path}` is the associated type of two of `{receiver}`'s bounds: bind it in the bound meant or write {}", alternatives.join(" or "))));
                         };
+                        if parts.peek().is_none() && choice.lifetimes != 0 && state.formation.is_some() {
+                            choice.application(&path, &[], at)?;
+                        }
                         if !choice.bound {
                             // An applied premise gets a private slot. Do
                             // not turn the printed receiver into a binder.
@@ -540,7 +616,11 @@ fn demand_with(paths: &mut BTreeSet<String>, t: &a::Type, data: &[a::DataBounds]
             && matches!(args.first(), Some(a::Type::Named(n, _)) if n == "Read#Receiver") => {
             // All remaining arguments here are generated binders. The
             // complete trait application is also on the receiver bound.
-            paths.insert(format!("Read#Receiver.{}", &name[4..]));
+            // A lifetime-only application uses the lending slot in
+            // Applications, without introducing an erased output too.
+            if !matches!(args.as_slice(), [_, _, a::Type::Lifetime(_)]) {
+                paths.insert(format!("Read#Receiver.{}", &name[4..]));
+            }
         }
         a::Type::Named(name, args) if name.starts_with("#as:") => {
             let [receiver, head] = args.as_slice() else { return None };

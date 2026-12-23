@@ -1,0 +1,12 @@
+import console
+trait Reader:
+    type Result<'s> where Self: 's
+type Word:
+    tag: U64
+impl Reader for Word:
+    type Result<'s> = &'static U64
+fn forward<'a>(w: &'a Word) -> (Word as Reader).Result<'a>:
+    return &w.tag
+fn main(c: Console<Write>):
+    let w = Word(42)
+    c.print_int(*forward(&w))

@@ -1,0 +1,17 @@
+import console
+trait Reader:
+    type Item<'s> where Self: 's = &'s U64
+    fn take<'step>(self: &'step Self) -> Self.Item<'step>
+type Cell<'s>:
+    tag: &'s U64
+impl<'s> Reader for Cell<'s>:
+    fn take<'r>(self: &'r Cell<'s>) -> Self.Item<'r>:
+        return self.tag
+fn relay<'a, T: Reader>(x: &'a T) -> T.Item<'a>:
+    return x.take()
+fn main(c: Console<Write>):
+    let mut n: U64 = 42
+    let w = Cell(&n)
+    let r = relay(&w)
+    c.print_int(*r)
+    n = 0

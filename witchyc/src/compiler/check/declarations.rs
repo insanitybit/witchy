@@ -195,7 +195,7 @@ pub(super) fn declarations(
                 let wanted = layouts.ty_in(&left.erased(), definition, &f.generics)?;
                 let given = layouts.ty_in(&right.erased(), definition, &f.generics)?;
                 if wanted != given || (layouts.carries(wanted)
-                    && !super::declared::same_lending_alias(left, right, &shapes, &f.lifetimes)) {
+                    && !super::declared::same_lending_alias(left, right, &shapes, &f.lifetimes, &layouts, wanted)) {
                     return Err(Diagnostic::new("W0401", f.span.clone(), crate::compiler::methods::WRONG_SIGNATURE));
                 }
             }

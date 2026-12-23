@@ -11038,3 +11038,51 @@ between header selection and template application for closed nominal
 identities. Its result assumes the scoped catalogue, admission and
 visibility. Extracting that evidence and preserving loan origins
 through lowering remain separate obligations.
+
+## Lifetimes on associated equations (2026-12-22)
+
+For `type Result<'s>` bind one lifetime in the equation. The impl
+may give it a different name. All binders count, even when unused.
+A lifetime occurrence can also come from the receiver, a trait input
+or `'static`. An unrelated lifetime declared on the impl cannot reach
+the result. An equation has this scope independently of which methods
+mention it. Establish the same arity on an overriding definition and at
+each application. Instantiate the equation with its ordered arguments,
+including occurrences in nested types. Freshen a default's binders
+before introducing the impl's parameters, then resolve dependencies
+with every override in scope. Reject cycles.
+
+Before turning a trait's own results into method parameters, check
+the applications in required signatures and defaults. A use of
+`(Self as Reader<T>).Result<'a>` in `Reader<T>` can name the same
+slot as `Self.Result<'a>` only with matching ordered trait inputs.
+[Extra lifetime arguments](../tests/fixtures/qualified-types/declaration-nested.refused.wy)
+are an error even on a method with no implementation.
+
+Check a method's signature against the selected equation after
+renaming the method's parameters. In the [working example](../tests/fixtures/qualified-types/signature-selected.wy)
+a result written as `Self.Result<'s>` is the reference that this impl
+promised at `'s`. The receiver can supply an elided result lifetime.
+A lifetime bound on the family alone cannot prove that a borrowed
+field lasts forever. Reject a [mismatched promise](../tests/fixtures/qualified-types/signature-static.refused.wy)
+and a [body returning a shorter loan](../tests/fixtures/qualified-types/signature-explicit-static.refused.wy)
+at their respective checks.
+
+At a closed read of a lifetime-only family, form the receiver and
+instantiate the selected impl. It must give a reference with that one
+step as its sole origin. Recheck that the referent contains no loan
+after layout substitution. Only then may the generated alias use the
+lending slot that records the step. This also covers a field or
+transparent alias that uses the projection. Other shapes need more
+origin information. A typed lending family continues to check its
+element origins separately.
+
+[EquationScope](../type-model/EquationScope.lean) proves ordered
+elaboration and application for the modeled binders.
+[EquationUse](../type-model/EquationUse.lean) composes three origin
+checks and gives a continuation theorem for a shared field borrow.
+The executable examples compare the lifted equations and Rust
+decisions. The proofs assume their inputs, including who protects
+the returned address. General source extraction, method bodies,
+loan translation and backend behavior remain open. These rules
+change neither the blocking loan comparison nor program proof checks.

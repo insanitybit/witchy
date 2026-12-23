@@ -1039,3 +1039,66 @@ It covers closed nominal receiver identities with type and size arguments
 to the selected output. Resolving source names, extracting the premises,
 preserving lending origins, choosing storage and verifying either backend
 remain separate obligations.
+
+## Lifetimes in associated type equations
+
+[EquationScope](EquationScope.lean) checks the number of local lifetime
+parameters and which lifetimes each occurrence may name. The ordered
+scope starts with the equation's own parameters, followed by the
+distinct lifetime names supplied by the receiver and trait inputs.
+The static lifetime has a separate representation.
+
+`elaborate_iff` gives a necessary and sufficient condition for obtaining
+the ordered list of scoped terms. `no_invention` and `no_capture` rule
+out unbound and misidentified occurrences. `apply_in_order` proves that
+substituting actuals into that list agrees with direct interpretation of
+the source occurrences, including repeated uses and static lifetimes.
+
+[EquationScopeGrid](EquationScopeGrid.lean) compares 450 observations
+from the [Rust test](../src/compiler/traits_tests/equation_scope.rs).
+The test inspects the lifted equations after checking, with no method
+needed to witness a binder. Six mutations change a refusal, a count,
+the order of local or header slots or a static lifetime.
+
+The model starts with distinct names in each scope and a list of
+occurrences. Extracting that list, comparing method signatures and
+showing that each result keeps its promised loans are separate tasks.
+
+## From a selected equation to a later read
+
+[EquationUse](EquationUse.lean) connects the elaborated lifetimes
+in [EquationScope](EquationScope.lean) to the outlives and element
+checks in [NestedOrigin](NestedOrigin.lean). Application must supply
+actual lifetimes in declaration order. The first occurrence in this
+fragment gives the lifetime of the returned reference. The rest
+describe the loans within its referent.
+
+The method body supplies a source. The source must satisfy the
+method's own declared return, that return must satisfy the selected
+equation, and the equation must meet the caller's request. The
+`contract` theorem separates all three checks. `safe` composes them.
+The element positions work in both directions, including when a
+client writes through a unique reference. This last property concerns
+the lifetimes of the element and assumes permission to write.
+
+`borrow_then_read` executes one body that borrows a scalar field
+and a sequence of replacements and disposals. Given a live field,
+a world satisfying the declared outlives relations and a caller that
+protects the returned address through the read, the borrow succeeds
+and the caller reads the same value at the same address. The proof
+also establishes that the original source is still live there.
+`no_early_write` and `after_last_read` check the boundary on updates.
+
+[EquationUseGrid](EquationUseGrid.lean) checks 320 observations
+from the [Rust test](../src/compiler/traits_tests/equation_use.rs).
+It varies the declared and implemented regions, elision, defaults,
+trait arguments, field type, spelling of a projection, arity, requested
+duration and last use. Nine mutations must fail.
+
+The theorem models one shared field and direct changes to addresses.
+It assumes the input world and the caller's protection premise.
+Deriving these premises for source programs, proving general bodies
+and continuations, and relating them to the loan core and to either
+backend remain open. The existing nested origin comparison still uses
+the same 512 cases with its [runner](NestedOriginGrid.lean) kept
+separate so its definitions can be imported.

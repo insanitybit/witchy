@@ -1,0 +1,12 @@
+import console
+trait Storage:
+    type Other<'s> where Self: 's
+    type Item
+type Packet:
+    tag: Bool
+impl Storage for Packet:
+    type Other<'s> = &'s U64
+    type Item = U64
+fn main(c: Console<Write>):
+    let x: (Packet as Storage).Item = 42
+    c.print_int(x)

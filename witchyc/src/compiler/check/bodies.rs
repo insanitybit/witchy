@@ -205,7 +205,7 @@ fn implementation(program: &a::Program, layouts: &mut Types, i: &a::Implements) 
         families.push(crate::compiler::impls::Family::check(layouts,i,name,params,body,any).map_err(placed)?);
     }
     let mut outputs = Vec::with_capacity(i.outputs.len());
-    for (name, given, any, borrowed) in &i.outputs {
+    for (name, given, any, regions) in &i.outputs {
         let ty = layouts.ty_in(given, IMPL, &i.parameters).map_err(placed)?;
         if let Some((_, expected)) = crate::compiler::methods::scalar(name) {
             // An impl fixes the scalar, independently of which
@@ -218,7 +218,7 @@ fn implementation(program: &a::Program, layouts: &mut Types, i: &a::Implements) 
             if kind != Some(expected) {
                 return Err(placed(error("an associated constant must have its declared kind")));
             }
-            outputs.push((name.clone(), ty));
+            outputs.push(crate::compiler::impls::Output { name: name.clone(), ty, step: false });
             continue;
         }
         // An associated type admits what a type parameter of its kind does: `type Item` a
@@ -241,11 +241,13 @@ fn implementation(program: &a::Program, layouts: &mut Types, i: &a::Implements) 
             }
         }
         let read = layouts.substitute(ty, IMPL, &numbers).map_err(placed)?;
-        if let Err(refusal) = layouts.associated_argument(read, *any, *borrowed) {
+        if let Err(refusal) = layouts.associated_argument(read, *any, true) {
             return Err(if refusal.message.contains("Copy storage") || refusal.message.contains("is not copied") { copied() }
                 else { placed(error(format!("`{}` as `{name}`: {}", given.render(), refusal.message))) });
         }
-        outputs.push((name.clone(), ty));
+        let step = matches!(given, a::Type::Borrow { lifetime: Some(l), inner, .. }
+            if matches!(regions.as_slice(), [one] if one == l) && !inner.names_lifetime());
+        outputs.push(crate::compiler::impls::Output { name: name.clone(), ty, step });
     }
     let home = program.derived.iter().find(|d| d.recipe.contains(&i.at) && d.recipe_module == i.module && d.target == i.target).map_or(i.module, |d| d.module);
     layouts.made_at(&(i.at..i.at + 4))?;

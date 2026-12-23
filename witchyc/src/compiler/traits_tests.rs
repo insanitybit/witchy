@@ -1582,3 +1582,7 @@ mod header_evidence;
 mod named_evidence;
 
 mod closed_evidence;
+
+mod equation_scope;
+
+mod equation_use;

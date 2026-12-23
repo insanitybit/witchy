@@ -77,8 +77,18 @@ fn for_type(ty: &a::Type, names: &BTreeMap<String, a::Type>) -> a::Type {
             }
             a::Type::Named(name.clone(), vec![element, term])
         }
-        // `Self.Item<'a>` as `Self.Item`: lifetimes are not types.
-        a::Type::Named(name, arguments) if arguments.iter().all(|a| matches!(a, a::Type::Lifetime(_))) && names.contains_key(name) => names[name].clone(),
+        a::Type::Named(name, arguments) if !arguments.is_empty() && name.contains('.')
+            && arguments.iter().all(|a| matches!(a, a::Type::Lifetime(_)))
+            && matches!(names.get(name), Some(a::Type::Named(path, args)) if path.contains('.') && args.is_empty()) => {
+            let mut path = names[name].clone();
+            if let a::Type::Named(_, args) = &mut path {
+                args.extend(arguments.iter().map(|t| for_type(t, names)));
+            }
+            path
+        }
+        a::Type::Named(name, arguments) if arguments.iter().all(|a| matches!(a, a::Type::Lifetime(_)))
+            && names.contains_key(name) && !matches!(&names[name], a::Type::Named(marker, _) if marker == "#Family") =>
+            names[name].clone(),
         a::Type::Named(name, arguments) if name.contains('.') => {
             if let Some(a::Type::Named(marker, parts)) = names.get(name) && marker == "#Family" {
                 let args = arguments.iter().map(|t| for_type(t, names)).collect::<Vec<_>>();
@@ -455,7 +465,7 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
                     (m == mutable && i == inner && args.is_empty() && n.contains("#subject#")).then_some(n)
                 }) {
                     let args = vec![a::Type::Lifetime(l.clone())];
-                    written.add(spelled, head, a::Type::Named(slot.clone(), args), false, false);
+                    written.add(spelled, head, a::Type::Named(slot.clone(), args), false, false, output.lifetimes.len());
                     continue;
                 }
             }
@@ -530,7 +540,7 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
             if let a::ProjectionRoot::Applied(t) = parameter && matches!(t.as_ref(), a::Type::Named(..)) {
                 written.applied(t, &spelled);
             }
-            written.add(spelled, head, ty.clone(), bound_to.is_some(), universal);
+            written.add(spelled, head, ty.clone(), bound_to.is_some(), universal, output.lifetimes.len());
             projections.push(a::Projection { receiver: parameter.clone(), trait_name: trait_name.clone(), arguments: arguments.clone(), name: output.name.clone(), ty });
         }
         from = end;
@@ -546,7 +556,11 @@ fn project(demand: Option<&BTreeSet<String>>, generics: &mut Vec<String>, any: &
         if let a::ProjectionRoot::Applied(receiver) = &mut projection.receiver {
             written.form(receiver, at, predicates)?;
         }
-        written.form(&mut projection.ty, at, predicates)?;
+        // An open lending slot denotes the family itself. A source
+        // occurrence supplies its own lifetimes when it reads that slot.
+        if !written.open_lending_slot(&projection.ty) {
+            written.form(&mut projection.ty, at, predicates)?;
+        }
         for argument in &mut projection.arguments { written.form(argument, at, predicates)?; }
     }
     constants::applied(predicates, &written, &mut projections, generics, any, bounds, traits, at)?;
@@ -797,8 +811,26 @@ fn matches_trait(header: &Header, traits: &Traits, methods: &mut [(a::Function, 
         // Callers see only the trait's signature, so they could not be asked to establish more.
         if !method.requires.is_empty() { return Err(refuse(at, "an implementation of a trait method cannot add `requires`")); }
         let mut pending = Vec::new();
-        let mut same = |wanted: &a::Type, given: &a::Type| {
+        let mut same = |wanted: &a::Type, given: &a::Type, result: bool| {
             let applied = for_type(wanted, &names);
+            if applied != *given && defaults::mentions(wanted, &|key|
+                matches!(names.get(key), Some(a::Type::Named(marker, parts))
+                    if marker == "#Family" && matches!(parts.get(1), Some(a::Type::Lifetime(_))))) {
+                // Compare the chosen equation after renaming the method binders.
+                // A trait method alone cannot witness a stronger result such
+                // as a static reference promised by this implementation.
+                let receiver = match (signature.parameters.first(), method.parameters.first()) {
+                    (Some((_, a::Type::Borrow { lifetime: Some(t), .. })),
+                     Some((n, a::Type::Borrow { lifetime: v, .. }))) if result && n == "self" =>
+                        match v {
+                            Some(l) => Some(l.as_str()),
+                            None if signature.lifetimes.names.contains(t) && !regions => Some(t.as_str()),
+                            None => None,
+                        },
+                    _ => None,
+                };
+                if !families::same_origins(&applied, given, aliases, receiver, result) { return false; }
+            }
             if regions {
                 signature_part(&applied, given, aliases, &mut pending)
             } else {
@@ -806,8 +838,8 @@ fn matches_trait(header: &Header, traits: &Traits, methods: &mut [(a::Function, 
             }
         };
         if signature.parameters.len() != method.parameters.len()
-            || !signature.parameters.iter().zip(&method.parameters).all(|((_, wanted), (_, given))| same(wanted, given))
-            || !same(&signature.result, &method.result) { return Err(refuse(at, WRONG_SIGNATURE)); }
+            || !signature.parameters.iter().zip(&method.parameters).all(|((_, wanted), (_, given))| same(wanted, given, false))
+            || !same(&signature.result, &method.result, true) { return Err(refuse(at, WRONG_SIGNATURE)); }
         if !pending.is_empty() { equations.insert(index, pending); }
     }
     if header.declared.methods.iter().any(|m| !header.declared.defaults.contains(&m.name) && !methods.iter().any(|(given, _)| given.name == m.name)) { return Err(refuse(span, "an impl of a trait provides every method of the trait that has no default")); }
@@ -823,8 +855,10 @@ fn fill_defaults(
     blanket: bool,
     arguments: &[a::Type],
     outputs: &mut Vec<(String, a::Type, std::ops::Range<usize>)>,
+    output_lifetimes: &mut Vec<(String, Vec<String>)>,
 ) -> Result<(), Diagnostic> {
-    if items.iter().all(|item| item.default.is_none()) {
+    if items.iter().all(|item| item.default.is_none())
+        && !outputs.iter().any(|(_, t, _)| defaults::mentions(t, &|n| n.contains('.'))) {
         return Ok(());
     }
     let mut rename: BTreeMap<_, _> = generics
@@ -843,33 +877,40 @@ fn fill_defaults(
             rename.insert(path.clone(), a::Type::Named(path, vec![]));
         }
     }
-    for item in items {
-        let value = outputs.iter().find(|(name, ..)| *name == item.name)
-            .map(|(_, ty, _)| ty.clone())
-            .or_else(|| item.default.as_ref().map(|ty| for_type(ty, &rename)));
-        if let Some(value) = value {
-            equations.bind(format!("Self.{}", item.name), value.clone());
-            if bare != "Self" { equations.bind(format!("{bare}.{}", item.name), value); }
-        }
-    }
-    for (_, value, at) in outputs.iter_mut() { equations.read(value, at)?; }
-    for item in items {
+    for (index, item) in items.iter().enumerate() {
         let Some(default) = item.default.as_ref() else { continue };
         if outputs.iter().any(|(name, ..)| *name == item.name) { continue; }
-        let mut value = for_type(default, &rename);
-        equations.read(&mut value, &item.span)?;
-        if !item.parameters.is_empty() {
-            // Avoid binding the impl's parameters when a default uses
-            // the same spelling for one of its own parameters.
-            let fresh = item.parameters.iter().enumerate().map(|(i,(_,kind))| {
-                (format!("#family{i}"), *kind)
-            }).collect::<Vec<_>>();
-            let slots = item.parameters.iter().zip(&fresh).map(|((n,_),(key,_))| (n.clone(),a::Type::Named(key.clone(),vec![]))).collect();
-            let renamed = for_type(default,&slots);
-            value = a::family_equation(for_type(&renamed,&rename), families::equation_regions(item), fresh);
+        // Freshen the binders before inserting the impl's receiver and
+        // inputs. A lifetime in an input can have the default's spelling.
+        let mut slots = std::borrow::Cow::Borrowed(&rename);
+        let params = item.parameters.iter().enumerate().map(|(i, (n, kind))| {
+            let key = format!("#family{i}");
+            slots.to_mut().insert(n.clone(), a::Type::Named(key.clone(), vec![]));
+            (key, *kind)
+        }).collect::<Vec<_>>();
+        // Lifetime-only equations, including opaque method defaults,
+        // store their binders separately. A typed opaque equation
+        // instead passes its captures through the generated alias.
+        let binders = if item.parameters.is_empty() { &item.lifetimes[..] } else { families::equation_regions(item) };
+        let regions = binders.iter().enumerate().map(|(i, n)| {
+            let key = format!("'#family{index}_{i}");
+            slots.to_mut().insert(n.clone(), a::Type::Lifetime(key.clone()));
+            key
+        }).collect::<Vec<_>>();
+        let value = a::family_equation(for_type(default, &slots), &regions, params);
+        if item.parameters.is_empty() && !regions.is_empty() {
+            output_lifetimes.push((item.name.clone(), regions));
         }
         outputs.push((item.name.clone(), value, item.span.clone()));
     }
+    // Resolve dependencies only after inserting every override. Inside
+    // another equation a lifetime application still needs its own slots.
+    for (name, ty, _) in outputs.iter() {
+        let value = families::scoped(name, ty, output_lifetimes);
+        equations.bind(format!("Self.{name}"), value.clone());
+        if bare != "Self" { equations.bind(format!("{bare}.{name}"), value); }
+    }
+    for (_, value, at) in outputs.iter_mut() { equations.read(value, at)?; }
     Ok(())
 }
 
@@ -989,8 +1030,22 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     // Where each type is declared: an impl `derive` wrote there carries the declaration's place.
     let declared_at: std::collections::BTreeSet<usize> = program.declarations.iter().filter_map(|d| match d { a::Declaration::Record { span, .. } | a::Declaration::Sum { span, .. } => Some(span.start), _ => None }).collect();
     let mut traits = Traits { declared: BTreeMap::new(), synonyms: synonyms::Synonyms::new(&program) };
-    for declaration in &program.declarations {
+    for declaration in &mut program.declarations {
         let a::Declaration::Trait { dynamic: _, input_bounds, constraints, alias, name, type_defaults, generics, supers, outputs, methods, defaults, span } = declaration else { continue; };
+        if !outputs.is_empty() {
+            for (method, at) in methods.iter_mut() {
+                let check = |ty: &mut a::Type| projections::self_items(name, generics, outputs, ty, at);
+                for (_, ty) in &mut method.parameters { check(ty)?; }
+                check(&mut method.result)?;
+                for (subject, _) in &mut method.predicates { check(subject)?; }
+            }
+            for i in 0..outputs.len() {
+                if let Some(mut term) = outputs[i].default.take() {
+                    projections::self_items(name, generics, outputs, &mut term, &outputs[i].span)?;
+                    outputs[i].default = Some(term);
+                }
+            }
+        }
         defaults::validate(generics, type_defaults, span)?;
         if generics.iter().any(|g| g == "Self") { return Err(refuse(span, "`Self` is the implementing type, not a parameter of the trait")); }
         let mut listed = Vec::new();
@@ -1258,6 +1313,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         false,
                         &arguments,
                         &mut Vec::new(),
+                        &mut Vec::new(),
                     )?;
                 }
                 // A call of this witness checks the actual output using the
@@ -1347,7 +1403,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     out.push(a::Declaration::Function(method));
                 }
             }
-            a::Declaration::Impl { mut predicates, mut generics, lifetimes, mut any, mut bounds, nosuspend, implements, mut trait_arguments, target, mut outputs, mut methods, span } => {
+            a::Declaration::Impl { mut predicates, mut generics, lifetimes, mut any, mut bounds, nosuspend, implements, mut trait_arguments, target, mut outputs, mut output_lifetimes, mut methods, span } => {
                 // The selection key erases lifetimes. Reject a receiver
                 // restricted to a particular lifetime even if no method
                 // happens to mention the restriction.
@@ -1443,12 +1499,21 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     // `?` hands an error of the function's own type back without a call, so this
                     // impl would say what is never asked.
                     if blanket && trait_name == FROM && trait_arguments.first() == Some(&target) { return Err(refuse(&span, "every type is made of itself already: `?` hands an error of the function's own type back as it is")); }
-                    fill_defaults(&declared.generics, &declared.outputs, &target, blanket, &trait_arguments, &mut outputs)?;
+                    fill_defaults(&declared.generics, &declared.outputs, &target, blanket, &trait_arguments,
+                        &mut outputs, &mut output_lifetimes)?;
                     given_outputs(trait_name, declared, &outputs, &span)?;
                     let mut families = Vec::new();
                     for (name, value, at) in &outputs {
                         let item = declared.outputs.iter().find(|o| o.name == *name).expect("checked output");
-                        if item.parameters.is_empty() && !matches!(value, a::Type::Named(m,_) if m == "#Family") { continue; }
+                        if item.parameters.is_empty() && !matches!(value, a::Type::Named(m,_) if m == "#Family") {
+                            let arity = output_lifetimes.iter().find(|(n, _)| n == name).map_or(0, |(_, ls)| ls.len());
+                            // The generator's item is checked by its step.
+                            if arity != item.lifetimes.len()
+                                && !methods.iter().any(|(f,_)| matches!(f.made, Some(a::Made::Step { .. }))) {
+                                return Err(refused(at, format!("lifetime parameter count for associated type `{name}` must match the trait (expected {}, found {arity})", item.lifetimes.len())));
+                            }
+                            continue;
+                        }
                         let (params, body) = families::equation(item,value,at)?;
                         families.push((name.clone(),params,body.clone(),item.any));
                     }
@@ -1496,13 +1561,14 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     // the impl gives.
                     let bare = match &target { a::Type::Named(name, _) if !blanket => name.as_str(), _ => "Self" };
                     let mut inside = written.clone();
-                    for (output, given, _) in &outputs { inside.bind(format!("{bare}.{output}"), given.clone()); }
+                    let equation = |key: &str, given: &a::Type| families::scoped(key, given, &output_lifetimes);
+                    for (output, given, _) in &outputs { inside.bind(format!("{bare}.{output}"), equation(output, given)); }
                     for (method, _) in &mut methods { inside.function(method)?; }
                     // The arguments may name the block's own parameters (`impl<T> Walk<T> for
                     // Vec<T>`); the methods are compared with the trait's as written, the
                     // parameters as names.
                     let names = std::iter::once(("Self".to_string(), target.clone())).chain(declared.generics.iter().cloned().zip(trait_arguments.iter().cloned()))
-                        .chain(outputs.iter().map(|(output, given, _)| (format!("Self.{output}"), given.clone()))).collect::<BTreeMap<_, _>>();
+                        .chain(outputs.iter().map(|(output, given, _)| (format!("Self.{output}"), equation(output, given)))).collect::<BTreeMap<_, _>>();
                     // A `!Move` record is disposed of in place: its `discard` takes it `&mut`
                     // (OWNERSHIP-DESIGN §8, case 3).
                     let in_place = trait_name == "Discard" && matches!(&target, a::Type::Named(name, _) if program.immovable.iter().any(|(n, ..)| n == name));
@@ -1548,7 +1614,12 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         predicates: predicates.clone(),
                         families,
                         header, trait_name: trait_name.clone(), arguments: trait_arguments.clone(), target: if blanket { format!("#{}", generics[0]) } else { owner.clone() }, self_type: target.clone(),
-                        number, outputs: outputs.iter().map(|(output, given, _)| (output.clone(), given.clone(), declared.outputs.iter().any(|o| o.name == *output && o.any), true)).collect(), projections: projections.clone(),
+                        number, outputs: outputs.iter().map(|(output, given, _)| {
+                            let any = declared.outputs.iter().any(|o| o.name == *output && o.any);
+                            let regions = output_lifetimes.iter().find(|(n, _)| n == output)
+                                .map(|(_, ls)| ls.clone()).unwrap_or_default();
+                            (output.clone(), given.clone(), any, regions)
+                        }).collect(), projections: projections.clone(),
                         bounds: bounds.clone(), module: file(&methods, &span), at: span.start, derived: declared_at.contains(&span.start), parameters: generics.clone(), any: any.clone(),
                     });
                     for (method, _) in &mut methods { method.projections = projections.clone(); }

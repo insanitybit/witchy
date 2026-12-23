@@ -2183,32 +2183,23 @@ pub(super) fn conforms(program: &a::Program, signatures: &BTreeMap<String, Signa
         a::Declaration::Function(f) if matches!(f.made, Some(a::Made::Step { .. })) => f.name.split('.').next(),
         _ => None,
     }).collect();
-    // The generic associated types (`type Item<'a>`): bounded as lent in their trait's methods.
-    // Read only where an impl's associated type names a lifetime.
-    let generic_outputs = std::cell::OnceCell::new();
-    let generic_outputs = || generic_outputs.get_or_init(|| program.declarations.iter().filter_map(|d| match d {
-        a::Declaration::Function(f) if f.generics.first().map(String::as_str) == Some("Self") => Some(f),
-        _ => None,
-    }).flat_map(|f| {
-        let owner = f.name.split('.').next().unwrap_or_default().to_string();
-        f.generics.iter().zip(&f.bounds).filter(|(g, b)| g.starts_with("Self.") && b.iter().any(|b| b == super::LENT)).map(move |(g, _)| (owner.clone(), g["Self.".len()..].to_string()))
-    }).collect::<BTreeSet<(String, String)>>());
+    // Use the equation's actual binders. A method need not mention
+    // every output, and its other loans cannot bind this equation.
     for implements in program.implements.iter().filter(|i| !made.contains(i.target.as_str())) {
         // A lifetime an associated type names is one the implementing type or the trait's
         // arguments name: otherwise one value of the type could give items of any lifetime
         // (Rust's E0207; review of stage 3, `h3`). A generic associated type names its own.
         let mut constrained = None;
-        for (name, ty, _, _) in implements.outputs.iter().filter(|(_, ty, _, _)| ty.names_lifetime()) {
+        for (name, ty, _, regions) in implements.outputs.iter().filter(|(_, ty, _, _)| ty.names_lifetime()) {
             let constrained = constrained.get_or_insert_with(|| {
                 let mut constrained = BTreeSet::new();
                 lifetimes_named(&implements.self_type.render(), &mut constrained);
                 for argument in &implements.arguments { lifetimes_named(&argument.render(), &mut constrained); }
                 constrained
             });
-            if generic_outputs().iter().any(|(t, o)| *t == implements.trait_name && o == name) { continue; }
             let mut named = BTreeSet::new();
             lifetimes_named(&ty.render(), &mut named);
-            if let Some(free) = named.difference(constrained).next() {
+            if let Some(free) = named.difference(constrained).find(|l| !regions.contains(l)) {
                 let target = implements.self_type.render();
                 return Err(Diagnostic::new("W0401", implements.at..implements.at + 1, format!("the lifetime parameter `{free}` is not constrained by the impl trait, self type, or predicates: `type {name} = {}` names it, and `{}` and the trait's arguments do not, so one value of `{}` could give a `{name}` of any lifetime: name it in the type (`impl<{free}> {} for {}<{free}>`), or give `type {name}` the lifetime `'static`", ty.render(), shown(&target), shown(&target), shown(&implements.trait_name), shown(&target))));
             }

@@ -1,0 +1,12 @@
+import console
+trait Reader:
+    type Result<'s> where Self: 's
+    fn read<'s, 'x>(self: &'s Self, extra: &'x U64) -> Self.Result<'s>
+type Word:
+    tag: U64
+impl Reader for Word:
+    type Result<'model> = &'model U64
+    fn read<'s, 'x>(self: &'s Word, extra: &'x U64) -> (Word as Reader).Result<'x>:
+        return extra
+fn main():
+    return

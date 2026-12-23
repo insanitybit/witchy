@@ -2061,7 +2061,7 @@ impl Parser {
                         "Send" => LOCAL,
                         _ => EXCLUSIVE,
                     };
-                    return Ok(Declaration::Impl { predicates: Vec::new(), generics, lifetimes, any, bounds, nosuspend, implements: Some(marker.into()), trait_arguments: Vec::new(), target, outputs: Vec::new(), methods: Vec::new(), span: at });
+                    return Ok(Declaration::Impl { predicates: Vec::new(), generics, lifetimes, any, bounds, nosuspend, implements: Some(marker.into()), trait_arguments: Vec::new(), target, output_lifetimes: Vec::new(), outputs: Vec::new(), methods: Vec::new(), span: at });
                 }
                 if property != "Move" { return Err(Diagnostic::new("W0100", at, "expected `impl !Copy`, `impl !Move`, `impl !Send` or `impl !Sync`")); }
                 if !self.keyword("for") { return Err(self.error("`impl !Move` names its type: `impl !Move for Waiter`")); }
@@ -2076,7 +2076,7 @@ impl Parser {
                 }
                 self.expect(Kind::Newline)?;
                 self.immovable.push((target.clone(), at.clone(), arguments.len()));
-                return Ok(Declaration::Impl { predicates: Vec::new(), generics, lifetimes, any, bounds, nosuspend, implements: Some(IMMOVABLE.into()), trait_arguments: Vec::new(), target: Type::Named(target, arguments), outputs: Vec::new(), methods: Vec::new(), span: at });
+                return Ok(Declaration::Impl { predicates: Vec::new(), generics, lifetimes, any, bounds, nosuspend, implements: Some(IMMOVABLE.into()), trait_arguments: Vec::new(), target: Type::Named(target, arguments), output_lifetimes: Vec::new(), outputs: Vec::new(), methods: Vec::new(), span: at });
             }
             let mut head_at = self.cursor;
             // `impl fn(U64) -> U64 for Type:`, `impl once fn() -> U64 for Type:` a call trait.
@@ -2099,7 +2099,7 @@ impl Parser {
             // `impl StableDeref for String`: a marker trait's impl, with nothing in it.
             if implements.is_some() && matches!(self.token().kind, Kind::Newline) {
                 self.take();
-                return Ok(Declaration::Impl { predicates, generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs: Vec::new(), methods: Vec::new(), span });
+                return Ok(Declaration::Impl { predicates, generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, output_lifetimes: Vec::new(), outputs: Vec::new(), methods: Vec::new(), span });
             }
             self.open_block()?;
             let outer = self.generic_predicates.len();
@@ -2109,6 +2109,7 @@ impl Parser {
             self.self_is(head_at..head_end, blanket);
             let mut methods = Vec::new();
             let mut outputs = Vec::new();
+            let mut output_lifetimes = Vec::new();
             while !self.at(&Kind::Dedent) {
                 let method_span = self.token().span.clone();
                 if implements.is_some() && matches!(&self.token().kind, Kind::Name(n) if n == "let" || n == "const")
@@ -2129,6 +2130,9 @@ impl Parser {
                     let given = if self.keyword("impl") { self.opaque_result() } else { self.ty() };
                     self.lifetime_scope.truncate(scope);
                     self.generic_scope.truncate(outer);
+                    if parameters.is_empty() && !lifetimes.is_empty() {
+                        output_lifetimes.push((name.clone(), lifetimes.clone()));
+                    }
                     let given = family_equation(given?, &lifetimes, parameters);
                     self.expect(Kind::Newline)?;
                     outputs.push((name, given, method_span));
@@ -2215,7 +2219,7 @@ impl Parser {
             }
             self.expect(Kind::Dedent)?;
             self.generic_predicates.truncate(outer);
-            return Ok(Declaration::Impl { predicates, generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs, methods, span });
+            return Ok(Declaration::Impl { predicates, generics, lifetimes, any, bounds, nosuspend, implements, trait_arguments, target, outputs, output_lifetimes, methods, span });
         }
         let module = self.module();
         // `capability Table:` and its fields: a sealed type that holds authority and the

@@ -1,0 +1,10 @@
+trait Keep:
+    type Out<'s> where Self: 's
+type Word:
+    tag: U64
+impl Keep for Word:
+    type Out<'s> = &'s U64
+fn foo<'r>(n: &'r U64) -> (Word as Keep).Out<'static>:
+    return n
+fn main():
+    return

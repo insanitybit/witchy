@@ -1,0 +1,5 @@
+trait Reader:
+    type Item<'s> where Self: 's
+    fn read<'a>(self: &'a Self, y: Self.Item<'a,'a>) -> Self.Item<'a>
+fn main():
+    return

@@ -1,0 +1,5 @@
+trait Reader:
+    type Item
+    fn read<'a>(self: &'a Self) -> Self.Item<'a>
+fn main():
+    return

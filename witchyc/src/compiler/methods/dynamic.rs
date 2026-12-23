@@ -134,6 +134,7 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                 false,
                 &trait_arguments,
                 &mut given,
+                &mut Vec::new(), // dynamic interfaces exclude associated families
             )?;
             let mut subst = generics
                 .iter()
@@ -354,6 +355,7 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                         trait_arguments.clone()
                     },
                     target,
+                    output_lifetimes: vec![],
                     outputs: if partial { vec![] } else { bindings.clone() },
                     methods: forward,
                     span: span.clone(),

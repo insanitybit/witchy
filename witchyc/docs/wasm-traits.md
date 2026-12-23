@@ -326,6 +326,54 @@ giving other modules permission to select a private trait. A projected
 owner still moves once and an opaque output still exposes only its
 declared interface.
 
+### Giving a lifetime to an associated type
+
+In this example each result borrows the field for the duration of a
+particular call. The trait, implementation and caller can use different
+names for that duration.
+
+```witchy
+trait Reader:
+    type Result<'s> where Self: 's
+    fn read<'s>(self: &'s Self) -> Self.Result<'s>
+
+type Word:
+    tag: U64
+
+impl Reader for Word:
+    type Result<'item> = &'item U64
+    fn read<'q>(self: &'q Word) -> Self.Result<'q>:
+        return &self.tag
+
+fn forward<'a, W: Reader>(w: &'a W) -> (W as Reader).Result<'a>:
+    return w.read()
+```
+
+Write `Self.Result<'s>` in a signature, even when no code calls the
+method. A [trait with an input](../tests/fixtures/qualified-types/declaration-qualified-input.wy)
+can also spell this `(Self as Reader<T>).Result<'s>` inside
+`Reader<T>`. Naming a different input changes the requirement.
+A default that refers to the result has to [pass its own lifetime](../tests/fixtures/qualified-types/declaration-qualified-default.wy).
+
+The implementation gives exactly one lifetime parameter here. Its
+definition can use that parameter even when no method mentions
+`Result`. A lifetime from the implementing type or a trait input
+is also in scope. Merely declaring another lifetime on the impl
+cannot supply one. In the method, applying the equation to `'q`
+gives `&'q U64`. A definition promising `&'static U64` would rule
+out returning an ordinary borrow of `self.tag`.
+
+With a known receiver, `Word.Result<'a>` and
+`(Word as Reader).Result<'a>` name the same type here. A concrete
+read of a family with lifetime arguments alone currently requires
+one argument and a reference to a value with no further loans.
+That reference must borrow for the family's own lifetime. The
+[write after the last read](../tests/fixtures/qualified-types/step-last-use.wy)
+is allowed. A [write before that read](../tests/fixtures/qualified-types/step-write.refused.wy)
+or [returning the loan as static](../tests/fixtures/qualified-types/step-static.refused.wy)
+is refused. A [unique reference](../tests/fixtures/qualified-types/step-unique.wy)
+also needs an output declaration that admits a value that cannot be copied.
+
 ### Equations on a constructed receiver
 
 The [example library](../tests/fixtures/where/parts/output-constraints.wy)

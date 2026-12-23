@@ -1,0 +1,6 @@
+trait Reader:
+    type Item<'s> where Self: 's
+    type Alias<'z> = Self.Item<'z,'z>
+    fn read<'a>(self: &'a Self) -> Self.Item<'a>
+fn main():
+    return

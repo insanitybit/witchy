@@ -1,0 +1,6 @@
+import console
+trait Reader:
+    type Item<'s> where Self: 's
+    fn read<'a>(self: &'a Self) -> Self.Item<'a>
+fn main(c: Console<Write>):
+    c.print_int(42)

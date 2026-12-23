@@ -42,13 +42,16 @@ impl Reads {
             || head.names_lifetime() { return Ok(()); }
         let Some((count, params)) = self.members.get(trait_name).and_then(|m| m.get(item))
             else { return Err(super::missing_projection(ty, at)); };
-        if *count != 0 && params.is_empty() { return Ok(()); }
+        if *count > 1 && params.is_empty() {
+            return Err(super::refuse(at, "a concrete lending read supports one lifetime origin"));
+        }
         let given = applied.iter().take_while(|t| matches!(t, T::Lifetime(_))).count();
         if given != *count || applied.len() != given + params.len() {
             let needed = match (*count, params.len()) {
                 (0, 0) => "no arguments".to_string(),
                 (0, 1) => "one argument".to_string(),
                 (0, n) => format!("{n} arguments"),
+                (1, 0) => "one lifetime".to_string(),
                 (1, 1) => "one lifetime and one other argument".to_string(),
                 (1, n) => format!("one lifetime and {n} other arguments"),
                 (l, n) => format!("{l} lifetimes and {n} other arguments"),

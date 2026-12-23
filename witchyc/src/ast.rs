@@ -568,6 +568,9 @@ pub enum Declaration {
         target: Type,
         /// `type Item = U64`: the trait's associated types, as this impl gives them.
         outputs: Vec<(String, Type, Range<usize>)>,
+        /// Explicit lifetime binders on equations without type or
+        /// const arguments. A typed family keeps them in its equation.
+        output_lifetimes: Vec<(String, Vec<String>)>,
         methods: Vec<(Function, Range<usize>)>,
         span: Range<usize>,
     },
@@ -890,9 +893,9 @@ pub struct Implements {
     /// For a trait with type parameters: which of the type's impls of it this is. Its methods
     /// are the functions `Type.method#n` (methods.rs).
     pub number: Option<u32>,
-    /// The trait's associated types as this impl gives them, and whether each is declared
-    /// `: Any` in the trait.
-    pub outputs: Vec<(String, Type, bool, bool)>,
+    /// The impl's equation, whether the trait permits owners, and
+    /// the local lifetime binders in the equation's scope.
+    pub outputs: Vec<(String, Type, bool, Vec<String>)>,
     /// The associated types of its own type parameters' bounds.
     pub projections: Vec<Projection>,
     /// The traits each of the type's own parameters must implement for this to hold.

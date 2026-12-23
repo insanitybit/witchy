@@ -1,0 +1,9 @@
+import console
+trait Reader:
+    type Result
+type Word:
+    tag: U64
+impl Reader for Word:
+    type Result<'s> = &'s U64
+fn main():
+    return

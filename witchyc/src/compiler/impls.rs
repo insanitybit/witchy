@@ -150,6 +150,15 @@ impl Associated {
 mod family;
 pub(super) use family::Family;
 
+#[derive(Clone, Debug, PartialEq, witchy_library_image::Image)]
+pub(super) struct Output {
+    pub name: String,
+    pub ty: Ty,
+    /// The outer reference uses precisely the equation's sole
+    /// lifetime parameter. No nested origin was written.
+    pub step: bool,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[derive(witchy_library_image::Image)]
 pub(super) struct Impl {
@@ -173,7 +182,7 @@ pub(super) struct Impl {
     pub this: Ty,
     pub arguments: Vec<Ty>,
     /// The trait's associated types as this impl gives them.
-    pub outputs: Vec<(String, Ty)>,
+    pub outputs: Vec<Output>,
     pub projections: Vec<Associated>,
     /// The file it is written in, and where.
     pub home: u32,
@@ -382,6 +391,23 @@ impl Impls {
         }
         Ok(())
     }
+    /// A concrete lending read must justify its loan from this
+    /// implementation. Merely having a reference layout would lose
+    /// which lifetime was selected before erasure.
+    pub fn project_step(&self, types: &mut Types, ty: Ty, head: &str, inputs: &[Ty], name: &str,
+        own: Option<&Own>) -> Result<Ty> {
+        let Some((found, given)) = self.select(types, head, ty, inputs, own, 0)? else {
+            return Err(error("a concrete lending read needs a selected implementation".into()));
+        };
+        if let Some(output) = found.outputs.iter().find(|o| o.name == name && o.step) {
+            let actual = types.substitute(output.ty, IMPL, &given)?;
+            if matches!(actual, Ty::Borrow { pointee, .. } if !types.carries(pointee.ty())) {
+                return Ok(actual);
+            }
+        }
+        Err(error(format!("a concrete read of `{name}` needs a reference tied only to the family's own lifetime")))
+    }
+
     /// `ty`'s associated type `name` of `trait_name<arguments>`.
     pub fn project(&self, types: &mut Types, ty: Ty, trait_name: &str, arguments: &[Ty], name: &str, own: Option<&Own>, depth: u32) -> Result<Ty> {
         let shown = trait_name.split('@').next().unwrap_or(trait_name);
@@ -436,13 +462,13 @@ impl Impls {
             return equation.instantiate(types, given, family);
         }
         if !family.is_empty() { return Err(error(format!("unexpected arguments for associated type `{name}`"))); }
-        let Some((_, written)) = found.outputs.iter().find(|(output, _)| output == name) else {
+        let Some(output) = found.outputs.iter().find(|o| o.name == name) else {
             if let Some((item, kind)) = super::methods::scalar(name) {
                 return Err(error(format!("this application of `{shown}` needs a declaration of `const {item}: {kind}`")));
             }
             return Err(error(format!("`{shown}` has no associated type `{name}`")));
         };
-        types.substitute(*written, IMPL, &given)
+        types.substitute(output.ty, IMPL, &given)
     }
 }
 

@@ -414,10 +414,15 @@ impl Types {
             });
             let own = scope.as_ref().map(|(definition, scope)| Own { definition: *definition, projections: &scope.projections });
             let inputs = self.apply_data(&projection.arguments, &data.parameters, &given)?;
-            let actual = impls.project(self, ty, &projection.trait_name, &inputs, &projection.name, own.as_ref(), 0)?;
             let lending = matches!(&projection.ty, a::Type::Named(slot, inner)
                 if inner.is_empty() && slot.contains("#familyL") && data.parameters.get(given.len()) == Some(slot)
                     && data.bounds[given.len()].iter().any(|b| b == crate::compiler::check::LENT));
+            let actual = if lending && data.name.starts_with("#Read#")
+                && impls.inputs(&projection.trait_name) == Some(inputs.len()) {
+                impls.project_step(self, ty, &projection.trait_name, &inputs, &projection.name, own.as_ref())?
+            } else {
+                impls.project(self, ty, &projection.trait_name, &inputs, &projection.name, own.as_ref(), 0)?
+            };
             if !lending && (self.lends(actual) || matches!(actual, Ty::Borrow { .. })) {
                 return Err(error("a projected field that borrows needs an explicit lifetime origin"));
             }

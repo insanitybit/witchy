@@ -1,0 +1,5 @@
+trait Reader:
+    type Item<'s> where Self: 's
+    fn read<'a>(self: &'a Self) -> Option<Self.Item<'a,'a>>
+fn main():
+    return

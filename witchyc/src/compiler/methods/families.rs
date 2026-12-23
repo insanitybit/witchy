@@ -262,7 +262,8 @@ impl Applications<'_> {
         let mut found = None;
         for bound in &self.bounds[i] {
             let Some(decl) = self.traits.get(bound_name(bound)) else { continue };
-            let Some(item) = decl.outputs.iter().find(|o| o.name == name && !o.parameters.is_empty()) else { continue };
+            let Some(item) = decl.outputs.iter().find(|o| o.name == name &&
+                (!o.parameters.is_empty() || root == "Read#Receiver" && o.lifetimes.len() == 1)) else { continue };
             let (head, inputs, _) = crate::parser::parse_bound(bound)?;
             if let Some(a::Type::Named(want, args)) = selected {
                 if head != *want || inputs != *args { continue; }
@@ -413,11 +414,53 @@ pub(super) fn validate_storage(item: &a::AssociatedType, value: &a::Type) -> Res
     Ok(())
 }
 
+/// Keep the formals separate from the body until a use supplies actual
+/// lifetimes. The concrete layout still receives the unwrapped equation.
+pub(super) fn scoped(key: &str, value: &a::Type, binders: &[(String, Vec<String>)]) -> a::Type {
+    let Some((_, names)) = binders.iter().find(|(n, _)| n == key) else { return value.clone(); };
+    let mut parts = Vec::with_capacity(names.len() + 1);
+    parts.push(value.clone());
+    parts.extend(names.iter().cloned().map(a::Type::Lifetime));
+    a::Type::Named("#Family".into(), parts)
+}
+
+pub(super) fn same_origins(wanted: &a::Type, given: &a::Type, aliases: &BTreeSet<String>,
+    receiver: Option<&str>, result: bool) -> bool {
+    if wanted == given { return true; }
+    let alias = |t: &a::Type| matches!(t, a::Type::Named(n, _) if aliases.contains(n));
+    // A different spelling is checked with the expanded alias and
+    // explicit origins in the deferred signature equations.
+    if (alias(wanted) || alias(given)) && wanted.erased() != given.erased() { return true; }
+    let child = |x, y| same_origins(x, y, aliases, receiver, false);
+    match (wanted, given) {
+        (a::Type::Borrow { lifetime: a, inner: x, .. }, a::Type::Borrow { lifetime: b, inner: y, .. }) => {
+            let actual = b.as_deref().filter(|l| *l != "'_").or(receiver);
+            // The receiver supplies an elided result. A static borrow
+            // outlives any requested outer lifetime of a result.
+            (a.as_deref() == actual || result && actual == Some("'static")) && child(x, y)
+        }
+        (a::Type::Named(_, xs), a::Type::Named(_, ys)) =>
+            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| child(x, y)),
+        (a::Type::Array { element: x, .. }, a::Type::Array { element: y, .. }) |
+        (a::Type::Slice(x), a::Type::Slice(y)) => child(x, y),
+        _ => !wanted.names_lifetime() && !given.names_lifetime(),
+    }
+}
+
 /// Apply a selected equation when comparing an implementation with
 /// its method signature. The caller's generic names must already be
 /// substituted in the arguments. Never bind an impl parameter here.
 pub(super) fn instantiate(parts: &[a::Type], args: &[a::Type]) -> Option<a::Type> {
     let (body, binders) = parts.split_first()?;
+    if !binders.is_empty() && binders.iter().all(|t| matches!(t, a::Type::Lifetime(_))) {
+        if args.len() != binders.len() { return None; }
+        let mut slots = BTreeMap::new();
+        for (binder, arg) in binders.iter().zip(args) {
+            let (a::Type::Lifetime(name), a::Type::Lifetime(_)) = (binder, arg) else { return None };
+            slots.insert(name.clone(), arg.clone());
+        }
+        return Some(for_type(body, &slots));
+    }
     let captures = match body {
         a::Type::Named(key, ts) if key.starts_with("#Opaque") =>
             ts.iter().take_while(|t| matches!(t, a::Type::Lifetime(_))).count(),
