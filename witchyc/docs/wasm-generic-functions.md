@@ -583,6 +583,17 @@ provided by different modules. A closure can
 [borrow the array](../tests/fixtures/dynamic/list-capture.wy).
 The original rules stay lent until the last use of the borrowed views.
 
+A receiver must be eligible for the view. In [this example](../tests/fixtures/dynamic/authority-separate.wy),
+both `Test` and `Logger` implement `Rule`. Call `valid(&rule)` on a
+`Test` and `log.accepts(43)` directly on a `Logger`. Converting
+[the logger](../tests/fixtures/dynamic/authority-separate.refused.wy)
+would hide its console. The same restriction applies to a
+[stored grant](../tests/fixtures/dynamic/authority-grant.refused.wy),
+a scoped brand or a receiver declared `!Move`. Passing a view through
+a generic helper preserves these checks. If a [movable holder](../tests/fixtures/dynamic/immovable-box.wy)
+owns a box containing a self-borrowing node, borrow the holder.
+The node itself still [cannot supply the view](../tests/fixtures/dynamic/immovable-box.refused.wy).
+
 Use `&mut dyn Handler` for a unique view. A method declared
 `suspends` may pause even if today's implementation always completes
 immediately. This matters in a `nosuspend` block and through generic

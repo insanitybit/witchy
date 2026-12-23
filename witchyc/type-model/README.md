@@ -1598,3 +1598,39 @@ trap ends the observation without a claim about subsequent cleanup.
 Compiler elaboration, live storage across a switch, scheduling,
 unbounded handlers and execution by either backend remain outside
 this proof.
+
+## Dynamic receiver eligibility
+
+[Payload](Payload.lean) starts with a finite graph of declarations,
+field storage, aliases and applications. A fact can mark a receiver as
+holding authority or requiring a fixed address. Two further marks track
+stored arguments and unchanged results. A field propagates authority.
+Only an identity path propagates an argument's fixed address. A cycle
+needs a finite derivation from a seed. `summary_iff` proves that closing
+the finite set of possible facts computes exactly these derivations.
+
+`retained` and `ordered` establish membership and order for one interface.
+`permit_iff` checks the selected position, entry, handle and authorization
+together. `permitted` recovers the live loan, heap entry, receiver mode
+and effect requirements. `independent` permits a new ineligible entry
+with fresh definitions when the old receivers are closed under their
+dependencies. Its addition leaves the existing decision unchanged.
+
+[PayloadGrid](PayloadGrid.lean) compares 16 receiver definitions in
+four declaration orders, with three call targets, shared and unique
+access, direct and generic calls. [The Rust test](../src/compiler/methods/dynamic/evidence.rs)
+reads the checked sum and its actual payload. Each line begins with
+`payload-v1`, the definition, order, call mode and target, all zero-based.
+Modes 0 and 1 call directly, 2 and 3 forward through a generic function.
+Odd modes require a unique loan. Success adds `accept`, the interface,
+the comma-separated owners, the arm index and the owner. Refusal adds
+`refuse hidden`. The reader compares the complete ordered file, so an
+omitted or extra observation also fails. Separate controls change
+13 evidence records and 12 transcripts.
+
+The graph, completed arguments, declaration identities, absence of
+forbidden brands, heap and method specifications are premises. The
+comparison observes the checked representation and tests instance
+preparation. Source elaboration, implementation satisfaction, the
+correspondence of the Rust work list to graph closure and target layout
+remain outside these proofs.

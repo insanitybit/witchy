@@ -57,9 +57,11 @@ the instance they are used on (`one-instance-language.wy`), a derived `Eq` asks 
 for its own, and a map's key law is read of each instance apart (`one-instance-key.wy`,
 `one-instance-key.refused.wy`). `derive(Eq)` is for every instance, so an instance's own impl
 beside it overlaps (`one-instance-derived.refused.wy`). `Discard` is not for one instance: generic code
-ends a `Pair<T>` without knowing which it is (`one-instance-discard.refused.wy`). A capability
-implements no trait of the program's
-(`capabilities/trait-impl.refused.wy`).
+ends a `Pair<T>` without knowing which it is (`one-instance-discard.refused.wy`). A built-in capability such as
+`Console<Write>` cannot implement a user trait
+(`capabilities/trait-impl.refused.wy`). A [record holding a console](../tests/fixtures/dynamic/authority-unconverted.wy)
+can implement a method and call it directly. The receiver keeps its
+authority visible to the caller.
 
 ## How
 
@@ -74,6 +76,8 @@ A [borrowed dynamic view](wasm-generic-functions.md#borrowing-a-dynamic-interfac
 requires a `dyn trait` declaration. A call through the view chooses the
 implementation at runtime, including when a generic helper forwards it.
 The type of the view fixes the interface and its operations.
+The [static and dynamic calls](../tests/fixtures/dynamic/authority-separate.wy)
+can coexist even when only one receiver can form a borrowed view.
 
 ## Refusals
 

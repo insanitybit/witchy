@@ -11410,3 +11410,26 @@ bodies producing identical tokens must retain their respective
 owners. Its cleanup proof assumes a stable authorized receiver,
 a finite sequence and completion without a trap. The ordinary
 compiler and loan checks do not invoke this model.
+
+## Keep static receivers out of unrelated borrowed views
+
+[Two implementations of the same trait](../tests/fixtures/dynamic/authority-separate.wy)
+can have different authority. Generating a borrowed payload for every
+concrete implementation made a logger's console prevent a client from
+borrowing an ordinary rule. This happened even if no client converted
+the logger.
+
+When constructing a dispatch sum, follow the receiver's stored fields,
+variants and transparent aliases. Fill defaults under the declaration's
+binders. Track the inputs actually stored, and separately which input
+an alias returns unchanged. A stored capability excludes a receiver.
+A `!Move` declaration excludes that type and aliases for it. A box does
+not transmit this restriction to its owner. Preserve the relative order
+of the remaining implementations. The [executable judgment](../type-model/README.md#dynamic-receiver-eligibility)
+states the independence condition for a newly excluded entry.
+
+This early check can discard a known ineligible arm. The ordinary checker
+still validates the implementation, including [unused bodies](../tests/fixtures/dynamic/authority-body.refused.wy).
+At conversion it inspects the fully resolved type for authority, scoped
+brands and immovability and requires an exact arm in the chosen interface.
+Generic forwarding cannot add an arm or change a loan.

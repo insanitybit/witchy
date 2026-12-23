@@ -1,0 +1,15 @@
+import console
+dyn trait Check:
+    fn check(self: &Self, n: U64) -> Bool
+
+type Logger:
+    out: Console<Write>
+
+impl Check for Logger:
+    fn check(self: &Logger, n: U64) -> Bool:
+        self.out.print_int(n)
+        return true
+
+fn main(console: Console<Write>):
+    let log = Logger(console)
+    let ok = log.check(45)
