@@ -11322,3 +11322,12 @@ separate obligations.
   type for a method call, so the field was taken for part of a value with no name, and copied.
 - **Decision:** it asks inference (`call_hint`) as well, as `held_array` did already.
   `interior/method-part.wy` covers shared, unique, chained and generic methods.
+
+## The core's slot field has a name no source can write (2026-12-22)
+
+- **Context:** `emit-core` holds a reference in addressable storage in a record of one field, which
+  it called `value`. A generic record's own field `value` was taken for it, so
+  `fn get(self: &Holder<T>) -> &T: return &self.value` was written as a loan of the whole record. The
+  model refused that body for its types, and the comparison reported a disagreement.
+- **Decision:** the field is `slot~`. Such a body is outside the model, as it already was for a field
+  of any other name. Compiled programs are not affected.
