@@ -1,0 +1,13 @@
+// The result still borrows the selected cell after the index call.
+fn change(a: &mut [U64; 2]) -> U64:
+    a[1] += 10
+    return 1
+
+fn conflict(a: &mut [U64; 2]) -> U64:
+    let view = &a[change(a)]
+    a[1] = 0
+    return *view
+
+fn main():
+    let mut a: [U64; 2] = [7, 41]
+    let seen = conflict(&mut a)

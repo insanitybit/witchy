@@ -11618,3 +11618,25 @@ prefix before a later index can pause and checks a destination before
 the right side runs. The [model](../type-model/README.md#array-reads-and-addresses)
 states the premise on quiet steps. Neither target can discard a failing
 index merely because the result is unused.
+
+## Preserve fixed array reads and destinations in the loan translation
+
+Use the first possibly effectful index identified by the checked place
+when emitting a value read. Copy the current array or subarray there,
+before exporting the call. A copy holding references keeps the original
+lifetimes. If the checked step cannot be matched to the source or the
+core cannot copy the array, report the construct outside the model.
+
+For an indexed destination, retain the root during the call even if
+the argument is its last written name. Save each subscript once and
+reuse the index values when reading for a compound write and when
+forming the final element loan. A [shared method receiver](../tests/fixtures/arithmetic/array-index-receiver.wy)
+can also require the actual cell. A field read by value in the same
+program observes the earlier contents.
+
+Recording is confined to `emit-core`. The existing `element-of`
+operation assumes the lifetime relation of the selected cell and
+borrows the entire array in the core. The comparison checks the
+loan operations along the continuing path. Numeric bounds, trap sites,
+the implementation of element selection and the translation itself
+require separate evidence. See [fixed array order](wasm-index.md#fixed-arrays-and-evaluation-order).

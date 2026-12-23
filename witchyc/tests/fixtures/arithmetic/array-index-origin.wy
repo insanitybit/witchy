@@ -1,0 +1,17 @@
+// The old reference keeps its origin when the index changes the array.
+import console
+
+fn choose<'a>(a: &mut [&'a U64; 2]) -> U64:
+    a[1] = a[0]
+    return 1
+
+fn pick<'a>(a: &mut [&'a U64; 2]) -> &'a U64:
+    return a[choose(a)]
+
+fn main(out: Console<Write>):
+    let x: U64 = 70
+    let y: U64 = 41
+    let mut a: [&U64; 2] = [&x, &y]
+    let old = pick(&mut a)
+    out.print_int(*old)
+    out.print_int(*a[1])

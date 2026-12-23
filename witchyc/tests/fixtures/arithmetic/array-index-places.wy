@@ -1,0 +1,39 @@
+// Read the old value, lend the actual cell and evaluate each index once.
+import console
+
+fn change(a: &mut [U64; 2]) -> U64:
+    a[1] += 10
+    return 1
+
+fn value(a: &mut [U64; 2]) -> U64:
+    return a[change(a)]
+
+fn shared(a: &mut [U64; 2]) -> &U64:
+    return &a[change(a)]
+
+fn unique(a: &mut [U64; 2]) -> &mut U64:
+    return &mut a[change(a)]
+
+fn put(a: &mut [U64; 2]):
+    a[change(a)] = 77
+
+fn alter(a: &mut [U64; 2]):
+    a[change(a)] += 5
+
+fn set(x: &mut U64, a: &mut [U64; 2]):
+    *x = a[change(a)]
+
+fn main(out: Console<Write>):
+    let mut a: [U64; 2] = [7, 41]
+    out.print_int(value(&mut a))
+    out.print_int(*shared(&mut a))
+    let slot = unique(&mut a)
+    out.print_int(*slot)
+    put(&mut a)
+    out.print_int(a[1])
+    alter(&mut a)
+    out.print_int(a[1])
+    let mut x: U64 = 0
+    set(&mut x, &mut a)
+    out.print_int(x)
+    out.print_int(a[1])

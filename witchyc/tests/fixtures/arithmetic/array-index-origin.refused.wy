@@ -1,0 +1,17 @@
+// The copied value is a reference. Its referent is still in use.
+import console
+
+fn choose<'a>(a: &mut [&'a U64; 2]) -> U64:
+    a[1] = a[0]
+    return 1
+
+fn pick<'a>(a: &mut [&'a U64; 2]) -> &'a U64:
+    return a[choose(a)]
+
+fn main(out: Console<Write>):
+    let x: U64 = 70
+    let mut y: U64 = 41
+    let mut a: [&U64; 2] = [&x, &y]
+    let old = pick(&mut a)
+    y = 0
+    out.print_int(*old)

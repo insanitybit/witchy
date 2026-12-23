@@ -297,6 +297,7 @@ impl Checker<'_> {
                 self.standing_read(&place);
                 let inner = if !self.rereads(place.ty) { None } else if place.projections.is_empty() && !place.pointer { self.inner_of(place.root) } else { self.inner_of_field(&place) };
                 self.note_reread(&expr.span, place.ty, inner);
+                if super::core_emit::recording() { super::core_emit::record_array_read(self.definition, expr, &place); }
                 (place.ty, Value::ReadPlace(place))
             }
             a::Expression::Record(fields) => {

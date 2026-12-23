@@ -1,0 +1,26 @@
+// The second subscript can change the same root, as can the right side.
+import console
+
+fn step(a: &mut [[U64; 2]; 2]) -> U64:
+    a[1][1] += 1
+    return 1
+
+fn get(a: &mut [[U64; 2]; 2]) -> U64:
+    return a[step(a)][step(a)]
+
+fn field(a: &mut [[U64; 2]; 2]) -> &U64:
+    return &a[step(a)][step(a)]
+
+fn change(a: &mut [[U64; 2]; 2]) -> U64:
+    a[1][1] = 99
+    return 7
+
+fn add(a: &mut [[U64; 2]; 2]):
+    a[step(a)][step(a)] += change(a)
+
+fn main(out: Console<Write>):
+    let mut a: [[U64; 2]; 2] = [[3, 7], [23, 41]]
+    out.print_int(get(&mut a))
+    out.print_int(*field(&mut a))
+    add(&mut a)
+    out.print_int(a[1][1])

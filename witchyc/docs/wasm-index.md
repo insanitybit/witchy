@@ -68,6 +68,16 @@ The usual [loan](../tests/fixtures/tasks/array-index-steps.refused.wy)
 and [effect](../tests/fixtures/tasks/array-index-callback.refused.wy)
 checks apply to calls in indices.
 
+A method that takes `&Self` borrows the selected cell. In
+[`a[bump(a)].read()`](../tests/fixtures/arithmetic/array-index-receiver.wy)
+the method sees the change made by `bump`. Reading
+`a[bump(a)].x` reads the earlier field value.
+The [result of a borrow](../tests/fixtures/arithmetic/array-index-places.refused.wy)
+can prevent a later write. If the copied array contains references,
+the [copied reference](../tests/fixtures/arithmetic/array-index-origin.wy)
+still refers to the original value. Writing to that value before the
+reference's final use is [refused](../tests/fixtures/arithmetic/array-index-origin.refused.wy).
+
 ## Cost
 
 The inliner now runs up to three rounds, so a function whose calls were all

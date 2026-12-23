@@ -1,0 +1,32 @@
+// An implicit shared receiver borrows the changed item. Reading a field copies first.
+import console
+
+type Item:
+    x: U64
+
+impl Item:
+    fn read(self: &Self) -> U64:
+        return self.x
+    fn add(self: &mut Self):
+        self.x += 1
+
+fn bump(a: &mut [Item; 2]) -> U64:
+    a[1].x += 10
+    return 1
+
+fn get(a: &mut [Item; 2]) -> U64:
+    return a[bump(a)].read()
+
+fn change(a: &mut [Item; 2]):
+    a[bump(a)].add()
+
+fn take(a: &mut [Item; 2]) -> U64:
+    return a[bump(a)].x
+
+fn main(out: Console<Write>):
+    let mut a: [Item; 2] = [Item(7), Item(41)]
+    out.print_int(get(&mut a))
+    change(&mut a)
+    out.print_int(a[1].x)
+    out.print_int(take(&mut a))
+    out.print_int(a[1].x)

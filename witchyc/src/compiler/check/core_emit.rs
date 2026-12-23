@@ -113,6 +113,9 @@ struct Settled {
     // A lifted expression may share its span with the original or with
     // another instance. Identify the expression within its function.
     conversions: Vec<(FunctionId, a::Expr, Option<Conversion>)>,
+    indices: BTreeMap<Subscript, Option<a::Expr>>,
+    snapshots: BTreeSet<Subscript>,
+    unmatched_reads: BTreeSet<FunctionId>,
     types: BTreeMap<ResultSite, Option<Argument>>,
     arguments: BTreeMap<(FunctionId, (usize, usize), String), Option<Vec<Argument>>>,
     direct: BTreeMap<(FunctionId, (usize, usize)), Option<String>>,
@@ -204,6 +207,49 @@ pub(super) fn record_conversion(owner: FunctionId, expr: &a::Expr, layouts: &Typ
 // The only bare names that consume a result hint are nullary variants.
 // Keep those distinct from calls even when both appear at one location.
 type ResultSite = (FunctionId, (usize, usize), Option<String>);
+
+type Subscript = (FunctionId, usize, usize);
+
+fn subscript(owner: FunctionId, index: &a::Expr) -> Subscript {
+    (owner, index.span.start, index.span.end)
+}
+
+/// Only the checker knows whether the brackets select a fixed array,
+/// call a container method or lend a slice. The receiver may have gained
+/// an implicit dereference. The written index is unchanged.
+pub(super) fn record_index(owner: FunctionId, index: &a::Expr) {
+    if matches!(index.kind, a::Expression::Integer(_)) { return; }
+    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() {
+        settle(&mut r.settled.indices, subscript(owner, index), index.clone());
+    });
+}
+
+/// The backends take one snapshot, just before the first possibly
+/// effectful index. Match that step from the end, ignoring field steps
+/// and implicit dereferences. A borrow or write is never a snapshot.
+pub(super) fn record_array_read(owner: FunctionId, written: &a::Expr, place: &Place) {
+    let Some(first) = place.first_effectful_index() else { return };
+    let mut later = place.projections[first+1..].iter().filter(|p| matches!(p, Projection::Index { .. })).count();
+    let mut at = written;
+    let found = loop {
+        match &at.kind {
+            a::Expression::Index(_, index) if later == 0 => break Some(index.as_ref()),
+            a::Expression::Index(base, _) => { later -= 1; at = base; }
+            a::Expression::Field(base, _) | a::Expression::Unary("*", base) => at = base,
+            _ => break None,
+        }
+    };
+    RECORD.with(|r| if let Some(r) = r.borrow_mut().as_mut() {
+        if let Some(index) = found
+            && let site = subscript(owner, index)
+            && matches!(r.settled.indices.get(&site), Some(Some(given)) if given == index)
+        {
+            r.settled.snapshots.insert(site);
+        } else {
+            r.settled.unmatched_reads.insert(owner);
+        }
+    });
+}
 
 fn result_site(owner: FunctionId, expr: &a::Expr) -> ResultSite {
     let variant = match &expr.kind {
@@ -1187,6 +1233,9 @@ impl<'p> Emitter<'p> {
         let name = self.fresh_name(&f.name);
         self.bodies.insert(f.name.clone(), name.clone());
         let lowered = (|| -> R<String> {
+            if self.settled.unmatched_reads.contains(&sig.definition) {
+                return out("array snapshot", "cannot match a checked index to its source");
+            }
             let mut b = Body::new(self, f, &sig);
             for ((pname, _), t) in f.parameters.iter().zip(&params) {
                 let local = b.locals.len();
@@ -1273,6 +1322,9 @@ enum Use {
     Give,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Access { Address, Value }
+
 struct Body<'e, 'p> {
     e: &'e mut Emitter<'p>,
     f: &'e a::Function,
@@ -1326,6 +1378,9 @@ struct Body<'e, 'p> {
     named: Option<(usize, usize)>,
     /// Where each local was last read by name.
     named_at: BTreeMap<usize, usize>,
+    /// Roots still needed by indexed destinations and the saved indices in scope.
+    retained: Vec<usize>,
+    coordinates: Vec<(Subscript, usize)>,
     /// The references taken again so far (`grow`).
     widened: Vec<usize>,
     /// Inside the statements a `for` was read as, which name things the source names once.
@@ -1334,7 +1389,7 @@ struct Body<'e, 'p> {
 
 impl<'e, 'p> Body<'e, 'p> {
     fn new(e: &'e mut Emitter<'p>, f: &'e a::Function, sig: &Signature) -> Self {
-        Body { e, f, slot_names: BTreeSet::new(), slots: BTreeSet::new(), result: sig.result, owner: sig.definition, generics: sig.generics.clone(), locals: Vec::new(), names: BTreeSet::new(), scope: vec![Vec::new()], pending: Vec::new(), stored: Vec::new(), writes: false, whole_field: false, reached: Vec::new(), lent_whole: Vec::new(), holding: Vec::new(), loops: Vec::new(), chosen: Vec::new(), calls: Vec::new(), receiver: None, tried: Vec::new(), gone: BTreeSet::new(), origins: BTreeMap::new(), returned: BTreeSet::new(), parted: BTreeSet::new(), mentions: Default::default(), named: None, named_at: BTreeMap::new(), widened: Vec::new(), rewritten: 0 }
+        Body { e, f, slot_names: BTreeSet::new(), slots: BTreeSet::new(), result: sig.result, owner: sig.definition, generics: sig.generics.clone(), locals: Vec::new(), names: BTreeSet::new(), scope: vec![Vec::new()], pending: Vec::new(), stored: Vec::new(), writes: false, whole_field: false, reached: Vec::new(), lent_whole: Vec::new(), holding: Vec::new(), loops: Vec::new(), chosen: Vec::new(), calls: Vec::new(), receiver: None, tried: Vec::new(), gone: BTreeSet::new(), origins: BTreeMap::new(), returned: BTreeSet::new(), parted: BTreeSet::new(), mentions: Default::default(), named: None, named_at: BTreeMap::new(), retained: Vec::new(), coordinates: Vec::new(), widened: Vec::new(), rewritten: 0 }
     }
     fn unique(&mut self, wanted: &str) -> String {
         let base = atom(wanted);
@@ -1690,7 +1745,7 @@ impl<'e, 'p> Body<'e, 'p> {
     /// for good, as nothing later could tell. Not in a loop the local was declared outside of.
     fn last_named(&self, l: usize) -> bool {
         let Some((named, at)) = self.named else { return false };
-        if named != l || self.rewritten > 0 { return false; }
+        if named != l || self.rewritten > 0 || self.retained.contains(&l) { return false; }
         let Some(depth) = self.scope.iter().position(|s| s.iter().any(|(_, k)| *k == l)) else { return false };
         if self.loops.last().is_some_and(|inside| depth < *inside) { return false; }
         let Some(name) = self.scope[depth].iter().find(|(_, k)| *k == l).map(|(n, _)| n) else { return false };
@@ -1706,7 +1761,7 @@ impl<'e, 'p> Body<'e, 'p> {
     /// be: something of it is, in this function, and no path from here names it again. The loan
     /// lasts to the end of the function then, so the local is handed over whole.
     fn handed_over(&self, l: usize) -> bool {
-        if self.e.kept.is_empty() { return false; }
+        if self.e.kept.is_empty() || self.retained.contains(&l) { return false; }
         let Some(at) = self.named_at.get(&l).copied() else { return false };
         if self.rewritten > 0 || !matches!(self.locals[l].2, Ty::Borrow { mutable: true, .. }) { return false; }
         let Some((name, _)) = self.scope.iter().flatten().find(|(_, k)| *k == l) else { return false };
@@ -1882,12 +1937,83 @@ impl<'e, 'p> Body<'e, 'p> {
         Ok(())
     }
 
+    fn saved_index(&self, index: &a::Expr) -> Option<String> {
+        let site = subscript(self.owner, index);
+        self.coordinates.iter().rev().find(|(at, _)| *at == site)
+            .map(|(_, i)| format!("(copy {})", self.lname(*i)))
+    }
+
+    /// Retain an indexed destination while evaluating its coordinates
+    /// and the right side. The last written name in `a[next(a)]` cannot
+    /// give away `a` if it is still needed to borrow or write the cell.
+    /// Save the scalar indices before forming any of the element loans.
+    /// A compound write can then read and write through the same indices.
+    fn with_indices<T>(&mut self, e: &a::Expr, mode: Access, use_place: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let mut indices = Vec::new();
+        let mut base = e;
+        loop {
+            match &base.kind {
+                a::Expression::Index(inner, index) => {
+                    if !matches!(index.kind, a::Expression::Integer(_)) && self.fixed_index(index)? {
+                        let site = subscript(self.owner, index);
+                        if mode == Access::Value && self.e.settled.snapshots.contains(&site) {
+                            return use_place(self);
+                        }
+                        if !self.coordinates.iter().any(|(at, _)| *at == site) {
+                            indices.push(index.as_ref());
+                        }
+                    }
+                    base = inner;
+                }
+                a::Expression::Field(inner, _) | a::Expression::Unary("*", inner) => base = inner,
+                _ => break,
+            }
+        }
+        if indices.is_empty() { return use_place(self); }
+        let a::Expression::Name(name) = &base.kind else { return out("indexed destination", "base without a name"); };
+        let Some(root) = self.lookup(name) else { return out("indexed destination", name.clone()); };
+        let mark = self.coordinates.len();
+        self.retained.push(root);
+        let lowered = (|| {
+            for index in indices.into_iter().rev() {
+                let site = subscript(self.owner, index);
+                if self.coordinates[mark..].iter().any(|(at, _)| *at == site) {
+                    return out("indexed destination", "two steps at one index site");
+                }
+                let at = self.expr(index, Some(Ty::U64))?;
+                let local = match at {
+                    Val::Temp(local, Ty::U64) => local,
+                    at => {
+                        let op = self.operand(at, Use::Pass)?;
+                        let Val::Temp(local, _) = self.temp(op, Ty::U64)? else { unreachable!() };
+                        local
+                    }
+                };
+                self.coordinates.push((site, local));
+            }
+            use_place(self)
+        })();
+        self.retained.pop();
+        self.coordinates.truncate(mark);
+        lowered
+    }
+
+    fn fixed_index(&self, index: &a::Expr) -> R<bool> {
+        match self.e.settled.indices.get(&subscript(self.owner, index)) {
+            None => Ok(false),
+            Some(Some(written)) if written == index => Ok(true),
+            _ => out("indexed place", "different indices at one expression"),
+        }
+    }
+
     /// A place about to be lent, `&mut` where `mutable`.
     fn lent_place(&mut self, e: &a::Expr, mutable: bool) -> R<Option<(CPlace, Ty)>> {
-        self.writes = mutable;
-        let place = match self.try_place(e) { Ok(None) => self.element_place(e, true), place => place };
-        self.writes = false;
-        place
+        self.with_indices(e, Access::Address, |this| {
+            this.writes = mutable;
+            let place = match this.try_place(e) { Ok(None) => this.element_place(e, true), place => place };
+            this.writes = false;
+            place
+        })
     }
 
     /// What the `&mut` in an element of a named array points at, `*a[i]`: the array is lent whole
@@ -1915,8 +2041,13 @@ impl<'e, 'p> Body<'e, 'p> {
         let extern_name = self.e.fresh_name("lend-element");
         let decl = format!("(extern {extern_name} (lt s a) (outlives (a s)) (params (p {input}) (i int)) (result {output}))");
         self.e.externs.insert(extern_name.clone(), (extern_name.clone(), decl));
-        let at = self.expr(index, Some(Ty::U64))?;
-        let at = self.operand(at, Use::Pass)?;
+        let at = match self.saved_index(index) {
+            Some(saved) => saved,
+            None => {
+                let at = self.expr(index, Some(Ty::U64))?;
+                self.operand(at, Use::Pass)?
+            }
+        };
         let place = self.place_text(&CPlace { root: l, pf: None, deref, qf: None });
         let arg = self.temp(format!("({op} {place})"), param)?;
         let arg = self.operand(arg, Use::Pass)?;
@@ -2172,7 +2303,11 @@ impl<'e, 'p> Body<'e, 'p> {
         let (began, made) = (self.pending.len(), self.locals.len());
         // `self.at[self.index]`: lending `self.at` lends all of `self` in the model, so an index
         // that only reads fields is read first. Reading it changes nothing the place is found by.
-        let first = if matches!(index.kind, a::Expression::Name(_)) || !only_reads(index) { None } else {
+        let site = subscript(self.owner, index);
+        let saved = self.saved_index(index);
+        let snapshot = saved.is_none() && self.e.settled.snapshots.contains(&site);
+        let first = if saved.is_some() || snapshot || matches!(index.kind, a::Expression::Name(_))
+            || !only_reads(index) || !only_reads(base) { saved } else {
             self.writes = false;
             let at = self.expr(index, Some(Ty::U64))?;
             let at = self.operand(at, Use::Pass)?;
@@ -2190,7 +2325,14 @@ impl<'e, 'p> Body<'e, 'p> {
             _ => { self.pending.truncate(began); self.locals.truncate(made); return self.container_element(element, mutable) }
         };
         if mutable && self.e.slots(held)? != 0 { return out("element written at an index not known", self.e.show(held)); }
-        let (p, t) = self.referent(p, t)?;
+        let (mut p, t) = self.referent(p, t)?;
+        if snapshot {
+            if mutable || !self.fixed_index(index)? || !self.e.layouts.properties(t).copy {
+                return out("array snapshot", self.e.show(t));
+            }
+            let Val::Temp(root, _) = self.temp(format!("(copy {})", self.place_text(&p)), t)? else { unreachable!() };
+            p = CPlace { root, pf: None, deref: false, qf: None };
+        }
         let Some(pointee) = Pointee::from_ty(held) else { return out("index", self.e.show(held)) };
         self.writes = false;
         let at = match first { Some(at) => at, None => { let at = self.expr(index, Some(Ty::U64))?; self.operand(at, Use::Pass)? } };
@@ -2347,7 +2489,9 @@ impl<'e, 'p> Body<'e, 'p> {
 
     fn unconverted(&mut self, e: &a::Expr, expected: Option<Ty>) -> R<Val> {
         visit(&e.span);
-        if let Some((p, t)) = self.try_place(e)? {
+        // An implicit shared receiver can be a place even in expression
+        // position. A checked value read takes its snapshot instead.
+        if let Some((p, t)) = self.with_indices(e, Access::Value, |this| this.try_place(e))? {
             // Read where it is written, before the operands after it.
             if self.e.early.contains(&(e.span.start, e.span.end)) && self.e.layouts.properties(t).copy && !self.e.layouts.carries(t) { return self.temp(format!("(copy {})", self.place_text(&p)), t); }
             return Ok(Val::Place(p, t));
@@ -3259,12 +3403,16 @@ impl<'e, 'p> Body<'e, 'p> {
     }
 
     fn assign(&mut self, target: &a::Expr, operation: &str, value: &a::Expr) -> R<()> {
+        self.with_indices(target, Access::Address, |this| this.assign_at(target, operation, value))
+    }
+
+    fn assign_at(&mut self, target: &a::Expr, operation: &str, value: &a::Expr) -> R<()> {
         // The checker records the conversion on the complete arithmetic
         // expression. Keep its old-value read and its checked constructor.
         if matches!(operation, "+=" | "-=" | "*=") && !self.e.settled.conversions.is_empty() {
             let combined = super::statements::combined_value(target, operation, value);
             if self.conversion(&combined).is_some() {
-                return self.assign(target, "=", &combined);
+                return self.assign_at(target, "=", &combined);
             }
         }
         // Through a `&mut` in a slot: the value first, then the reborrow the write is made through.
@@ -3591,6 +3739,57 @@ mod visited_tests {
     fn fixture(file: &str) -> String {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         crate::compiler::emit_core_file(&root.join("tests/fixtures").join(file)).unwrap()
+    }
+
+    fn body<'a>(core: &'a str, name: &str) -> &'a str {
+        let start = format!("(fn {name} ");
+        let (_, rest) = core.split_once(&start).unwrap_or_else(|| panic!("no body for {name}: {core}"));
+        rest.split("\n(fn ").next().unwrap()
+    }
+
+    #[test]
+    fn a_value_index_uses_the_copy_taken_before_its_call() {
+        // The effect refusal comes after the loan judgment of get.
+        let core = fixture("tasks/array-index-callback.refused.wy");
+        let get = body(&core, "get");
+        let (before, after) = get.split_once("(call bump ").unwrap();
+        assert!(before.contains("(let t (copy (* a)))"), "{get}");
+        assert!(after.contains("(& t)") && !after.contains("(* a)"), "{get}");
+
+        let origin = fixture("arithmetic/array-index-origin.wy");
+        let pick = body(&origin, "pick");
+        assert!(pick.contains("(result (& a0 int))") && pick.contains("(copy (* a))"));
+        assert!(pick.contains("(call choose ") && pick.contains("slot~"));
+        let refused = fixture("arithmetic/array-index-origin.refused.wy");
+        assert!(refused.contains("function main core=main compiler=refused"), "{refused}");
+    }
+
+    #[test]
+    fn an_address_keeps_the_root_and_uses_each_subscript_once() {
+        let core = fixture("arithmetic/array-index-places.wy");
+        for name in ["shared", "unique", "put", "alter"] {
+            let s = body(&core, name);
+            assert_eq!(s.matches("(call change ").count(), 1, "{s}");
+            assert!(!s.contains("(move a)") && !s.contains("(copy (* a))"), "{s}");
+            let (before, after) = s.split_once("(call change ").unwrap();
+            assert!(before.contains("(&mut (* a))") && after.contains("(* a)"), "{s}");
+        }
+        let nested = fixture("arithmetic/array-index-chain.wy");
+        let add = body(&nested, "add");
+        let (before, after) = add.split_once("(call change ").unwrap();
+        assert_eq!(before.matches("(call step ").count(), 2, "{add}");
+        assert!(before.contains("(copy (* ") && !before.contains("(move a)"), "{add}");
+        assert!(!after.contains("(call step ") && after.contains("(<- "), "{add}");
+        let methods = fixture("arithmetic/array-index-receiver.wy");
+        for name in ["get", "change"] {
+            let s = body(&methods, name);
+            assert_eq!(s.matches("(call bump ").count(), 1, "{s}");
+            assert!(s.contains("(&mut (* a))") && !s.contains("(move a)"), "{s}");
+        }
+        let take = body(&methods, "take");
+        assert!(take.split_once("(call bump ").unwrap().0.contains("(copy (* a))"), "{take}");
+        let refused = fixture("arithmetic/array-index-places.refused.wy");
+        assert!(refused.contains("function conflict core=conflict compiler=refused"), "{refused}");
     }
 
     #[test]
