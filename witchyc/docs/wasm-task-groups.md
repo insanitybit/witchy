@@ -152,8 +152,9 @@ when everything below it has (`task-groups/nested.wy`).
 
 Two operations turn a box into the word of its address and back, `memory.box_into_word`
 and `memory.box_from_word`, and `memory.ask` gives one up as a pause token. The scheduler
-and the group use them to share a task's core, its result cell and a request between the
-task and the code stepping it. They are trusted as raw pointers are: nothing checks that a
+and the group use them to share a task's core and a request between the task and the code
+stepping it, and the result cell of a task that may move between threads. The result cell of
+any other task has a counted owner, which the ownership rules check. The two operations are trusted as raw pointers are: nothing checks that a
 word names a live box of the type asked for. So the compiler refuses them outside the
 standard library.
 

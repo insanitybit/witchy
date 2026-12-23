@@ -11351,6 +11351,21 @@ separate obligations.
 - **Private for now:** `counted` is `pub sealed fn` until channels use it and are measured. The
   fixtures that make an `Rc` wait in `tests/pending/counted`.
 
+## Channels, exchanges and task results are held by counted owners (2026-12-23)
+
+- **Context:** the ends of a channel, the ports of a task exchange, and a task and its group each
+  shared an allocation by its address, and made a `Box` of it at every use.
+- **Decision:** each holds an `Rc`. What changes is in cells, so none of it is reached through an
+  address. A channel's values are in a ring of `Cell<Option<T>>`: keeping the `Deque`, taken out of
+  its cell and put back for each change, cost 19% more cycles per value.
+- **Cost:** making a channel writes every slot, so it takes time in proportion to the capacity: at
+  capacity 1024, about 7,700 cycles for 1,000. A send or receive costs what it did on native and
+  less on Wasm. A call through an exchange takes about 6% fewer cycles on native. Starting and
+  joining a task costs the same.
+- **Left by address:** the wait lists, a task's core, a value lent to a task, and what threads share
+  (a thread channel, and the result of a task that may move between threads). `Rc`'s count is a
+  plain word, so it is not for threads.
+
 ## Let the receiver and trait inputs determine an impl's parameters
 
 A method on `Tag<X>` can take a separate type argument from

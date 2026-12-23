@@ -18,6 +18,8 @@
 // Work is a closure that takes over what it needs, as a task's is, and gives back the
 // result: `fn() -> R: ...`. A result must be disposable (`R: Discard`), since one that
 // nobody takes is disposed of when the group drains.
+import "wasm-counted.wy"
+import "wasm-interior.wy"
 import "wasm-vec.wy"
 import "wasm-option.wy"
 import "wasm-tasks.wy"
@@ -64,10 +66,27 @@ pub type WaitError:
     // The task waiting was told to stop. The tasks waited for are as they were.
     Cancelled
 
+// Where a child on this thread leaves its result. The child and its group each have a handle.
+type Outcome<R>:
+    value: Cell<Option<R>>
+
+impl<R: 'static + Any + Discard> Discard for Outcome<R>:
+    fn discard(self: Outcome<R>):
+        let Outcome(cell) = self
+        if let Some(value) = cell.into_inner():
+            value.discard()
+
+fn outcome<R: 'static + Any + Discard>(allocator: &Allocator) -> Result<Rc<Outcome<R>>, U64>:
+    let none: Option<R> = None
+    let Ok(made): Rc<Outcome<R>> = counted(allocator, Outcome(Cell.new(none))) else Err(back):
+        back.discard()
+        return Err(1)
+    return Ok(made)
+
 // What a child is given: its work, and where its result goes.
 type Pending<R, W>:
     work: W
-    slot: *const Option<R>
+    slot: Rc<Outcome<R>>
 
 // A child's function: runs the work and leaves its result in the slot. Told to stop before
 // it began, it runs nothing and discards the work.
@@ -75,16 +94,16 @@ fn child<R: 'static + Any + Discard, W: 'static + Any + once fn() -> R>(input: P
     let Pending(work, at) = input
     if first_word() == CANCELLED:
         work.discard()
+        at.discard()
         return
     let value: R = work.call_once()
     store_result(at, value)
 
-fn store_result<R: 'static + Any + Discard>(at: *const Option<R>, value: R):
-    let mut cell: Box<Option<R>> = memory.box_from_word(memory.ptr_address(at))
-    let place = memory.box_mut(&mut cell)
-    let before = place.replace(Some(value))
-    let kept = memory.box_into_word(cell)
+fn store_result<R: 'static + Any + Discard>(at: Rc<Outcome<R>>, value: R):
+    let place = at.get()
+    let before = (*place).value.replace(Some(value))
     before.discard()
+    at.discard()
 
 // The child owns its result box until its final step returns. The
 // group keeps the address for collection, just as for a local child.
@@ -110,24 +129,30 @@ fn moving_child<R: 'static + Any + Discard, W: 'static + Any + once fn() -> R>(i
 // Only the scheduler-owned group can attach a fresh task. The slot and
 // stack stay registered until the last step's publication is collected.
 pub sealed fn start_moving<R: 'static + Any + Discard, W: 'static + Any + once fn() -> R>(group: &mut TaskGroup<R>, team: U64, work: W) -> Result<Handle, NotStarted<W>> suspends:
-    let Ok(pair): (U64, Member<R>) = (*group).reserve() else Err(why):
+    let Ok(seat): Seat = (*group).reserve() else Err(why):
         return Err(NotStarted(why, work))
-    let (index, member) = pair
-    let cell: Box<Option<R>> = memory.box_from_word(memory.ptr_address(member.result))
+    let none: Option<R> = None
+    let boxed: Result<Box<Option<R>>, Option<R>> = memory.try_box(&(*group).allocator, none)
+    let Ok(cell): Box<Option<R>> = boxed else Err(lost):
+        lost.discard()
+        (*group).undo(seat)
+        return Err(NotStarted(NoMemory, work))
+    let at: *const Option<R> = memory.as_ptr(&cell)
     let pending: Moving<R, W> = Moving(work, cell)
     let Ok(task): Task = Task.spawn(&(*group).allocator, (*group).bytes, moving_child, pending) else Err(back):
         let Moving(unstarted, slot) = back
-        let returned = memory.box_into_word(slot)
-        (*group).undo(member)
+        let unused: Option<R> = memory.unbox(slot)
+        unused.discard()
+        (*group).undo(seat)
         return Err(NotStarted(NoMemory, unstarted))
     if team != 0:
         memory.thread_attach(&task, team)
-    return Ok((*group).start_reserved(index, member, task))
+    return Ok((*group).start_reserved(seat, Moved(at), task))
 
 // What a child that borrows is given: its work, where its result goes, and what it is lent.
 type PendingLent<R, T, W>:
     work: W
-    slot: *const Option<R>
+    slot: Rc<Outcome<R>>
     lent: *const T
 
 // Such a child's function. The reference it hands its work is made again from an address:
@@ -139,16 +164,35 @@ fn child_lent<R: 'static + Any + Discard, T: 'static + Any, W: 'static + Any + o
     let PendingLent(work, at, lent) = input
     if first_word() == CANCELLED:
         work.discard()
+        at.discard()
         return
     let alias: Box<T> = memory.box_from_word(memory.ptr_address(lent))
     let value: R = work.call_once(memory.box_ref(&alias))
     let left = memory.box_into_word(alias)
     store_result(at, value)
 
-// Takes the result out of a slot and gives the slot back.
-fn take_result<R: 'static + Any + Discard>(at: *const Option<R>) -> Option<R>:
-    let cell: Box<Option<R>> = memory.box_from_word(memory.ptr_address(at))
-    return memory.unbox(cell)
+// Where the group finds a child's result.
+type Source<R>:
+    // The slot is free.
+    Nowhere
+    Kept(Rc<Outcome<R>>)
+    // A child that may move between threads: a box named by its address (`moving_child`).
+    Moved(*const Option<R>)
+
+impl<R: 'static + Any + Discard> Source<R>:
+    // Takes the result out and gives its memory back. The child has finished.
+    fn take(self: Source<R>) -> Option<R>:
+        match self:
+            Nowhere:
+                return None
+            Kept(handle):
+                let place = handle.get()
+                let value = (*place).value.replace(None)
+                handle.discard()
+                return value
+            Moved(at):
+                let cell: Box<Option<R>> = memory.box_from_word(memory.ptr_address(at))
+                return memory.unbox(cell)
 
 // How many more tasks the runtime stepping this task has room for: what a caller that will
 // hold up to some number of tasks at once checks before it begins. Err(NoMemory), or
@@ -163,14 +207,25 @@ pub fn runtime_room(allocator: &Allocator) -> Result<U64, RefusedWhy> suspends:
         Err(why):
             return Err(NoScheduler)
 
-// One slot of a group.
-type Member<R>:
+// A slot of a group and the task it is for.
+type Seat:
+    index: U64
     // Zero when free. Fresh for every admission, even across group lifetimes.
     generation: U64
-    // The task's core (library/wasm-scheduler.wy), its registration, and its result slot.
+    // The task's core (library/wasm-scheduler.wy) and its registration.
     core: U64
     registration: U64
-    result: *const Option<R>
+
+// One slot of a group.
+type Member<R>:
+    seat: Seat
+    result: Source<R>
+
+impl<R: 'static + Any + Discard> Discard for Member<R>:
+    fn discard(self: Member<R>):
+        let Member(seat, result) = self
+        let value = result.take()
+        value.discard()
 
 pub sealed type TaskGroup<R>:
     members: Vec<Member<R>>
@@ -188,12 +243,11 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
         let mut members = made
         let mut index: U64 = 0
         while index < capacity:
-            let none: *const Option<R> = memory.null_ptr()
-            if let Err(_) = members.push_spare_mut(Member(0, 0, 0, none)):
+            if let Err(_) = members.push_spare_mut(Member(Seat(index, 0, 0, 0), Nowhere)):
                 unreachable
             index += 1
         let Ok(request): Asker = Asker.new(allocator) else Err(code):
-            members.close()
+            members.discard()
             return Err(1)
         return Ok(TaskGroup(members, request, allocator.share(), bytes, 0, 0))
 
@@ -205,120 +259,126 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
     pub fn capacity(group: &TaskGroup<R>) -> U64:
         return (*group).members.len()
 
+    // The slot at `index`: free (generation 0) when the group has none there.
+    fn seat(group: &TaskGroup<R>, index: U64) -> Seat:
+        match (*group).members.at(index):
+            Ok(member):
+                return (*member).seat
+            Err(code):
+                return Seat(index, 0, 0, 0)
+
+    // The slot a handle names. Err(Stale): its result was taken.
+    fn named(group: &TaskGroup<R>, handle: Handle) -> Result<Seat, WaitError>:
+        let seat = (*group).seat(handle.index)
+        if handle.generation == 0 || seat.generation != handle.generation:
+            return Err(Stale)
+        return Ok(seat)
+
     // Reserve before moving the closure. Both owned and borrowed starts
     // give back the untouched work on every admission failure.
-    fn reserve(group: &mut TaskGroup<R>) -> Result<(U64, Member<R>), RefusedWhy> suspends:
+    fn reserve(group: &mut TaskGroup<R>) -> Result<Seat, RefusedWhy> suspends:
         let mut index: U64 = 0
         let count = (*group).members.len()
-        while index < count && (*group).members[index].generation != 0:
+        while index < count && (*group).seat(index).generation != 0:
             index += 1
         if index == count:
             return Err(Full)
         let generation = memory.fresh_position(&(*group).allocator)
         if generation == 0:
             return Err(NoMemory)
-        // The result slot and the core are made first, and the task registered before it
-        // exists: every step that can fail does so while the work can still be handed back.
-        let none: Option<R> = None
-        let boxed: Result<Box<Option<R>>, Option<R>> = memory.try_box(&(*group).allocator, none)
-        let Ok(cell): Box<Option<R>> = boxed else Err(lost):
-            lost.discard()
-            return Err(NoMemory)
-        let at: *const Option<R> = memory.as_ptr(&cell)
-        let kept = memory.box_into_word(cell)
+        // The core is made first, and the task registered before it exists: every step that
+        // can fail does so while the work can still be handed back.
         let Ok(core): U64 = core(&(*group).allocator, (*group).request.key()) else Err(code):
-            let unused = take_result(at)
-            unused.discard()
             return Err(NoMemory)
         let Ok(registration): U64 = ask(&(*group).request, REGISTER, core, 0) else Err(why):
             core_end(core)
-            let unused = take_result(at)
-            unused.discard()
             if why == AT_LIMIT:
                 return Err(AtLimit)
             return Err(NoScheduler)
-        return Ok((index, Member(generation, core, registration, at)))
+        return Ok(Seat(index, generation, core, registration))
 
-    fn undo(group: &mut TaskGroup<R>, member: Member<R>) suspends:
-        let undone = ask(&(*group).request, UNREGISTER, member.registration, 0)
-        core_end(member.core)
-        let unused = take_result(member.result)
-        unused.discard()
+    fn undo(group: &mut TaskGroup<R>, seat: Seat) suspends:
+        let undone = ask(&(*group).request, UNREGISTER, seat.registration, 0)
+        core_end(seat.core)
 
-    fn start_reserved(group: &mut TaskGroup<R>, index: U64, member: Member<R>, task: Task) -> Handle suspends:
-        core_fill(member.core, task)
-        let started = ask(&(*group).request, START, member.registration, 0)
-        (*group).members.index_set(index, member)
+    fn start_reserved(group: &mut TaskGroup<R>, seat: Seat, result: Source<R>, task: Task) -> Handle suspends:
+        core_fill(seat.core, task)
+        let started = ask(&(*group).request, START, seat.registration, 0)
+        (*group).fill(Member(seat, result)).discard()
         (*group).live += 1
-        return Handle(index, member.generation)
+        return Handle(seat.index, seat.generation)
+
+    // Puts a member in its slot and gives back what was there.
+    fn fill(group: &mut TaskGroup<R>, member: Member<R>) -> Member<R>:
+        let index = member.seat.index
+        let Ok(before): Member<R> = (*group).members.replace_mut(index, member) else Err(back):
+            unreachable
+        return before
 
     // Starts `work` as a task of the group. Err: why not, with the work, unstarted.
     pub fn spawn<W: 'static + Any + once fn() -> R>(group: &mut TaskGroup<R>, work: W) -> Result<Handle, NotStarted<W>> suspends:
-        let Ok(pair): (U64, Member<R>) = (*group).reserve() else Err(why):
+        let Ok(seat): Seat = (*group).reserve() else Err(why):
             return Err(NotStarted(why, work))
-        let (index, member) = pair
-        let pending: Pending<R, W> = Pending(work, member.result)
+        let Ok(result): Rc<Outcome<R>> = outcome(&(*group).allocator) else Err(code):
+            (*group).undo(seat)
+            return Err(NotStarted(NoMemory, work))
+        let pending: Pending<R, W> = Pending(work, result.share())
         let Ok(task): Task = Task.spawn(&(*group).allocator, (*group).bytes, child, pending) else Err(back):
             let Pending(unstarted, slot) = back
-            (*group).undo(member)
+            slot.discard()
+            result.discard()
+            (*group).undo(seat)
             return Err(NotStarted(NoMemory, unstarted))
-        return Ok((*group).start_reserved(index, member, task))
+        return Ok((*group).start_reserved(seat, Kept(result), task))
 
     // The same for work that is lent `lent` (a scope's `spawn`). The scope that calls this
     // keeps what `lent` points at lent until every task of the group has ended.
     fn spawn_lent<T: 'static + Any, W: 'static + Any + once fn(&T) -> R>(group: &mut TaskGroup<R>, lent: &T, work: W) -> Result<Handle, NotStarted<W>> suspends:
-        let Ok(pair): (U64, Member<R>) = (*group).reserve() else Err(why):
+        let Ok(seat): Seat = (*group).reserve() else Err(why):
             return Err(NotStarted(why, work))
-        let (index, member) = pair
+        let Ok(result): Rc<Outcome<R>> = outcome(&(*group).allocator) else Err(code):
+            (*group).undo(seat)
+            return Err(NotStarted(NoMemory, work))
         let target: *const T = memory.as_ptr(lent)
-        let pending: PendingLent<R, T, W> = PendingLent(work, member.result, target)
+        let pending: PendingLent<R, T, W> = PendingLent(work, result.share(), target)
         let Ok(task): Task = Task.spawn(&(*group).allocator, (*group).bytes, child_lent, pending) else Err(back):
             let PendingLent(unstarted, slot, unused_target) = back
-            (*group).undo(member)
+            slot.discard()
+            result.discard()
+            (*group).undo(seat)
             return Err(NotStarted(NoMemory, unstarted))
-        return Ok((*group).start_reserved(index, member, task))
+        return Ok((*group).start_reserved(seat, Kept(result), task))
 
     // Tells a task to stop: its pauses return CANCELLED from now on. It stays in the group
     // until it finishes, and its result is still taken with `join` or `next`. A task that
     // has finished, or a handle that names none, is left as it is.
     pub fn cancel(group: &mut TaskGroup<R>, handle: Handle) suspends:
-        if handle.index >= (*group).members.len():
+        let Ok(seat): Seat = (*group).named(handle) else Err(why):
             return
-        let member = (*group).members[handle.index]
-        if handle.generation == 0 || member.generation != handle.generation:
-            return
-        let told = ask(&(*group).request, CANCEL, member.registration, 0)
+        let told = ask(&(*group).request, CANCEL, seat.registration, 0)
 
     // Tells every task of the group to stop.
     pub fn cancel_all(group: &mut TaskGroup<R>) suspends:
         let mut index: U64 = 0
         while index < (*group).members.len():
-            let member = (*group).members[index]
-            if member.generation != 0:
-                let told = ask(&(*group).request, CANCEL, member.registration, 0)
+            let seat = (*group).seat(index)
+            if seat.generation != 0:
+                let told = ask(&(*group).request, CANCEL, seat.registration, 0)
             index += 1
 
     // Whether the task has finished, so `join` would not wait. Err(Stale).
     pub fn finished(group: &TaskGroup<R>, handle: Handle) -> Result<Bool, WaitError>:
-        if handle.index >= (*group).members.len():
-            return Err(Stale)
-        let member = (*group).members[handle.index]
-        if handle.generation == 0 || member.generation != handle.generation:
-            return Err(Stale)
-        return Ok(core_finished(member.core))
+        let seat = (*group).named(handle)?
+        return Ok(core_finished(seat.core))
 
     // Waits until the task has finished and takes its result. The slot is free again, and
     // the handle names nothing from now on. Err(Stale): the result was already taken.
     // Err(Cancelled): the task waiting was told to stop; the task waited for is as it was.
     pub fn join(group: &mut TaskGroup<R>, handle: Handle) -> Result<Ended<R>, WaitError> suspends:
-        if handle.index >= (*group).members.len():
-            return Err(Stale)
-        let member = (*group).members[handle.index]
-        if handle.generation == 0 || member.generation != handle.generation:
-            return Err(Stale)
+        let seat = (*group).named(handle)?
         // The state decides, never the wakeup: a task that finished before this wait began
         // is seen here, and one woken for another task's ending waits again.
-        while !core_finished(member.core):
+        while !core_finished(seat.core):
             if wait((*group).request.key()) == CANCELLED:
                 return Err(Cancelled)
         return Ok((*group).collect(handle.index))
@@ -345,10 +405,10 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
         let count = (*group).members.len()
         let mut index = (*group).cursor
         for scanned in 0..count:
-            let member = (*group).members[index]
-            if member.generation != 0 && core_finished(member.core):
+            let seat = (*group).seat(index)
+            if seat.generation != 0 && core_finished(seat.core):
                 (*group).cursor = (index + 1) % count
-                let handle = Handle(index, member.generation)
+                let handle = Handle(index, seat.generation)
                 return Some((handle, (*group).collect(index)))
             index = (index + 1) % count
         return None
@@ -361,12 +421,10 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
 
     // Takes the result of the finished task in slot `index` and frees the slot.
     fn collect(group: &mut TaskGroup<R>, index: U64) -> Ended<R>:
-        let member = (*group).members[index]
-        core_end(member.core)
-        let none: *const Option<R> = memory.null_ptr()
-        (*group).members.index_set(index, Member(0, 0, 0, none))
+        let Member(seat, result) = (*group).fill(Member(Seat(index, 0, 0, 0), Nowhere))
+        core_end(seat.core)
         (*group).live -= 1
-        match take_result(member.result):
+        match result.take():
             Some(value):
                 return Completed(value)
             None:
@@ -377,7 +435,7 @@ impl<R: 'static + Any + Discard> TaskGroup<R>:
         if group.live > 0:
             return Err(group)
         let TaskGroup(members, request, allocator, bytes, live, cursor) = group
-        members.close()
+        members.discard()
         return Ok(())
 
 // Leaving a group's `using` block: every task still running is told to stop and waited for,
@@ -390,8 +448,8 @@ impl<R: 'static + Any + Discard> Drain for TaskGroup<R>:
         while group.live > 0:
             let mut index: U64 = 0
             while index < group.members.len():
-                let member = group.members[index]
-                if member.generation != 0 && core_finished(member.core):
+                let seat = group.seat(index)
+                if seat.generation != 0 && core_finished(seat.core):
                     match group.collect(index):
                         Completed(value):
                             value.discard()
