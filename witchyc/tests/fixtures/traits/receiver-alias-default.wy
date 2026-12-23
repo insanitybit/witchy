@@ -1,0 +1,18 @@
+import console
+trait Read:
+    type Item
+    fn read(self: &Self) -> Self.Item
+type Pair<X,Y>:
+    key: X
+    data: Y
+type Cast<T, U = Bool> = Pair<U,T>
+impl Read for Cast<U64>:
+    type Item = U64
+    fn read(self: &Cast<U64>) -> U64:
+        return self.data
+fn through<Q: Read>(q: &Q) -> Q.Item:
+    return q.read()
+fn main(out: Console<Write>):
+    let q: Pair<Bool,U64> = Pair(true,42)
+    out.print_int(through(&q))
+    out.print_int(q.read())

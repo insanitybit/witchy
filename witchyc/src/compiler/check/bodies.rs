@@ -200,6 +200,14 @@ fn implementation(program: &a::Program, layouts: &mut Types, i: &a::Implements) 
     let predicates = super::declarations::requirements(layouts, IMPL, &i.parameters, &i.bounds, &i.predicates).map_err(placed)?;
     let arguments = i.arguments.iter().map(|t| layouts.ty_in(t, IMPL, &i.parameters)).collect::<Result<Vec<_>>>().map_err(placed)?;
     let this = layouts.impl_receiver(&i.self_type, &i.parameters).map_err(placed)?;
+    // The name used to lift an impl and the actual type lookup must
+    // agree. Always form the written alias first, including bounds on
+    // arguments that do not survive expansion.
+    if !blanket && let a::Type::Named(source, _) = &i.self_type
+        && source != &i.target && layouts.has_alias(source)
+        && layouts.impl_owner(this).as_deref() != Some(i.target.as_str()) {
+        return Err(placed(error("the expanded impl receiver has no matching method namespace")));
+    }
     let mut families = Vec::new();
     for (name, params, body, any) in &i.families {
         families.push(crate::compiler::impls::Family::check(layouts,i,name,params,body,any).map_err(placed)?);
@@ -251,13 +259,6 @@ fn implementation(program: &a::Program, layouts: &mut Types, i: &a::Implements) 
     }
     let home = program.derived.iter().find(|d| d.recipe.contains(&i.at) && d.recipe_module == i.module && d.target == i.target).map_or(i.module, |d| d.module);
     layouts.made_at(&(i.at..i.at + 4))?;
-    if let a::Type::Borrow { inner, .. } = &i.self_type
-        && let a::Type::Named(root, inputs) = &**inner
-        && !i.parameters.is_empty() && !inputs.is_empty() {
-        if !matches!(this, Ty::Borrow { pointee, .. } if layouts.nominal(pointee.ty()) == Some(root.as_str())) {
-            return Err(placed(error("a generic reference impl needs a named pointee that determines its parameters")));
-        }
-    }
     // Only a positional receiver supplies all parameters in order.
     // In particular, equal arities do not imply positional binding.
     let mapped = if !blanket && !i.parameters.is_empty() {
@@ -266,12 +267,30 @@ fn implementation(program: &a::Program, layouts: &mut Types, i: &a::Implements) 
         if slots.len() == count && slots.iter().enumerate().all(|(index,t)|
             *t == Ty::Param { owner: IMPL, index: index as u32 }) { 0 } else { count }
     } else { 0 };
-    Ok(Impl {
+    let entry = Impl {
         families, mapped,
         predicates,
         trait_name: i.trait_name.clone(), owner: if blanket { format!("#{}", i.trait_name) } else { i.target.clone() }, blanket, number: i.number,
         parameters: i.parameters.clone(), any: i.any.clone(), bounds: i.bounds.clone(), this, arguments, outputs, projections, home, at: i.at, header: i.header.clone(),
-    })
+    };
+    if !i.parameters.is_empty() && let a::Type::Borrow { inner, .. } = &i.self_type
+        && let a::Type::Named(root, inputs) = &**inner && !inputs.is_empty() {
+        // An alias may reorder or erase apparent inputs. In that case
+        // require the same matcher used by a caller to recover every
+        // explicit slot from the actual receiver and trait arguments.
+        let same = matches!(this, Ty::Borrow { pointee, .. } if layouts.nominal(pointee.ty()) == Some(root.as_str()));
+        if !same {
+            let recovers = layouts.has_alias(root) && layouts.impl_owner(this).as_deref() == Some(i.target.as_str())
+                && entry.inputs_for(layouts, this, &entry.arguments).is_some_and(|given| {
+                    let count = i.parameters.iter().take_while(|p| !p.contains('.')).count();
+                    given.len() == count && given.iter().enumerate().all(|(j,t)| *t == Ty::Param { owner: IMPL, index: j as u32 })
+                });
+            if !recovers {
+                return Err(placed(error("a generic reference impl needs a named pointee that determines its parameters")));
+            }
+        }
+    }
+    Ok(entry)
 }
 
 pub(in crate::compiler) fn implementations(program: &a::Program, layouts: &mut Types) -> Result<Impls> {

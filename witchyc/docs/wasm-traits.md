@@ -132,6 +132,21 @@ arguments), never the bounds, and no impl is chosen over another as more specifi
 and an impl for every type overlaps a type's own impl with arguments both can have. An alias
 is the type it names.
 
+A transparent receiver alias shares the impls of its target. For
+example, given `type Mirror<U, V> = Pair<V, U>`, an
+[impl for `&Mirror<T, U>`](../tests/fixtures/traits/receiver-alias-pointee.wy)
+applies to `&Pair<Bool, U64>` with `T = U64` and `U = Bool`.
+The [same impl under the other spelling](../tests/fixtures/traits/receiver-alias-pointee-overlap.refused.wy)
+overlaps it. This check includes [imported aliases](../tests/fixtures/traits/receiver-alias-downstream.wy).
+A receiver alias that expands to the impl's single type parameter
+declares a [blanket impl](../tests/fixtures/traits/receiver-alias-blanket.wy).
+
+Every receiver lifetime must be available independently. An alias
+may [swap two lifetimes](../tests/fixtures/traits/receiver-alias-pointee-flip.wy).
+It cannot [tie them together](../tests/fixtures/traits/receiver-alias-pointee-same.refused.wy)
+or [fix them to `'static`](../tests/fixtures/traits/receiver-alias-pointee-static.refused.wy).
+Lifetime choices cannot direct a call to a different impl.
+
 Repeated occurrences of a parameter have to agree. In the
 [routing example](../tests/fixtures/traits/header-groups.wy),
 `impl<X> Route<Wrap<X>, Bool> for X` can serve a `Table` with

@@ -1634,3 +1634,40 @@ comparison observes the checked representation and tests instance
 preparation. Source elaboration, implementation satisfaction, the
 correspondence of the Rust work list to graph closure and target layout
 remain outside these proofs.
+
+## Receiver aliases
+
+[ReceiverAlias](ReceiverAlias.lean) gives a receiver two interpretations.
+`Forms` relates a written chain of scoped alias applications to a
+closed receiver. Each application supplies all of its arguments and
+satisfies the premises of that declaration. `expand` checks the arity
+and scope, discharges requirements against the impl's assumptions and
+substitutes into the next body. `same_value` relates the two on
+successful expansion. `one_expansion` makes the term independent of
+the successful fuel choice.
+
+`enter` requires every input to remain recoverable from the key.
+`matches_iff` preserves matching in both directions. `collision_refused`
+excludes a common key for competing prepared entries. `verified`
+recovers the source declaration, arguments, body and output of an
+accepted claim. `evidence_unique` makes the position, full substitution
+and result unique at that key. A separate judgment over lifetime
+positions proves that all assignments are possible exactly when each
+position is variable and no two share a variable (`general_iff`).
+
+[ReceiverGrid](ReceiverGrid.lean) and the
+[Rust test](../src/compiler/input_tests/receivers.rs) vary eight
+spellings, four competing impls, both declaration and binder orders
+and eight ground keys. Each of 1,024 lines starts with `receiver-v1`
+and the five indices in that order. Refusal adds `refuse overlap` or
+`refuse missing`. Acceptance adds `accept`, the trait, owner, zero-based
+declaration position, body label, comma-separated arguments (`-` for
+none) and output. The comparison reads the complete ordered transcript.
+Controls check eight invalid claims and twelve changed transcripts.
+
+The alias definitions, completed arguments, primitive identities and
+premise facts are inputs. The lifetime judgment describes coverage,
+without a translation from source lifetimes. The comparison exercises
+closed selections. It does not prove that parsing, filling defaults,
+forming the alias table, matching in Rust or executing the selected
+method preserves the model.

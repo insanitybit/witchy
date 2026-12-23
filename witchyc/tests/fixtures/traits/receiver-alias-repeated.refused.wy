@@ -1,0 +1,18 @@
+import console
+type Pair<'a,'b>:
+    l: &'a U64
+    r: &'b U64
+trait Read:
+    fn read(self: &Self) -> U64
+type Swapped<'x> = Pair<'x,'x>
+impl<'a> Read for Swapped<'a>:
+    fn read(self: &Swapped<'a>) -> U64:
+        return *self.l
+fn relay<Q: Read>(item: &Q) -> U64:
+    return item.read()
+fn main(out: Console<Write>):
+    let x: U64 = 42
+    let y: U64 = 7
+    let p = Pair(&x,&y)
+    out.print_int(p.read())
+    out.print_int(relay(&p))

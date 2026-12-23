@@ -1,0 +1,25 @@
+import console
+
+dyn trait Check:
+    fn check(self: &Self) -> U64
+
+type Thing:
+    n: U64
+
+type Alias = Thing
+
+impl Check for Alias:
+    fn check(self: &Alias) -> U64:
+        return 2
+
+impl Check for Thing:
+    fn check(self: &Thing) -> U64:
+        return 1
+
+fn relay<T: Any + Check>(x: &T) -> U64:
+    return x.check()
+
+fn main(out: Console<Write>):
+    let thing = Thing(14)
+    let view: &dyn Check = &thing
+    out.print_int(view.check())

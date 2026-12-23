@@ -1,0 +1,24 @@
+import console
+
+trait Take:
+    type Item
+    fn take(self: &Self, x: Self.Item) -> Self.Item
+
+type Pair<A, B>:
+    left: A
+    right: B
+
+type Mirror<U, V> = Pair<V, V>
+
+impl<U> Take for &Mirror<U, U>:
+    type Item = U
+    fn take(self: &&Mirror<U, U>, x: U) -> U:
+        return x
+
+fn through<Q: Take>(p: &Q, value: Q.Item) -> Q.Item:
+    return p.take(value)
+
+fn main(out: Console<Write>):
+    let a: Pair<U64, U64> = Pair(1, 9)
+    let q = &a
+    out.print_int(through(&q, 42))

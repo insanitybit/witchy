@@ -619,6 +619,27 @@ t/test rust --incremental --lib compiler::traits_tests::header_selection::grid -
 grep '^selection-v1 ' "$dir/selection-test" >"$dir/selection-rust"
 test "$(wc -l <"$dir/selection-rust")" -eq 1648
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/HeaderSelection.olean" witchyc/type-model/HeaderSelection.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/ReceiverAlias.olean" witchyc/type-model/ReceiverAlias.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/ReceiverGrid.olean" witchyc/type-model/ReceiverGrid.lean
+t/test rust --incremental --lib compiler::input_tests::receivers::grid -- --ignored --exact --nocapture >"$dir/receiver-test" || { cat "$dir/receiver-test"; exit 1; }
+grep '^receiver-v1 ' "$dir/receiver-test" >"$dir/receiver-rust"
+test "$(wc -l <"$dir/receiver-rust")" -eq 1024
+sed '1s/receiver-v1/receiver-v2/' "$dir/receiver-rust" >"$dir/receiver-version"
+sed '1s/ Give / Read /' "$dir/receiver-rust" >"$dir/receiver-trait"
+sed '1s/ Pair / Other /' "$dir/receiver-rust" >"$dir/receiver-owner"
+sed '1s/Pair 0 alias/Pair 1 alias/' "$dir/receiver-rust" >"$dir/receiver-order"
+sed '1s/ alias / direct /' "$dir/receiver-rust" >"$dir/receiver-body"
+sed '2s/Bool,U64,U64/U64,Bool,U64/' "$dir/receiver-rust" >"$dir/receiver-args"
+sed '2s/ Bool$/ U64/' "$dir/receiver-rust" >"$dir/receiver-result"
+sed '/^receiver-v1 3 1 0 0 5 /s/accept .*/refuse missing/' "$dir/receiver-rust" >"$dir/receiver-direct"
+sed '/^receiver-v1 0 1 0 0 0 /s/refuse overlap/refuse missing/' "$dir/receiver-rust" >"$dir/receiver-overlap"
+sed '/^receiver-v1 3 0 0 0 1 /s/refuse missing/accept Give Pair 0 alias Bool,U64 Bool/' "$dir/receiver-rust" >"$dir/receiver-equality"
+sed '$d' "$dir/receiver-rust" >"$dir/receiver-short"
+{ cat "$dir/receiver-rust"; tail -n 1 "$dir/receiver-rust"; } >"$dir/receiver-duplicate"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/ReceiverGrid.lean "$dir/receiver-rust" --reject \
+    "$dir/receiver-version" "$dir/receiver-trait" "$dir/receiver-owner" "$dir/receiver-order" \
+    "$dir/receiver-body" "$dir/receiver-args" "$dir/receiver-result" "$dir/receiver-direct" \
+    "$dir/receiver-overlap" "$dir/receiver-equality" "$dir/receiver-short" "$dir/receiver-duplicate"
 t/test rust --incremental --lib compiler::instances::cases::multiple::grid -- --ignored --exact --nocapture >"$dir/structural-test" || { tail -40 "$dir/structural-test"; exit 1; }
 grep '^structural-v1 ' "$dir/structural-test" >"$dir/structural-rust"
 test "$(wc -l <"$dir/structural-rust")" -eq 1024

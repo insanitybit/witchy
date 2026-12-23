@@ -10,6 +10,7 @@ struct Alias {
     inputs: Vec<String>,
     body: Type,
     checked: bool,
+    receiver_only: bool,
 }
 
 #[derive(Default, Clone)]
@@ -19,9 +20,10 @@ pub(super) struct Synonyms(Option<Arc<BTreeMap<String, Alias>>>);
 pub(super) enum Keep { Left, Right, Both }
 
 #[derive(Default)]
-struct Expansion {
+struct Expansion<'a> {
     visits: usize,
     required: Vec<Type>,
+    receiver: Option<&'a [String]>,
 }
 
 impl Synonyms {
@@ -32,15 +34,43 @@ impl Synonyms {
             let Declaration::Alias { name, lifetimes, generics, ty } = d else { continue };
             // An opaque declaration has a nominal identity. Compiler
             // witnesses and associated projections need their own scope.
-            if name.contains('#') || super::defaults::mentions(ty, &|n| n.contains('#') || n.contains('.')) { continue; }
+            if name.contains('#') || matches!(ty, Type::Named(n, _) if n.starts_with("#Opaque")) { continue; }
+            // An impl can name a closed instance with scalar arguments.
+            // Keep the narrower comparison domain for equations.
+            let receiver_only = super::defaults::mentions(ty, &|n| n.contains('#') || n.contains('.'));
             let inputs: Vec<_> = lifetimes.iter().chain(generics).cloned().collect();
             // A phantom argument must still be formed even if the target
             // erases it. Keep that application, just like a bounded one.
             let checked = checked.contains(name) || !lifetimes.is_empty()
                 || generics.iter().any(|p| !super::defaults::mentions(ty, &|n| n == p));
-            all.insert(name.clone(), Alias { inputs, body: ty.clone(), checked });
+            all.insert(name.clone(), Alias { inputs, body: ty.clone(), checked, receiver_only });
         }
         Self((!all.is_empty()).then(|| Arc::new(all)))
+    }
+
+    /// File a trait implementation under the receiver seen by lookup.
+    /// Do this before checking key laws and allocating method names. Keep
+    /// the source application for formation, contracts and method bodies.
+    /// Use declaration position because a derive can share a source span.
+    pub(super) fn receivers(&self, program: &mut Program) -> Result<BTreeMap<usize, Type>, super::Diagnostic> {
+        let mut written = BTreeMap::new();
+        let Some(aliases) = &self.0 else { return Ok(written) };
+        for (index, d) in program.declarations.iter_mut().enumerate() {
+            let Declaration::Impl { implements: Some(_), target, generics, span, .. } = d else { continue };
+            // Even when the outer name is unchanged, a pointee or
+            // argument alias can hide a fixed lifetime or erase a slot.
+            if !super::defaults::mentions(target, &|n| aliases.contains_key(n)) { continue; }
+            let mut expansion = Expansion { receiver: Some(generics), ..Expansion::default() };
+            let Some(head) = expansion.read(target, aliases, &[], &[], 0) else {
+                return Err(super::refuse(span, "this impl needs an acyclic receiver alias with all its arguments"));
+            };
+            if head == *target { continue; }
+            if matches!(&head, Type::Named(n, _) if n.contains('.') || n.starts_with("#Read#")) {
+                return Err(super::refuse(span, "a projection cannot determine the receiver of an impl"));
+            }
+            written.insert(index, std::mem::replace(target, head));
+        }
+        Ok(written)
     }
 
     /// For indexing a nominal receiver only. Keep the written type
@@ -90,7 +120,7 @@ impl Synonyms {
     }
 }
 
-impl Expansion {
+impl Expansion<'_> {
     fn read(&mut self, ty: &Type, aliases: &BTreeMap<String, Alias>, parameters: &[String], actual: &[Type], depth: usize) -> Option<Type> {
         self.visits += 1;
         if self.visits > 4096 || depth > 64 { return None; }
@@ -108,10 +138,14 @@ impl Expansion {
         Some(match ty {
             Type::Named(n, args) => {
                 let args: Vec<_> = args.iter().map(&mut child).collect::<Option<_>>()?;
-                let Some(alias) = aliases.get(n) else { return Some(Type::Named(n.clone(), args)); };
+                let visible = |alias: &&Alias| match self.receiver {
+                    Some(binders) => !binders.contains(n),
+                    None => !alias.receiver_only,
+                };
+                let Some(alias) = aliases.get(n).filter(visible) else { return Some(Type::Named(n.clone(), args)); };
                 if alias.inputs.len() != args.len() || alias.inputs.iter().zip(&args)
                     .any(|(p, t)| p.starts_with('\'') != matches!(t, Type::Lifetime(_))) { return None; }
-                if alias.checked { self.required.push(Type::Named(n.clone(), args.clone())); }
+                if alias.checked && self.receiver.is_none() { self.required.push(Type::Named(n.clone(), args.clone())); }
                 self.read(&alias.body, aliases, &alias.inputs, &args, depth + 1)?
             }
             Type::Borrow { mutable, inner, lifetime } => {

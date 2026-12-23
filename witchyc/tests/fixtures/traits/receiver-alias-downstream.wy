@@ -1,0 +1,10 @@
+import console
+import "parts/receiver-alias.wy"
+
+fn main(out: Console<Write>):
+    let q: Pair<Bool,U64> = Pair(true,42)
+    out.print_int(through(&q))
+    out.print_int(q.read())
+    let z: Flipped<Bool,U64> = Pair(17,false)
+    let got: Bool = through(&z)
+    out.print("${got}")

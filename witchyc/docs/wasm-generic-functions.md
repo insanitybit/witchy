@@ -221,6 +221,14 @@ in both orders. A [sum](../tests/fixtures/where/header-field-sum.wy)
 also keeps its payload. A [missing implementation](../tests/fixtures/where/header-field-absent.refused.wy)
 fails even if the program never constructs a packet.
 
+If the impl itself names a [bounded alias](../tests/fixtures/traits/receiver-alias-bounded.wy),
+write its required bounds on the impl. They must hold even on
+[arguments the alias discards](../tests/fixtures/traits/receiver-alias-phantom.refused.wy).
+Check the [expanded receiver and the trait inputs](wasm-traits.md#parameters-from-the-receiver-and-the-trait)
+for a position that determines each impl parameter. A name that
+[disappears during expansion](../tests/fixtures/traits/receiver-alias-pointee-erased.refused.wy)
+cannot supply such a position.
+
 ## A bound for every step
 
 ```witchy

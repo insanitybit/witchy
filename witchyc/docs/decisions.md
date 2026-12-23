@@ -11433,3 +11433,23 @@ still validates the implementation, including [unused bodies](../tests/fixtures/
 At conversion it inspects the fully resolved type for authority, scoped
 brands and immovability and requires an exact arm in the chosen interface.
 Generic forwarding cannot add an arm or change a loan.
+
+## Give a trait impl one receiver identity
+
+An impl for a transparent alias used to get a separate method name.
+This admitted [two impls for one type](../tests/fixtures/traits/receiver-alias-duplicate.refused.wy)
+and could make an alias-only impl invisible to a direct call. Expand
+the receiver before checking key laws, assigning the method namespace
+and checking which inputs can determine a call. Keep the written type
+for formation and the body. This preserves bounds on erased arguments
+and leaves an opaque type's identity intact.
+
+Look through aliases in arguments and under a borrow. Reject a fixed
+or repeated receiver lifetime before erasure. For a generic reference
+to an aliased pointee, require matching the header against itself to
+reconstruct every explicit input in declaration order. See the
+[examples](wasm-traits.md#parameters-from-the-receiver-and-the-trait)
+and the [independent model](../type-model/README.md#receiver-aliases).
+Reject an unresolved projection as a receiver head. The source
+expander limits a traversal to depth 64 and 4,096 visits. Reaching
+either limit is a diagnostic.
