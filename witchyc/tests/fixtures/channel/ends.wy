@@ -1,6 +1,6 @@
 // What becomes of each value and each waiting task when ends close and tasks are told to stop.
-// Every value is a `Counted`, which adds one to a shared count when it is disposed of, so a
-// value lost or disposed of twice shows.
+// Every value is a `Counted`, which puts its number in a channel nothing reads when it is
+// disposed of, so a value lost or disposed of twice shows in how many wait there.
 import channel
 import console
 import scheduler
@@ -9,24 +9,18 @@ import tasks
 
 type Counted:
     number: U64
-    gone: U64
+    gone: Sender<U64>
 
 impl Discard for Counted:
     fn discard(self: Counted):
         let Counted(number, gone) = self
-        let mut owner: Box<U64> = memory.box_from_word(gone)
-        let count = memory.box_mut(&mut owner)
-        *count = *count + 1
-        let kept = memory.box_into_word(owner)
+        let _ = gone.try_send(number)
 
-fn disposed(gone: U64) -> U64:
-    let owner: Box<U64> = memory.box_from_word(gone)
-    let count = *memory.box_ref(&owner)
-    let kept = memory.box_into_word(owner)
-    return count
+fn disposed(gone: &Sender<U64>) -> U64:
+    return gone.len()
 
 // Sends one value: 1 sent, 2 closed, 3 told to stop, 4 full.
-fn send_one(sender: Sender<Counted>, number: U64, gone: U64) -> U64 suspends:
+fn send_one(sender: Sender<Counted>, number: U64, gone: Sender<U64>) -> U64 suspends:
     match sender.send(Counted(number, gone)):
         Ok:
             return 1
@@ -62,13 +56,14 @@ fn ended(group: &mut TaskGroup<U64>, handle: Handle) -> U64 suspends:
         Err(why):
             return 90
 
-fn start(group: &mut TaskGroup<U64>, sender: &Sender<Counted>, number: U64, gone: U64) -> Result<Handle, U64> suspends:
+fn start(group: &mut TaskGroup<U64>, sender: &Sender<Counted>, number: U64, gone: &Sender<U64>) -> Result<Handle, U64> suspends:
     let own: Sender<Counted> = sender.share()
-    let Ok(handle): Handle = group.spawn(fn() -> U64: send_one(own, number, gone)) else Err(refused):
+    let count: Sender<U64> = gone.share()
+    let Ok(handle): Handle = group.spawn(fn() -> U64: send_one(own, number, count)) else Err(refused):
         return Err(3)
     return Ok(handle)
 
-fn waiting(console: &Console<Write>, own: &Allocator, gone: U64) -> Result<(), U64> suspends:
+fn waiting(console: &Console<Write>, own: &Allocator, gone: &Sender<U64>) -> Result<(), U64> suspends:
     let made: Channel<Counted> = Channel.new(own, 1)?
     let Channel(sender, receiver) = made
     let mut values: Receiver<Counted> = receiver
@@ -79,7 +74,7 @@ fn waiting(console: &Console<Write>, own: &Allocator, gone: U64) -> Result<(), U
         let c = start(&mut group, &sender, 3, gone)?
         let d = start(&mut group, &sender, 4, gone)?
         pass()
-        match sender.try_send(Counted(9, gone)):
+        match sender.try_send(Counted(9, gone.share())):
             Ok:
                 return Err(10)
             Err(why):
@@ -123,7 +118,7 @@ fn waiting(console: &Console<Write>, own: &Allocator, gone: U64) -> Result<(), U
         console.print_int(disposed(gone))
     return Ok(())
 
-fn receiving(console: &Console<Write>, own: &Allocator, gone: U64) -> Result<(), U64> suspends:
+fn receiving(console: &Console<Write>, own: &Allocator, gone: &Sender<U64>) -> Result<(), U64> suspends:
     using mut group: TaskGroup<U64> = TaskGroup.new(own, 4, 8192)?:
         // Told to stop while it waits for a value.
         let first: Channel<Counted> = Channel.new(own, 2)?
@@ -155,15 +150,15 @@ fn receiving(console: &Console<Write>, own: &Allocator, gone: U64) -> Result<(),
         let third: Channel<Counted> = Channel.new(own, 2)?
         let Channel(last, left) = third
         let mut rest: Receiver<Counted> = left
-        console.print_int(send_one(last, 7, gone))
+        console.print_int(send_one(last, 7, gone.share()))
         console.print_int(rest.len())
         console.print_int(receive_one(rest))
     console.print_int(disposed(gone))
     return Ok(())
 
-fn producer(sender: Sender<Counted>, gone: U64) suspends:
+fn producer(sender: Sender<Counted>, gone: Sender<U64>) suspends:
     for number in 0..5:
-        if let Err(why) = sender.send(Counted(number, gone)):
+        if let Err(why) = sender.send(Counted(number, gone.share())):
             report(1000000)
 
 fn consumer(receiver: Receiver<Counted>) suspends:
@@ -172,17 +167,18 @@ fn consumer(receiver: Receiver<Counted>) suspends:
         report(value.number + 1)
 
 // Two tasks stepped by `both` wake each other before the scheduler has seen either wait.
-fn joined(own: &Allocator, gone: U64) -> Result<(), U64> suspends:
+fn joined(own: &Allocator, gone: &Sender<U64>) -> Result<(), U64> suspends:
     let made: Channel<Counted> = Channel.new(own, 1)?
     let Channel(sender, receiver) = made
     let input: Sender<Counted> = sender
     let output: Receiver<Counted> = receiver
-    return both(own, 8192, fn() -> (): consumer(output), fn() -> (): producer(input, gone))
+    let count: Sender<U64> = gone.share()
+    return both(own, 8192, fn() -> (): consumer(output), fn() -> (): producer(input, count))
 
 // Populate a single wake list with four parked senders. First free every
 // slot in one step, then repeat with the same group slots and close instead.
 // The queued tickets must preserve waiter order and belong to this generation.
-fn batches(console: &Console<Write>, own: &Allocator, gone: U64) -> Result<(), U64> suspends:
+fn batches(console: &Console<Write>, own: &Allocator, gone: &Sender<U64>) -> Result<(), U64> suspends:
     let previous = disposed(gone)
     using mut group: TaskGroup<U64> = TaskGroup.new(own, 4, 8192)?:
         for round in 0..2:
@@ -190,7 +186,7 @@ fn batches(console: &Console<Write>, own: &Allocator, gone: U64) -> Result<(), U
             let Channel(sender, receiver) = made
             let mut values: Receiver<Counted> = receiver
             for i in 0..4:
-                if let Err(why) = sender.try_send(Counted(i, gone)):
+                if let Err(why) = sender.try_send(Counted(i, gone.share())):
                     return Err(40)
             let a = start(&mut group, &sender, 5, gone)?
             let b = start(&mut group, &sender, 6, gone)?
@@ -227,17 +223,13 @@ fn run(console: Console<Write>, own: Allocator) -> Result<(), U64> suspends:
             return Err(30)
         Err(code):
             console.print_int(code)
-    let boxed: Result<Box<U64>, U64> = memory.try_box(&own, 0)
-    let Ok(count): Box<U64> = boxed else Err(lost):
-        return Err(1)
-    let gone = memory.box_into_word(count)
-    waiting(&console, &own, gone)?
-    receiving(&console, &own, gone)?
-    joined(&own, gone)?
-    console.print_int(disposed(gone))
-    batches(&console, &own, gone)?
-    let back: Box<U64> = memory.box_from_word(gone)
-    let last = memory.unbox(back)
+    let made: Channel<U64> = Channel.new(&own, 64)?
+    let Channel(gone, unread) = made
+    waiting(&console, &own, &gone)?
+    receiving(&console, &own, &gone)?
+    joined(&own, &gone)?
+    console.print_int(disposed(&gone))
+    batches(&console, &own, &gone)?
     return Ok(())
 
 fn main(console: Console<Write>, allocator: Allocator) -> Result<(), U64>:

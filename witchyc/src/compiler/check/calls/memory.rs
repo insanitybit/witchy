@@ -391,6 +391,11 @@ impl Checker<'_> {
         if matches!(method, "ask" | "pause_forwarded") && !self.reach.standard(self.module) {
             return Err(error("raw scheduler tokens are private to the standard library; use import tasks or scheduler"));
         }
+        // A word is any number: a box made of one is memory nothing gave the caller, and with it
+        // any capability. No proof covers it, so no other code may ask.
+        if matches!(method, "box_into_word" | "box_from_word") && !self.reach.standard(self.module) {
+            return Err(error(format!("memory.{method} is private to the standard library: a word is not proof of a live box")));
+        }
         if method == "utf8_unchecked" {
             if !self.memory_proof {
                 return Err(self.proof_required("refining bytes to UTF-8 requires a memory proof"));

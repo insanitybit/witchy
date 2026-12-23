@@ -10971,3 +10971,16 @@ dependency. A [Rust observation](../src/compiler/traits_tests/header_evidence.rs
 that lost a required entry would fail this comparison even if the
 source compiled. The mapping from the compiler's transient layout
 state to the model's scoped premises still requires justification.
+
+## Only the standard library turns a word into a box (2026-12-22)
+
+- **Context:** `memory.box_from_word` makes an owned `Box<T>` of any number, with no proof. Any
+  package could call it, so a dependency could make memory of its choice, and a capability, with no
+  C code. A policy's `; no unchecked` refused it, and nothing did in a program without a policy.
+- **Decision:** it and `memory.box_into_word` are refused outside the standard library, by the file
+  that writes the call, as raw thread operations and scheduler tokens are. There is no flag that
+  allows them. An operation without a proof belongs to code this project maintains.
+- **Why the library keeps them:** the scheduler, channels, task groups and exchanges, thread
+  channels and `Shared` reach one cell from two places, which ownership cannot say. No package,
+  Coven or Grimoire used them.
+- **Still trusted:** those library files. No proof covers their use of a word.
