@@ -10992,3 +10992,19 @@ includes different applications in the same result and promise.
 The [selection proof](../type-model/NamedRead.lean) assumes a complete
 list of matching headers and supplied visibility and premise checks.
 Recovering those facts from source remains a separate obligation.
+
+## Retain the suspended call until it finishes (2026-12-22)
+
+A cancellation reply may run code that waits again. Returning a
+pending token keeps the continuation, the borrowed receiver, the
+request and the cleanup obligation together. In the [repeated wait
+case](../tests/fixtures/dynamic/retry.wy) the first cancellation
+completes three waits. With four it returns the next token. Finishing
+the task later observes exactly one cleanup. The dynamic method
+keeps its declared suspension permission through the generic call.
+
+The [offline model](../type-model/Suspension.lean) proves preservation
+across finite schedules for a checked slot and replies that preserve
+its signature. It models one obligation, plain waits and an external
+heap. The two target runs exercise the runtime. Neither the model
+nor those observations establish a general proof of its scheduler.

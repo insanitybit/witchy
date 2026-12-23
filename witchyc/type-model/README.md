@@ -190,8 +190,45 @@ permission and an incorrect method body across 128 programs.
 
 The catalog, resolved identities and heap are inputs. Arithmetic here
 has no machine overflow. Witness construction, general method contracts,
-heap changes, result loans, cancellation, cleanup and correctness of
-the compiler's dispatch remain open.
+general heap changes, result loans and correctness of the compiler's
+dispatch remain open.
+
+### Retaining a call across cancellation
+
+[Suspension](Suspension.lean) uses the same catalog and the permission
+check of [Permissions](Permissions.lean). A pause saves the remaining
+code and argument. Every resume checks the original view against a
+supplied heap before using it. A stale receiver ends the modeled call
+without using the recycled slot. The task has one cleanup obligation.
+While waiting it has no cleanup receipt. On return or revocation its
+one receipt is the last event.
+
+`append` relates a prefix followed by more input to the combined run.
+`result` and `complete` relate ordinary execution and its pause count to
+`View.execute`. A cancellation reply may change the continuation. It
+must preserve the result shape and the slot's permission to pause.
+`cooperative` proves that selecting an authorized implementation and
+running any finite schedule of ordinary resumes and such cancellation
+requests preserves the safety conditions. Input after a terminal state
+ends the modeled schedule. Stepping a finished Witchy task traps.
+
+[SuspensionGrid](SuspensionGrid.lean) checks the single and repeated
+wait examples, including an outstanding fourth token, replacement of
+the receiver, a quiet caller and two inadmissible reply handlers.
+Its optional `--run` entry takes a transcript with the two lines
+
+```
+suspension-v1 suspend 1 1110 1 1014 42
+suspension-v1 retry 1 1112 1 4 1116
+```
+
+Each line lists the numbers printed by the corresponding
+[dynamic fixture](../tests/fixtures/dynamic). The comparison observes
+tokens, results and cleanup counts in those programs. It assumes their
+encoding, local state changes and report I/O. The model handles plain
+waits with a final report. It does not prove scheduler progress, the
+argument's storage lifetime, revocation behavior of the runtime,
+general destructors or the lowering of either target.
 
 ## Associated constants
 
@@ -952,7 +989,7 @@ Correspondence with the Rust interning arena, extraction of those
 entries, machine offsets and approval of method bodies still need
 separate justification.
 
-### Named reads of associated constants
+## Named reads of associated constants
 
 [NamedRead](NamedRead.lean) filters supplied headers by scope,
 receiver and item, plus trait identity and ordered inputs when
