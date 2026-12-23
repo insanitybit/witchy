@@ -15,10 +15,55 @@ struct Pattern {
 }
 
 #[derive(Default)]
-pub(super) struct Cases {
-    arities: HashMap<FunctionId, usize>,
-    exact: HashMap<(FunctionId, Vec<Ty>), FunctionId>,
-    patterns: HashMap<FunctionId, Vec<Pattern>>,
+pub(super) struct Cases(HashMap<FunctionId, Alternatives>);
+
+#[derive(Default)]
+struct Alternatives {
+    arity: usize,
+    exact: HashMap<Vec<Ty>, FunctionId>,
+    patterns: Vec<Pattern>,
+    columns: Vec<Column>,
+}
+
+#[derive(Default)]
+struct Column {
+    named: HashMap<String, Vec<usize>>,
+    open: Vec<usize>,
+}
+
+impl Alternatives {
+    /// Different nominal heads cannot intersect or match. Use the narrowest
+    /// such test, keeping every slot and every unindexed key in that column.
+    /// A slot in the query imposes no restriction on the other patterns.
+    fn candidates<'a>(&'a self, types: &Types, keys: &[Ty]) -> impl Iterator<Item = &'a Pattern> {
+        let mut scan = self.patterns.len();
+        let mut named = &[][..];
+        let mut open = &[][..];
+        for (column, &key) in self.columns.iter().zip(keys) {
+            let Some(name) = types.nominal(key) else { continue };
+            let same = column.named.get(name).map_or(&[][..], Vec::as_slice);
+            let count = same.len() + column.open.len();
+            if count < scan + named.len() + open.len() {
+                scan = 0;
+                named = same;
+                open = &column.open;
+                if count == 0 { break; }
+            }
+        }
+        self.patterns.iter().take(scan).chain(named.iter().chain(open).map(|&i| &self.patterns[i]))
+    }
+
+    fn insert(&mut self, types: &Types, pattern: Pattern) {
+        self.columns.resize_with(self.arity, Column::default);
+        for (column, &key) in self.columns.iter_mut().zip(&pattern.keys) {
+            let indices = match types.nominal(key) {
+                Some(name) => column.named.entry(name.to_owned()).or_default(),
+                None => &mut column.open,
+            };
+            indices.push(self.patterns.len());
+        }
+        self.patterns.push(pattern);
+    }
 }
 
 fn intersects(types: &Types, left: Ty, right: Ty) -> bool {
@@ -126,9 +171,10 @@ impl Cases {
                 }
                 keys.push(ty);
             }
-            cases.arities.insert(definition, keys.len());
+            let group = cases.0.entry(definition).or_default();
+            group.arity = keys.len();
             if binders.is_empty() {
-                if cases.exact.insert((definition, keys), case.definition).is_some() {
+                if group.exact.insert(keys, case.definition).is_some() {
                     return Err(error("duplicate specialization for these type arguments"));
                 }
                 continue;
@@ -137,23 +183,23 @@ impl Cases {
                 return Err(error("a structural case must determine all its parameters from a constructor pattern"));
             }
             check_captures(&p.types, case, slots.copied)?;
-            let patterns = cases.patterns.entry(definition).or_default();
-            if patterns.iter().any(|other| keys.iter().zip(&other.keys).all(|(&a,&b)| intersects(&p.types, a, b))) {
+            if group.candidates(&p.types, &keys).any(|other|
+                keys.iter().zip(&other.keys).all(|(&a,&b)| intersects(&p.types, a, b))) {
                 return Err(Diagnostic::new("W0401", case.span.0..case.span.1,
                     format!("overlapping structural specializations for `{base}`")));
-
             }
-            patterns.push(Pattern { keys, body: case.definition, slots: binders.len() });
+            group.insert(&p.types, Pattern { keys, body: case.definition, slots: binders.len() });
         }
         Ok(cases)
     }
 
     pub(super) fn select(&self, types: &Types, definition: FunctionId, args: &[Ty]) -> Option<(FunctionId, Vec<Ty>)> {
-        let args = args.get(..*self.arities.get(&definition)?)?;
-        if !self.exact.is_empty() && let Some(&body) = self.exact.get(&(definition, args.to_vec())) {
+        let group = self.0.get(&definition)?;
+        let args = args.get(..group.arity)?;
+        if let Some(&body) = group.exact.get(args) {
             return Some((body, Vec::new()));
         }
-        for pattern in self.patterns.get(&definition)? {
+        for pattern in group.candidates(types, args) {
             let mut slots = vec![None; pattern.slots];
             if args.len() == pattern.keys.len() && pattern.keys.iter().zip(args).all(|(&pat, &ty)|
                 capture(types, pat, ty, &mut slots)) {

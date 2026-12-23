@@ -1321,6 +1321,18 @@ a nested substitution, the fallback, all three refusal reasons and
 the number of entries. The earlier 512 `case-v1` observations still
 run through [their own entry point](CaseSlotGrid.lean).
 
+[Constructor lookup](ColumnIndex.lean) keeps headers with a matching
+head followed by those without an indexable head. A query without
+a head keeps the entire list. `checks_all` preserves the existence
+of an intersection for every choice of column. `selection` proves
+the indexed choice equals the full search, including its refusals.
+Coherence permits the change in order. The grid uses the first input
+for direct calls and the second for forwarded calls. Examples also
+exercise a missing column, slots on opposite sides, reordered buckets
+and an empty result. This reasoning assumes the nominal labels in
+the index agree with the roots of the normalized types. It leaves
+the representation of those labels and the Rust collections trusted.
+
 The proofs start with normalized types and supplied layouts. They
 leave the derivation of legal keys, the link to concrete storage,
 the bodies' proofs, forwarder extraction and the emitted code open.

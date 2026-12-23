@@ -1,0 +1,22 @@
+type Tag<T>:
+    value: T
+type Other<T>:
+    value: T
+
+fn choose<A, B>(a: &A, b: &B) -> U64:
+    0
+
+specialize<Bool, Other<X>> fn choose<X>(a: &Bool, b: &Other<X>) -> U64:
+    2
+
+specialize<U64, Other<X>> fn choose<X>(a: &U64, b: &Other<X>) -> U64:
+    3
+
+specialize<Tag<X>, Y> fn choose<X, Y>(a: &Tag<X>, b: &Y) -> U64:
+    4
+
+specialize<X, Tag<U64>> fn choose<X>(a: &X, b: &Tag<U64>) -> U64:
+    1
+
+fn main():
+    return

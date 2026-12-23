@@ -88,6 +88,14 @@ two patterns with the same outer constructor. Adding
 at `Duo<U64, Bool>` and `U64`. A [repeated slot](../tests/fixtures/specialization/slot-twice.refused.wy)
 cannot test whether two field types happen to agree.
 
+Each argument can narrow the search. In the [two-column
+example](../tests/fixtures/specialization/column-slot.wy), the case
+`<X, Tag<U64>>` accepts any first input allowed by the fallback.
+It overlaps `<Tag<X>, Y>` at `<Tag<Bool>, Tag<U64>>`. Neither
+[writing it first](../tests/fixtures/specialization/column-left.refused.wy)
+nor [reversing the declarations](../tests/fixtures/specialization/column-right.refused.wy)
+can make that pair valid.
+
 Every type that could bind a case parameter must be allowed by that
 parameter. For example, `Vec<T>` can hold owners, so the case above
 needs `T: Any` even if all current calls use bytes. When a fallback

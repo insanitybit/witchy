@@ -1,4 +1,4 @@
-import StructuralCases
+import ColumnIndex
 
 /- The plan and actual input are generated independently of Rust. The
    reference reconstructs the selected body and full substitution. A
@@ -70,7 +70,7 @@ theorem conflict_sound {hs : List Header} (ok : conflict hs = true) :
 def report (seed : Nat) : Option String := do
   let p := plan seed
   let xs := inputs seed
-  match resolve 96 p xs with
+  match ColumnIndex.indexed 96 (seed % 2) p xs with
   | some result =>
     let names ← unpack result.output
     let route := if seed % 2 = 0 then "direct" else "relay"

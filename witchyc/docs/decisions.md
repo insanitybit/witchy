@@ -9288,6 +9288,25 @@ the result of a direct call and the edge reached through a forwarder.
 The [executable example](../tests/fixtures/specialization/ordered-slots.wy)
 uses the substitution in a second specialized call.
 
+### Indexing specialization by rigid input (2026-12-23)
+
+File each set of cases under its fallback. Look up the exact key on
+the borrowed argument slice. On a miss, a different outer constructor
+rules out a structural pattern. Keep the positions of named patterns
+and the unindexed ones separately for each argument. Use the narrowest
+candidate list, retaining both buckets. Test all remaining arguments
+against the original key. With no useful head, scan all patterns.
+
+Use the same filter for the overlap check at declaration time.
+An incoming slot cannot rule anything out in its column. Each retained
+pair still goes through the intersection test. The [reference
+proof](../type-model/ColumnIndex.lean) shows why the choice of column
+and the order of the buckets preserve the checked result. The
+[example](../tests/fixtures/specialization/column-slot.wy) includes
+exact precedence, a slot, multiple named heads and a fallback.
+Different patterns with identical outer heads may still require
+pairwise comparison.
+
 ## Constraints from direct bindings (2026-12-20)
 
 Use later constraints on a direct constructor call even when its

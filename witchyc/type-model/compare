@@ -576,6 +576,7 @@ t/test rust --incremental --lib compiler::instances::cases::multiple::grid -- --
 grep '^structural-v1 ' "$dir/structural-test" >"$dir/structural-rust"
 test "$(wc -l <"$dir/structural-rust")" -eq 1024
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/StructuralCases.olean" witchyc/type-model/StructuralCases.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/ColumnIndex.olean" witchyc/type-model/ColumnIndex.lean
 sed '/^structural-v1 4 /s/U64 Bool/Bool U64/' "$dir/structural-rust" >"$dir/structural-binders"
 sed '/^structural-v1 9 /s/3 \[\]/1 [Bool U64]/' "$dir/structural-rust" >"$dir/structural-priority"
 sed '/^structural-v1 24 /s/direct/relay/' "$dir/structural-rust" >"$dir/structural-route"

@@ -1,0 +1,44 @@
+import console
+
+type Tag<T>:
+    value: T
+type Other<T>:
+    value: T
+
+fn choose<A, B>(a: &A, b: &B) -> U64:
+    0
+
+specialize<Bool, Other<X>> fn choose<X>(a: &Bool, b: &Other<X>) -> U64:
+    2
+
+specialize<U64, Other<X>> fn choose<X>(a: &U64, b: &Other<X>) -> U64:
+    3
+
+specialize<X, Tag<U64>> fn choose<X>(a: &X, b: &Tag<U64>) -> U64:
+    1
+
+specialize<Tag<X>, Tag<Bool>> fn choose<X>(a: &Tag<X>, b: &Tag<Bool>) -> U64:
+    4
+
+specialize<Tag<X>, Other<Y>> fn choose<X, Y>(a: &Tag<X>, b: &Other<Y>) -> U64:
+    5
+
+specialize<Tag<U64>, Tag<U64>> fn choose(a: &Tag<U64>, b: &Tag<U64>) -> U64:
+    6
+
+fn relay<A, B>(a: &A, b: &B) -> U64:
+    choose(a, b)
+
+fn main(c: Console<Write>):
+    let tag: Tag<U64> = Tag(42)
+    let flag = Tag(true)
+    let other = Other(false)
+    let n: U64 = 7
+    let b = true
+    c.print_int(relay(&other, &tag))
+    c.print_int(relay(&b, &other))
+    c.print_int(relay(&n, &other))
+    c.print_int(relay(&tag, &flag))
+    c.print_int(relay(&flag, &other))
+    c.print_int(relay(&tag, &tag))
+    c.print_int(relay(&n, &flag))
