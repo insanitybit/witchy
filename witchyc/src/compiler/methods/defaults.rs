@@ -376,6 +376,9 @@ pub(super) fn data(program: &mut a::Program) -> Result<(), Diagnostic> {
     data_arguments(program, &mut written)?;
     if written.heads.is_empty() && written.defaults.is_empty() { return Ok(()); }
     if !written.defaults.is_empty() { projected(program, &mut written)?; }
+    for view in &mut program.view_uses {
+        for argument in &mut view.arguments { written.read(argument, &view.span)?; }
+    }
     for data in &mut program.data_bounds {
         for bs in &mut data.bounds { written.inputs(bs, &data.span)?; }
         for ty in &mut data.type_defaults { written.read(ty, &data.span)?; }

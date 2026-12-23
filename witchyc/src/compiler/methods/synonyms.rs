@@ -10,7 +10,8 @@ struct Alias {
     inputs: Vec<String>,
     body: Type,
     checked: bool,
-    receiver_only: bool,
+    restricted: bool,
+    projected: bool,
 }
 
 #[derive(Default, Clone)]
@@ -19,11 +20,19 @@ pub(super) struct Synonyms(Option<Arc<BTreeMap<String, Alias>>>);
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Keep { Left, Right, Both }
 
+#[derive(Clone, Copy, Default)]
+enum Site<'a> {
+    #[default]
+    Equation,
+    View,
+    Receiver(&'a [String]),
+}
+
 #[derive(Default)]
 struct Expansion<'a> {
     visits: usize,
     required: Vec<Type>,
-    receiver: Option<&'a [String]>,
+    site: Site<'a>,
 }
 
 impl Synonyms {
@@ -37,13 +46,14 @@ impl Synonyms {
             if name.contains('#') || matches!(ty, Type::Named(n, _) if n.starts_with("#Opaque")) { continue; }
             // An impl can name a closed instance with scalar arguments.
             // Keep the narrower comparison domain for equations.
-            let receiver_only = super::defaults::mentions(ty, &|n| n.contains('#') || n.contains('.'));
+            let restricted = super::defaults::mentions(ty, &|n| n.contains('#') || n.contains('.'));
+            let projected = restricted && super::defaults::mentions(ty, &|n| !super::a::fixed_view_head(n));
             let inputs: Vec<_> = lifetimes.iter().chain(generics).cloned().collect();
             // A phantom argument must still be formed even if the target
             // erases it. Keep that application, just like a bounded one.
             let checked = checked.contains(name) || !lifetimes.is_empty()
                 || generics.iter().any(|p| !super::defaults::mentions(ty, &|n| n == p));
-            all.insert(name.clone(), Alias { inputs, body: ty.clone(), checked, receiver_only });
+            all.insert(name.clone(), Alias { inputs, body: ty.clone(), checked, restricted, projected });
         }
         Self((!all.is_empty()).then(|| Arc::new(all)))
     }
@@ -60,7 +70,7 @@ impl Synonyms {
             // Even when the outer name is unchanged, a pointee or
             // argument alias can hide a fixed lifetime or erase a slot.
             if !super::defaults::mentions(target, &|n| aliases.contains_key(n)) { continue; }
-            let mut expansion = Expansion { receiver: Some(generics), ..Expansion::default() };
+            let mut expansion = Expansion { site: Site::Receiver(generics), ..Expansion::default() };
             let Some(head) = expansion.read(target, aliases, &[], &[], 0) else {
                 return Err(super::refuse(span, "this impl needs an acyclic receiver alias with all its arguments"));
             };
@@ -78,6 +88,15 @@ impl Synonyms {
     pub(super) fn subject(&self, ty: &Type) -> Option<Type> {
         let Some(aliases) = &self.0 else { return Some(ty.clone()) };
         Expansion::default().read(ty, aliases, &[], &[], 0)
+    }
+
+    /// Preserve the application of an alias whose body needs a
+    /// projection witness. A concrete scalar already has a fixed key.
+    /// The original application is checked separately by formation.
+    pub(super) fn fixed(&self, args: &[Type]) -> Option<Vec<Type>> {
+        let Some(aliases) = &self.0 else { return Some(args.to_vec()) };
+        let mut expansion = Expansion { site: Site::View, ..Expansion::default() };
+        args.iter().map(|ty| expansion.read(ty, aliases, &[], &[], 0)).collect()
     }
 
     /// True when checking the first term also checks the second. A use
@@ -138,14 +157,15 @@ impl Expansion<'_> {
         Some(match ty {
             Type::Named(n, args) => {
                 let args: Vec<_> = args.iter().map(&mut child).collect::<Option<_>>()?;
-                let visible = |alias: &&Alias| match self.receiver {
-                    Some(binders) => !binders.contains(n),
-                    None => !alias.receiver_only,
+                let visible = |alias: &&Alias| match self.site {
+                    Site::Receiver(binders) => !binders.contains(n),
+                    Site::Equation => !alias.restricted,
+                    Site::View => !alias.projected,
                 };
                 let Some(alias) = aliases.get(n).filter(visible) else { return Some(Type::Named(n.clone(), args)); };
                 if alias.inputs.len() != args.len() || alias.inputs.iter().zip(&args)
                     .any(|(p, t)| p.starts_with('\'') != matches!(t, Type::Lifetime(_))) { return None; }
-                if alias.checked && self.receiver.is_none() { self.required.push(Type::Named(n.clone(), args.clone())); }
+                if alias.checked && matches!(self.site, Site::Equation) { self.required.push(Type::Named(n.clone(), args.clone())); }
                 self.read(&alias.body, aliases, &alias.inputs, &args, depth + 1)?
             }
             Type::Borrow { mutable, inner, lifetime } => {

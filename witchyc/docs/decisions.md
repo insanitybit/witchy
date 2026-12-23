@@ -11510,3 +11510,27 @@ An implementation that happens to be the only one in a program
 does not justify choosing a hidden receiver as a default. See
 [the view example](wasm-traits.md#trailing-type-arguments) and
 [the independent model](../type-model/README.md#mixed-defaults).
+
+## Share a borrowed interface across transparent aliases
+
+A tag selects an implementation by position. Two views which differ
+only in a transparent synonym must agree on the entire ordered list
+of eligible owners. Computing a sum for each spelling could give a
+borrowed value the wrong tag on a later call.
+
+Keep the written input and output terms, source position and private
+name through parsing. Complete defaults before comparing the closed
+terms. Expand transparent applications on both sides of the lookup.
+Preserve opaque identity and keep a named projection whose answer
+would require a witness. Recheck changed applications in their source
+module, including bounds on discarded arguments. The dispatch key
+itself provides no such evidence.
+
+Generate sums only for requested interfaces. Static uses, including
+other arguments of the same trait, need no such table. Reject a
+requested table over the 32-variant limit before emitting any code.
+All spellings lead to one sum per interface and borrow permission,
+with one lifetime parameter.
+The original loan, method effect and authority checks still apply.
+See [borrowed views](wasm-generic-functions.md#borrowing-a-dynamic-interface)
+and the [model and its limits](../type-model/README.md#closed-interfaces).

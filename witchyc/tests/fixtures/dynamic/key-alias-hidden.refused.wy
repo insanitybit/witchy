@@ -1,0 +1,29 @@
+import console
+trait Readout:
+    fn number(self: &Self) -> U64
+type Hidden:
+    n: U64
+impl Readout for Hidden:
+    fn number(self: &Hidden) -> U64:
+        return self.n
+type Reading = impl Readout
+fn left(n: U64) -> Reading:
+    return Hidden(n)
+type Other = impl Readout
+fn right(n: U64) -> Other:
+    return Hidden(n)
+type Forward = Reading
+dyn trait Source:
+    type Out
+    fn get(self: &Self) -> Self.Out
+type Holder:
+    n: U64
+impl Source for Holder:
+    type Out = Reading
+    fn get(self: &Holder) -> Reading:
+        return left(self.n)
+fn read(v: &dyn Source<Out = Hidden>) -> U64:
+    return v.get().number()
+fn main(out: Console<Write>):
+    let h = Holder(42)
+    out.print_int(read(&h))

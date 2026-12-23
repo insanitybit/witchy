@@ -1,0 +1,19 @@
+import console
+type Size<const N: U64>:
+    value: U64
+type Two = Size<2>
+dyn trait Get:
+    type Result
+    fn get(self: &Self) -> Self.Result
+type Method:
+    value: U64
+impl Get for Method:
+    type Result = Size<2>
+    fn get(self: &Method) -> Size<2>:
+        return Size<2>(self.value)
+fn load(m: &dyn Get<Result = Two>) -> U64:
+    let result = m.get()
+    return result.value
+fn main(out: Console<Write>):
+    let item = Method(42)
+    out.print_int(load(&item))

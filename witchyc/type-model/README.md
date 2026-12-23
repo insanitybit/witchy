@@ -1699,3 +1699,41 @@ without a translation from source lifetimes. The comparison exercises
 closed selections. It does not prove that parsing, filling defaults,
 forming the alias table, matching in Rust or executing the selected
 method preserves the model.
+
+## Closed interfaces
+
+[ViewKeys](ViewKeys.lean) interprets the written inputs and named
+outputs of a closed interface using the alias judgment in
+[ReceiverAlias](ReceiverAlias.lean). Ordered labels, checked alias
+premises and a unique result for each term give one interface.
+`no_elision` retains the output labels. `same_table`, `same_index`
+and `inject_congr` connect equal denotations to the ordered set of
+eligible owners and to the original loan.
+
+For a supplied set of requested interfaces, `retained` preserves
+the order of every requested table. `complete` characterizes the
+nonempty tables that fit. `built_index` connects every such slot to
+the unfiltered lookup. `no_prefix` rules out truncation for any
+variant limit. A Rust test exercises 32 and 33 eligible implementations,
+including static calls and an unrelated dynamic call.
+
+The [view machine](View.lean) checks a live borrow and a real body
+at the selected slot. `runs` proves the result shape and, for a quiet
+call, zero pauses in that machine. In `Example.use_direct` an alias
+supplies the view, a direct spelling supplies the call and the body
+adds two to 40 before packing the result. Removing the body prevents
+the call even with a valid entry and tag.
+
+[ViewKeyGrid](ViewKeyGrid.lean) and the [Rust comparison](../src/compiler/methods/dynamic/key_tests.rs)
+vary eight implementation shapes, two orders, three owners, twelve
+requests and two permissions. Each `view-keys-v1` line starts with
+these five indices. A success gives `accept`, the private key, the
+comma-separated arm list, the zero-based tag and the selected owner.
+Failures give `refuse bound` or `refuse owner`. The reader checks
+1,152 lines, twelve invalid claims and twelve altered transcripts.
+
+The model takes resolved names, supplied defaults, explicit sorted
+labels, the alias table, honest ground premises, the catalog and
+a heap as inputs. The grid exercises closed first-order terms.
+Neither the comparison nor the call theorem proves how the compiler
+obtains those inputs, builds the sum or emits executable code.

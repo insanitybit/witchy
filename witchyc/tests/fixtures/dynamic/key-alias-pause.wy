@@ -1,0 +1,80 @@
+import console
+import tasks
+
+type Cleanup<'a>:
+    count: &'a mut U64
+
+impl<'a> Discard for Cleanup<'a>:
+    fn discard(self: Cleanup<'a>):
+        let Cleanup(n) = self
+        *n += 1
+
+type Count = U64
+type Input<A> = A
+dyn trait Handler<A = Count, const N: U64 = 2>:
+    fn ready(self: &Self) -> Bool
+    fn handle(self: &mut Self, request: &A) -> U64 suspends
+
+type Counter:
+    count: U64
+
+impl Handler<Input<U64>, 2> for Counter:
+    fn ready(self: &Counter) -> Bool:
+        return self.count == 1
+    fn handle(self: &mut Counter, request: &U64) -> U64 suspends:
+        let answer = pause_for(self.count)
+        self.count += *request
+        if answer == CANCELLED:
+            return self.count + 100
+        return self.count
+
+fn forward<T: Any + Handler<U64, 2>>(h: &mut T, x: &U64) -> U64 suspends:
+    return h.handle(x)
+
+fn run(h: &mut dyn Handler<Count>, x: &U64, released: &mut U64) -> U64 suspends:
+    let cleanup = Cleanup(released)
+    nosuspend:
+        if !h.ready():
+            return 0
+    return forward(h, x)
+
+fn worker(x: U64) suspends:
+    let mut counter = Counter(1)
+    let mut released: U64 = 0
+    let answer = run(&mut counter, &x, &mut released)
+    report(answer + counter.count + 1000 * released)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): Task = Task.spawn(&allocator, 4096, worker, 4) else Err(back):
+        return
+    let mut task = made
+    match task.step():
+        Ok:
+            console.print_int(0)
+        Err(token):
+            console.print_int(token)
+    match task.cancel():
+        Ok(reported):
+            console.print_int(reported)
+        Err(token):
+            console.line("still waiting")
+    task.close()
+    let Ok(made2): Task = Task.spawn(&allocator, 4096, worker, 6) else Err(back):
+        return
+    let mut second = made2
+    match second.step():
+        Ok:
+            console.print_int(0)
+        Err(token):
+            console.print_int(token)
+    match second.step():
+        Ok:
+            console.print_int(0)
+        Err(token):
+            console.print_int(token - REPORTED)
+    match second.step():
+        Ok:
+            console.print_int(42)
+        Err(token):
+            console.print_int(0)
+    second.close()

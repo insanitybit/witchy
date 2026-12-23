@@ -620,6 +620,17 @@ and concrete scalar constants. A view can include named applications,
 fixed arrays, records and sums. It cannot leave a type variable or
 lifetime argument open.
 
+You can give a fixed input or output a transparent alias. For
+example, if `type Count = U64`, a view of `Read<Count, Item = U64>`
+and a view of `Read<U64, Item = Count>` use the same readers in
+the same order. You can pass one to a function expecting the other.
+Each use still needs to satisfy the alias bounds, even for an argument
+that disappears on expansion. Keep the same alias name on both sides
+when its definition needs a qualified projection. The interface
+lookup cannot infer the projected answer from the name alone.
+See [two modules sharing a view](../tests/fixtures/dynamic/key-alias-module.wy)
+and [an unmet bound](../tests/fixtures/dynamic/key-alias-bound.refused.wy).
+
 In the [downstream example](../tests/fixtures/dynamic/fixed-module.wy),
 two readers use `Read<Request, Out = Response<U64>>`. A third returns
 `Status`. The same memory layout does not make those answers interchangeable.
@@ -627,6 +638,11 @@ The [constant example](../tests/fixtures/dynamic/fixed-bindings.wy) uses
 `&dyn Read<2, DOUBLE = true, Item = U64, LEN = 2>`. The selected
 implementation overrides `DOUBLE` and inherits `LEN` from its input.
 A generic helper can use both results in a static branch.
+
+A borrowed view can have up to 32 eligible implementations with
+the same inputs and outputs. Changing an alias spelling does not
+create a separate allowance. A larger group can still use static
+calls and other interfaces can still have borrowed views.
 
 The lowering covers concrete implementations of interfaces
 with borrowed receivers and fixed signatures. A view cannot expose

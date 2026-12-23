@@ -1,0 +1,36 @@
+import console
+trait Known
+impl Known for Bool
+type Id<T> = T
+type Last<X,Y> = Y
+type Count = Id<U64>
+type Checked<X: Known> = U64
+dyn trait Port<T = Count>:
+    type Out
+    fn serve(self: &Self, a: &T) -> Self.Out
+
+type First:
+    n: U64
+type Second:
+    n: U64
+type Third:
+    n: U64
+impl Port for First:
+    type Out = U64
+    fn serve(self: &First, a: &U64) -> U64:
+        return 4
+impl Port<Id<U64>> for Second:
+    type Out = Last<Bool,U64>
+    fn serve(self: &Second, a: &U64) -> U64:
+        return 7
+impl Port<Bool> for Third:
+    type Out = Count
+    fn serve(self: &Third, a: &Bool) -> U64:
+        return 9
+fn observe(item: &Second) -> U64:
+    let selected: &dyn Port<Checked<Bool>, Out = Count> = item
+    let input: U64 = 0
+    return selected.serve(&input)
+fn main(out: Console<Write>):
+    let f = Second(1)
+    out.print_int(observe(&f))

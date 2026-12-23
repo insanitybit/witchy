@@ -1,0 +1,23 @@
+import console
+type Count = U64
+dyn trait Scale<X = U64, const N: U64 = 7>:
+    type Output
+    fn mul(self: &Self, arg: X) -> Self.Output
+type Six:
+    n: U64
+impl Scale for Six:
+    type Output = U64
+    fn mul(self: &Six, arg: U64) -> U64:
+        return self.n * arg
+type Four:
+    n: U64
+impl Scale for Four:
+    type Output = Count
+    fn mul(self: &Four, arg: U64) -> Count:
+        return self.n * arg
+fn generic(v: &dyn Scale<Output = Count>) -> U64:
+    return v.mul(7)
+fn main(out: Console<Write>):
+    let x = Six(6)
+    let y = Four(4)
+    out.print_int(generic(&x) + generic(&y))

@@ -533,7 +533,12 @@ impl Types {
                 if reserved(name) || types.names.contains_key(name) || types.sum_names.insert(name.clone(), id).is_some() {
                     return Err(error("duplicate or reserved type name"));
                 }
-                if generics.len() > 8 || variants.len() > 32 { return Err(error("a sum type has at most 8 type parameters and 32 variants")); }
+                if generics.len() > 8 || variants.len() > 32 {
+                    if name.starts_with("Dyn#") {
+                        return Err(error("a borrowed interface can have at most 32 eligible implementations for the same inputs and outputs"));
+                    }
+                    return Err(error("a sum type has at most 8 type parameters and 32 variants"));
+                }
                 // Two types may each have a variant of one name (`FsError.Io`, `NetError.Io`): the
                 // type expected where one is built says which (`variant`).
                 for (tag, (variant, _)) in variants.iter().enumerate() {

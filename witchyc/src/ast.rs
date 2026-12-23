@@ -671,6 +671,17 @@ pub(crate) struct DefaultScope {
     pub span: Range<usize>,
 }
 
+/// A borrowed interface has a closed argument list. Keep that list
+/// until defaults, transparent aliases and their bounds can be checked
+/// together. The spelling identifies the type as written in the AST.
+#[derive(Clone, Debug, PartialEq, Eq, witchy_library_image::Image)]
+pub(crate) struct ViewUse {
+    pub name: String,
+    pub spelling: String,
+    pub arguments: Vec<Type>,
+    pub span: Range<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
     pub(crate) pointer_width: PointerWidth,
@@ -734,6 +745,7 @@ pub struct Program {
     /// Trait declarations after lifting, including traits with only associated items.
     pub declared_traits: Vec<String>,
     pub data_bounds: Vec<DataBounds>,
+    pub(crate) view_uses: Vec<ViewUse>,
     pub(crate) default_scopes: Vec<DefaultScope>,
     /// Alias equations in method signatures, keyed by the lifted method.
     /// Keep corresponding method regions until formation supplies the
@@ -825,7 +837,7 @@ impl Program {
             declarations: _, implements: _, type_homes: _, type_uses: _,
             pointer_width, text_literals, test_cases, test_reporter, test_members, test_edges, test_adapter,
             coverage_modules, proof_views, derived, private, imports, starts, packages, language,
-            capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved, declared_traits, data_bounds, default_scopes, signature_equations,
+            capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved, declared_traits, data_bounds, view_uses, default_scopes, signature_equations,
         } = self;
         *pointer_width == other.pointer_width && *text_literals == other.text_literals
             && *test_cases == other.test_cases && *test_reporter == other.test_reporter
@@ -839,14 +851,14 @@ impl Program {
             && *key_roots == other.key_roots && *deferred_generators == other.deferred_generators
             && *type_limits == other.type_limits
             && *immovable == other.immovable && *unmoved == other.unmoved && *declared_traits == other.declared_traits && *data_bounds == other.data_bounds
-            && *default_scopes == other.default_scopes
+            && *view_uses == other.view_uses && *default_scopes == other.default_scopes
             && *signature_equations == other.signature_equations
     }
 
     // The checkpoint compares the literal table separately. A literal in the syntax
     // names a slot, so equal syntax alone cannot establish that its bytes still match.
     pub(crate) fn same_except_body_and_literals(&self, other: &Self, index: usize) -> bool {
-        if !equal_fields_except!(self, other, Program, [declarations, text_literals], pointer_width, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved, declared_traits, data_bounds, default_scopes, signature_equations)
+        if !equal_fields_except!(self, other, Program, [declarations, text_literals], pointer_width, test_cases, test_reporter, test_members, test_edges, test_adapter, coverage_modules, proof_views, derived, implements, private, imports, type_homes, starts, packages, language, type_uses, capabilities, grantable, generators, inline_generators, key_roots, deferred_generators, type_limits, immovable, unmoved, declared_traits, data_bounds, view_uses, default_scopes, signature_equations)
             || self.declarations.len() != other.declarations.len()
         {
             return false;
@@ -1051,6 +1063,15 @@ pub fn disposal_order(count: usize, borrows: &[(u32, u32)]) -> Vec<usize> {
     }
 }
 
+/// A fixed input may include a concrete scalar. Resolving an associated
+/// projection requires evidence beyond the name of its declaration.
+pub(crate) fn fixed_view_head(name: &str) -> bool {
+    name != "Self"
+        && (!name.contains(['.', '#'])
+            || name.starts_with("Witchy#U64#")
+            || name.starts_with("Witchy#Bool#"))
+}
+
 /// Encode fixed view arguments in the private sum name. Constructor,
 /// arity and lengths delimit each component. Preserve private module
 /// identity without making its suffix part of the sum's own module.
@@ -1090,11 +1111,7 @@ pub(crate) fn view_suffix(args: &[Type], scope: &[String]) -> Result<String, &'s
         match ty {
             Type::Unit => out.push('u'),
             Type::Named(name, parts)
-                if !scope.contains(name)
-                    && name != "Self"
-                    && (!name.contains(['.', '#'])
-                        || name.starts_with("Witchy#U64#")
-                        || name.starts_with("Witchy#Bool#")) =>
+                if !scope.contains(name) && fixed_view_head(name) =>
             {
                 let _ = write!(out, "t{}_{}_", parts.len(), name.len());
                 for c in name.chars() {

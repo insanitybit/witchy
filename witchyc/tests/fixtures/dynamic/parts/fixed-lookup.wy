@@ -1,0 +1,15 @@
+pub type Alias<T> = T
+pub type Number = Alias<U64>
+pub dyn trait Lookup<K = Number>:
+    type Item
+    fn get<'a>(self: &'a Self, key: &K) -> &'a Self.Item
+pub type First:
+    n: U64
+impl Lookup<Number> for First:
+    type Item = Number
+    fn get<'a>(self: &'a First, key: &U64) -> &'a U64:
+        return &self.n
+pub fn bridge<'a, V: Any + Lookup<U64, Item = U64>>(v: &'a V, key: &U64) -> &'a U64:
+    return v.get(key)
+pub fn load<'a>(v: &'a dyn Lookup<Number, Item = Number>, key: &U64) -> &'a U64:
+    return bridge(v, key)

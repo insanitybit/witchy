@@ -1,0 +1,17 @@
+import console
+trait Mark
+type Count<X: Mark> = U64
+dyn trait Scale<X = U64, const N: U64 = 7>:
+    type Output
+    fn mul(self: &Self, arg: X) -> Self.Output
+type Six:
+    n: U64
+impl Scale for Six:
+    type Output = U64
+    fn mul(self: &Six, arg: U64) -> U64:
+        return self.n * arg
+fn generic(v: &dyn Scale<Output = Count<Bool>>) -> U64:
+    return v.mul(7)
+fn main(out: Console<Write>):
+    let x = Six(6)
+    out.print_int(generic(&x))

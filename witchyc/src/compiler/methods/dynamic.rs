@@ -1,12 +1,16 @@
 //! Check the interface promise at its declaration, including unused methods.
 #[cfg(test)]
 mod evidence;
+#[cfg(test)]
+mod key_tests;
+mod keys;
 mod owners;
 
 use super::{
     Diagnostic,
     a::{Declaration, Expr, Expression, Lifetimes, MatchArm, Program, Statement, Type},
     refuse,
+    synonyms::Synonyms,
 };
 
 fn mentions_self(ty: &Type, outputs: &[super::a::AssociatedType]) -> bool {
@@ -28,19 +32,14 @@ fn mentions_self(ty: &Type, outputs: &[super::a::AssociatedType]) -> bool {
     }
 }
 
-pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
-    let mut generated = Vec::new();
-    let mut owners = None;
+pub(super) fn validate(program: &Program) -> Result<(), Diagnostic> {
     for declaration in &program.declarations {
         let Declaration::Trait {
             dynamic: true,
             alias,
-            name,
             methods,
             outputs,
             span,
-            generics,
-            type_defaults,
             ..
         } = declaration
         else {
@@ -91,7 +90,45 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                 ));
             }
         }
+    }
+    Ok(())
+}
+
+pub(super) fn prepare(program: &mut Program, aliases: &Synonyms) -> Result<(), Diagnostic> {
+    use std::collections::BTreeMap;
+
+    let mut generated = Vec::new();
+    let mut scopes = Vec::new();
+    let mut owners = None;
+    let mut uses = BTreeMap::<String, Vec<_>>::new();
+    for view in std::mem::take(&mut program.view_uses) {
+        uses.entry(view.name.clone()).or_default().push(view);
+    }
+    for declaration in &program.declarations {
+        let Declaration::Trait {
+            dynamic: true,
+            name,
+            methods,
+            outputs,
+            span,
+            generics,
+            type_defaults,
+            ..
+        } = declaration
+        else {
+            continue;
+        };
         if methods.is_empty() {
+            continue;
+        }
+        let names = keys::requested(
+            aliases,
+            uses.remove(name).unwrap_or_default(),
+            generics,
+            type_defaults,
+            &mut scopes,
+        )?;
+        if names.is_empty() {
             continue;
         }
         // Each fixed interface has a separate witness table. No arm
@@ -111,10 +148,7 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
             else {
                 continue;
             };
-            if n != name
-                || !params.is_empty()
-                || !lifetimes.names.is_empty()
-            {
+            if n != name || !params.is_empty() || !lifetimes.names.is_empty() {
                 continue;
             }
             let index = match &mut owners {
@@ -202,34 +236,29 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                     vec![Type::Named(key, vec![])],
                 ));
             }
-            let Ok(suffix) = super::a::view_suffix(&fixed, &[]) else {
+            let Some(suffix) = keys::key(aliases, &fixed) else {
                 continue;
             };
+            // Static uses of this trait require no sum. In particular,
+            // a different interface can have more implementations than
+            // the sum representation can hold. Never truncate a table.
+            if !names.contains_key(&suffix) {
+                continue;
+            }
             groups
                 .entry(suffix)
-                .or_insert_with(|| {
-                    // A shorter spelling can name this exact interface
-                    // when the omitted suffix follows from earlier
-                    // inputs alone. A view has no concrete Self.
-                    let mut shorter = Vec::new();
-                    for (i, default) in (0..generics.len()).rev().zip(type_defaults.iter().rev()) {
-                        if mentions_self(default, &[]) || super::for_type(default, &subst) != trait_arguments[i] {
-                            break;
-                        }
-                        fixed.remove(i);
-                        let Ok(key) = super::a::view_suffix(&fixed, &[]) else { break };
-                        shorter.push(key);
-                    }
-                    (trait_arguments, bindings, subst, implemented, Vec::new(), shorter)
-                })
+                .or_insert_with(|| (trait_arguments, bindings, subst, implemented, Vec::new()))
                 .4
                 .push(target);
         }
-        for (suffix, (trait_arguments, bindings, subst, implemented, targets, shorter)) in groups {
+        for (suffix, (trait_arguments, bindings, subst, implemented, targets)) in groups {
             let module = methods[0].0.module;
-            let unique = methods
-                .iter()
-                .any(|(f, _)| matches!(f.parameters.first(), Some((_, Type::Borrow { mutable: true, .. }))));
+            let unique = methods.iter().any(|(f, _)| {
+                matches!(
+                    f.parameters.first(),
+                    Some((_, Type::Borrow { mutable: true, .. }))
+                )
+            });
             for mutable in [false, true] {
                 // A shared loan can expose the read-only portion of a
                 // mixed interface. Give that view inherent forwarders.
@@ -358,7 +387,7 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                 }
                 // Share a single sum, receiver lifetime, arm order
                 // and set of forwarding bodies across all spellings.
-                for key in &shorter {
+                for key in &names[&suffix] {
                     generated.push(Declaration::Alias {
                         name: format!("Dyn#{mutable}#{name}{key}"),
                         lifetimes: vec![loan.clone()],
@@ -399,6 +428,7 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
             }
         }
     }
+    program.default_scopes.extend(scopes);
     program.declarations.extend(generated);
     Ok(())
 }

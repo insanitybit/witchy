@@ -664,6 +664,27 @@ LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/ReceiverGrid.lean "$d
     "$dir/receiver-version" "$dir/receiver-trait" "$dir/receiver-owner" "$dir/receiver-order" \
     "$dir/receiver-body" "$dir/receiver-args" "$dir/receiver-result" "$dir/receiver-direct" \
     "$dir/receiver-overlap" "$dir/receiver-equality" "$dir/receiver-short" "$dir/receiver-duplicate"
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/ViewKeys.olean" witchyc/type-model/ViewKeys.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/ViewKeyGrid.olean" witchyc/type-model/ViewKeyGrid.lean
+t/test rust --incremental --lib compiler::methods::dynamic::key_tests::grid -- --ignored --exact --nocapture >"$dir/keys-test" || { cat "$dir/keys-test"; exit 1; }
+grep '^view-keys-v1 ' "$dir/keys-test" >"$dir/keys-rust"
+test "$(wc -l <"$dir/keys-rust")" -eq 1152
+sed '1s/view-keys-v1/view-keys-v2/' "$dir/keys-rust" >"$dir/keys-version"
+sed '1s/Port/Other/' "$dir/keys-rust" >"$dir/keys-trait"
+sed '1s/#in#t0_3_U64/#in#t0_4_Bool/' "$dir/keys-rust" >"$dir/keys-input"
+sed '1s/#Out#/#Result#/' "$dir/keys-rust" >"$dir/keys-label"
+sed '1s/#Out#t0_3_U64/#Out#t0_4_Bool/' "$dir/keys-rust" >"$dir/keys-output"
+sed '2s/#true#/#false#/' "$dir/keys-rust" >"$dir/keys-access"
+sed '1s/First,Second/Second,First/' "$dir/keys-rust" >"$dir/keys-order"
+sed '1s/0 First$/1 First/' "$dir/keys-rust" >"$dir/keys-index"
+sed '1s/0 First$/0 Second/' "$dir/keys-rust" >"$dir/keys-owner"
+sed '/^view-keys-v1 0 0 0 8 0 /s/refuse bound/accept Dyn#false#Port#in#t0_3_U64#out#Out#t0_3_U64 First,Second 0 First/' "$dir/keys-rust" >"$dir/keys-erased"
+sed '$d' "$dir/keys-rust" >"$dir/keys-short"
+{ cat "$dir/keys-rust"; tail -n 1 "$dir/keys-rust"; } >"$dir/keys-duplicate"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/ViewKeyGrid.lean "$dir/keys-rust" --reject \
+    "$dir/keys-version" "$dir/keys-trait" "$dir/keys-input" "$dir/keys-label" \
+    "$dir/keys-output" "$dir/keys-access" "$dir/keys-order" "$dir/keys-index" \
+    "$dir/keys-owner" "$dir/keys-erased" "$dir/keys-short" "$dir/keys-duplicate"
 t/test rust --incremental --lib compiler::instances::cases::multiple::grid -- --ignored --exact --nocapture >"$dir/structural-test" || { tail -40 "$dir/structural-test"; exit 1; }
 grep '^structural-v1 ' "$dir/structural-test" >"$dir/structural-rust"
 test "$(wc -l <"$dir/structural-rust")" -eq 1024

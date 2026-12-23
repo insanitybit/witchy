@@ -1,0 +1,18 @@
+import console
+type Id<A> = U64
+type Number = Id<U64>
+dyn trait Check<X = U64, const Width: U64 = 7>:
+    fn inspect(self: &Self, x: &X) -> U64
+type Key:
+    n: U64
+impl Check for Key:
+    fn inspect(self: &Key, x: &U64) -> U64:
+        return self.n + *x
+fn read(x: &dyn Check<Id<Absent>,7>) -> U64:
+    let value: U64 = 7
+    return bridge(x, &value)
+fn bridge<H: Any + Check<U64, 7>>(h: &H, arg: &U64) -> U64:
+    return h.inspect(arg)
+fn main(out: Console<Write>):
+    let k = Key(35)
+    out.print_int(read(&k))

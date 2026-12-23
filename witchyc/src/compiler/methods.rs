@@ -1031,11 +1031,12 @@ fn implied(function: &mut a::Function, declarations: &[a::DataBounds]) -> Result
 pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     super::refinement::prepare(&mut program);
     constants::prepare(&mut program)?;
-    dynamic::prepare(&mut program)?;
+    dynamic::validate(&program)?;
     let named_opaque = opaque::lower(&mut program)?;
     defaults::data(&mut program)?;
     closed::prepare(&mut program)?;
     let synonyms = synonyms::Synonyms::new(&program);
+    dynamic::prepare(&mut program, &synonyms)?;
     let mut receiver_aliases = synonyms.receivers(&mut program)?;
     program.key_roots = super::key_law::check(&program)?;
     if program.data_bounds.is_empty() && !program.declarations.iter().any(|d| matches!(d, a::Declaration::Impl { .. } | a::Declaration::Trait { .. })) {

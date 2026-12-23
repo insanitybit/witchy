@@ -1,0 +1,21 @@
+import console
+import "parts/fixed-lookup.wy"
+type Local = U64
+type Second:
+    n: U64
+impl Lookup<U64> for Second:
+    type Item = Local
+    fn get<'a>(self: &'a Second, key: &Local) -> &'a Local:
+        return &self.n
+fn f<'a>(v: &'a dyn Lookup<Item = Local>, key: &U64) -> &'a Local:
+    return load(v, key)
+fn main(out: Console<Write>):
+    let mut x = First(20)
+    let y = Second(22)
+    let key: Local = 7
+    let left: &dyn Lookup<Local, Item = U64> = &x
+    let right: &dyn Lookup<U64, Item = Number> = &y
+    let a = f(&x, &key)
+    let b = f(right, &key)
+    out.print_int(*a + *b)
+    x.n = 0
