@@ -1236,3 +1236,47 @@ inputs, authority transfer between frames, arbitrary impl premises,
 borrowed outputs and dependence of the result on host actions.
 Translation, concrete termination, publication and the behavior of
 either backend have separate obligations.
+
+## Discovering effects through later calls
+
+[EffectSchedule.lean](EffectSchedule.lean) assigns a Boolean fact to
+each possible effect or method dependency in a finite system. A
+disjunction propagates either cause. A conjunction can guard a method
+on the receiver substituted at a generic call. For example, the first
+pass might discover that a wrapper calls a generic function, the
+second that the function uses a method and the third that the
+selected implementation may pause.
+
+The independent procedure starts with no effects. It records the
+facts it consults even when they are false. A new fact wakes readers
+that have already run. Reading the left side of a conjunction first
+means a later visit can discover a new dependency. The checker keeps
+the earlier reads. Its queue may include duplicates. Each fact changes
+at most once, so the initial queue plus the maximum possible number
+of new entries bounds the number of steps.
+
+The proof shows that the result is the least fixed point. An effect
+is present exactly when it has a finite derivation. A recursive call
+with no other cause cannot create an effect. `effect_iff` connects
+those derivations with the dependency summaries in
+[Effects.lean](Effects.lean). For a closed, explicit list of actions
+the [execution model](EffectGraph.lean) separately checks that
+declared permissions bound every finite execution prefix.
+
+[EffectScheduleGrid.lean](EffectScheduleGrid.lean) and the
+[Rust observation](../src/compiler/effects/schedule_evidence.rs)
+compare eight facts and the enclosing `nosuspend` verdict. Each
+`effect-schedule-v1` row has a seed, eight bits and `allow` or
+`refuse`. The bits concern the wrapper, its generic callee's
+dependency, the selected implementation, two helpers, the final
+operation, a separate operation and the entry point. The Rust side
+also checks the identity of the method on the parameter. Each of the
+64 graphs appears in eight declaration orders.
+
+The proof requires a finite set of facts and positive equations.
+It leaves open how to extract those equations and substitutions
+from arbitrary source programs, how to justify every effect of
+host operations and how to connect all inferred summaries to task
+execution. The compiler schedules whole summaries and coalesces
+requests for a caller. The comparison checks the resulting answers.
+The proof does not cover the Rust scheduling implementation.

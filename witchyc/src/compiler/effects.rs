@@ -22,6 +22,9 @@ use super::logical_body::*;
 use crate::diagnostic::Diagnostic;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
+mod schedule_evidence;
+
 type Result<T> = std::result::Result<T, Diagnostic>;
 
 /// What the check reads of each function, from its source.

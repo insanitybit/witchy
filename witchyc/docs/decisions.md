@@ -11210,3 +11210,19 @@ The [method](../tests/fixtures/source-effects/selected-implementation.refused.wy
 [recursive](../tests/fixtures/source-effects/mutual-pause-chain.refused.wy)
 and [case](../tests/fixtures/source-effects/case-blocking.refused.wy)
 examples have accepted counterparts in the same directory.
+
+## Justifying propagation through a selected method
+
+An initially quiet method can become relevant after a generic body
+reveals that it calls a method on a parameter. An independent
+[finite equation system](../type-model/EffectSchedule.lean) records
+the facts used in each visit. The proof establishes termination and
+the least solution, including dependencies discovered after the
+first visit. A cycle alone supplies no effect.
+
+Compare each inferred fact and the enclosing quiet call in
+[eight declaration orders](../src/compiler/effects/schedule_evidence.rs).
+This check runs with the [offline model](../type-model/README.md#discovering-effects-through-later-calls).
+The facts and positive equations are inputs to the proof. Extracting
+them from source and checking every operational effect remain
+separate obligations.
