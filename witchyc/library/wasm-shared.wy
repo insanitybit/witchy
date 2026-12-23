@@ -8,6 +8,7 @@
 // and the only way to reach the cell again meanwhile is from inside the function itself,
 // directly or through what it calls. That is refused when it happens: the inner `update`
 // gives `Err(Busy)` and the outer one goes on. Nothing is lent after `update` returns.
+import "wasm-interior.wy"
 import "wasm-option.wy"
 
 // Why `update` did not run its function.
@@ -16,59 +17,66 @@ pub type SharedError:
     // same cell.
     Busy
 
-type Slot<T>:
-    // 1 while the value is lent.
-    lent: U64
-    value: T
-
+// The value is in its box, or `None` while it is lent.
 pub sealed type Shared<T>:
-    slot: Box<Slot<T>>
+    slot: Cell<Option<Box<T>>>
 
 impl<T: Any> Shared<T>:
     // A cell holding `value`. Err(the value): no memory.
     pub fn new(allocator: &Allocator, value: T) -> Result<Shared<T>, T>:
-        let slot: Slot<T> = Slot(0, value)
-        let boxed = memory.try_box(allocator, slot)
-        match boxed:
+        match memory.try_box(allocator, value):
             Ok(made):
-                return Ok(Shared(made))
+                return Ok(Shared(Cell.new(Some(made))))
             Err(back):
-                let Slot(lent, unstored) = back
-                return Err(unstored)
+                return Err(back)
 
     // Runs `f` with the value lent to it and gives what it gives. Err(Busy): the value is
     // lent already, and `f` was not run.
     //
-    // The second `Box` names the cell's address so that the value can be reached through a
-    // shared reference to the cell. It owns nothing and is never released. That only one
-    // `&mut` to the value exists at a time is the `lent` word's doing: it is set before `f`
-    // has the value and cleared after, and nothing else in this file reaches the value while
-    // it is set.
+    // The box is taken out of the cell for the call and put back after it, so this function
+    // owns the value it lends, and nothing else can reach it.
     // `F` is a closure `fn(&mut T) -> R`, bounded `nosuspend`: one that may pause is refused
     // where it is passed.
     pub fn update<R, F: fn(&mut T) -> R nosuspend>(self: &Shared<T>, f: F) -> Result<R, SharedError>:
-        let at: *const Slot<T> = memory.as_ptr(&(*self).slot)
-        let mut alias: Box<Slot<T>> = memory.box_from_word(memory.ptr_address(at))
-        let slot = memory.box_mut(&mut alias)
-        if (*slot).lent != 0:
-            let left = memory.box_into_word(alias)
-            return Err(Busy)
-        (*slot).lent = 1
-        let result: R = f.call(&mut (*slot).value)
-        (*slot).lent = 0
-        let left = memory.box_into_word(alias)
-        return Ok(result)
+        match self.exchange(None):
+            None:
+                return Err(Busy)
+            Some(held):
+                let mut value: Box<T> = held
+                let lent = memory.box_mut(&mut value)
+                let result: R = f.call(&mut *lent)
+                self.fill(value)
+                return Ok(result)
 
     // Whether the value is lent now.
     pub fn busy(self: &Shared<T>) -> Bool:
-        let slot = memory.box_ref(&(*self).slot)
-        return (*slot).lent != 0
+        match self.exchange(None):
+            None:
+                return true
+            Some(value):
+                self.fill(value)
+                return false
 
     // Ends the cell and gives its value back.
     pub fn into_inner(self: Shared<T>) -> T:
-        let Shared(boxed) = self
-        let Slot(lent, held) = memory.unbox(boxed)
-        return held
+        let Shared(slot) = self
+        match slot.into_inner():
+            Some(value):
+                return memory.unbox(value)
+            None:
+                // `update` borrows the cell for as long as the value is out of it.
+                unreachable
+
+    fn exchange(self: &Shared<T>, next: Option<Box<T>>) -> Option<Box<T>>:
+        return (*self).slot.replace(next)
+
+    // Puts the value back in the empty cell.
+    fn fill(self: &Shared<T>, value: Box<T>):
+        match self.exchange(Some(value)):
+            None:
+                return
+            Some(other):
+                unreachable
 
 impl<T: Any + Discard> Discard for Shared<T>:
     fn discard(self: Shared<T>):

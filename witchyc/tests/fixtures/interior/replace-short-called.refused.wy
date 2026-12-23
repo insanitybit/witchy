@@ -1,0 +1,23 @@
+// As `replace-short`, through a function given `&Cell`: the cell is invariant in `T`.
+import console
+import interior
+import vec
+
+fn fill(allocator: &Allocator, base: U64) -> Vec<U64>:
+    let mut items: Vec<U64> = Vec.new()
+    for i in 0..5:
+        let _ = items.push_mut(allocator, i + base)
+    return items
+
+fn put<'a>(cell: &Cell<&'a U64>, next: &'a U64):
+    let was = cell.replace(next)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let first: U64 = 7
+    let cell: Cell<&U64> = Cell.new(&first)
+    if true:
+        let short = fill(&allocator, 50)
+        put(&cell, &short[1])
+        short.close()
+    let held = cell.into_inner()
+    console.print_int(*held)

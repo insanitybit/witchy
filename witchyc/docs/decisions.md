@@ -10984,3 +10984,15 @@ state to the model's scoped premises still requires justification.
   channels and `Shared` reach one cell from two places, which ownership cannot say. No package,
   Coven or Grimoire used them.
 - **Still trusted:** those library files. No proof covers their use of a word.
+
+## `Cell.replace` moves owners, and `Shared` needs no address (2026-12-22)
+
+- **Context:** `Shared<T>` reached its value by making a second `Box` of its address, trusted to be
+  used once at a time. Every such use is a place where a mistake breaks memory safety.
+- **Decision:** `Cell.new`, `replace` and `into_inner` take any value. `memory.cell_replace` moves
+  one in and the one held out, so an owner is neither copied nor lost. `get` and `set` still copy.
+  Those three also drop `'static`: a cell is invariant in `T`, as `Shared` was.
+- **Decision:** `Shared<T>` is a `Cell<Option<Box<T>>>`. `None` is `Busy`.
+- **Cost:** `update` writes the box's word twice, as it wrote its `lent` word twice. `busy` now
+  takes the box and puts it back.
+- **Next:** a counted owner (`Rc`) whose count is proved, for channels and exchanges.

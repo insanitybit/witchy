@@ -1,0 +1,13 @@
+// A cell may hold a reference to what outlives it, and one it gave up is lent no longer.
+import console
+import interior
+
+fn put<'a>(cell: &Cell<&'a U64>, next: &'a U64) -> &'a U64:
+    return cell.replace(next)
+
+fn main(console: Console<Write>):
+    let first: U64 = 7
+    let second: U64 = 9
+    let cell: Cell<&U64> = Cell.new(&first)
+    console.print_int(*put(&cell, &second))
+    console.print_int(*cell.into_inner())

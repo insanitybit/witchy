@@ -117,7 +117,7 @@ The proof follows the full cells of a range as a count. It does not know which c
 
 At capacity zero, splitting the empty range at 0 gives two empty ranges, and each one covers the whole capacity. The `AllocationToken` is what makes owner mode return only once: `from_parts` and `release` consume it, and there is only one. In code, an allocation in token mode is still one word. `into_parts` and `from_parts` change only its type, and `release` frees it as `memory.release_allocation` does. Tokens are erased on Wasm and native: a token has no lanes, and a token operation lowers to its pointer operations alone. Checked native builds (`WITCHY_NATIVE_CHECKED`) also check each cell's state at run time, as for an owner's cells.
 
-`Cell<T>` (`library/wasm-interior.wy`, `import interior`) is interior mutability by copy: `get` copies the value out and `set` copies one in, through `&Cell<T>`. No reference into the value is lent, so a `set` never invalidates one. Its element is `'static`, it is built only by `Cell.new`, and no other file names its field. The proof treats what `get` returns as unknown, except in a function that holds an arena's chunks (below).
+`Cell<T>` (`library/wasm-interior.wy`, `import interior`) is interior mutability by value: `get` copies the value out and `set` copies one in, through `&Cell<T>`, for a value that is copied and holds no reference. `replace` moves a value in and the one held out, so it takes an owner too: the cell always holds exactly one. No reference into the value is lent, so neither invalidates one. It is built only by `Cell.new`, and no other file names its field. The proof treats what `get` returns as unknown, except in a function that holds an arena's chunks (below).
 
 ### An arena's chunks
 

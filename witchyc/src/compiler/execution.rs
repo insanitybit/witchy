@@ -298,6 +298,10 @@ impl Visit for Local<'_> {
                     self.add("write heap", format!("{op:?}"))
                 }
                 B::CellGet => self.add("read heap", format!("{op:?}")),
+                B::CellReplace => {
+                    self.add("read heap", "replace");
+                    self.add("write heap", "replace");
+                }
                 B::TokenTake => {
                     self.add("write heap", "take");
                     self.add("read heap", "take");
