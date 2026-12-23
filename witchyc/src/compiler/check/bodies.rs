@@ -251,18 +251,16 @@ fn implementation(program: &a::Program, layouts: &mut Types, i: &a::Implements) 
     }
     let home = program.derived.iter().find(|d| d.recipe.contains(&i.at) && d.recipe_module == i.module && d.target == i.target).map_or(i.module, |d| d.module);
     layouts.made_at(&(i.at..i.at + 4))?;
-    let borrowed = if let a::Type::Borrow { inner, .. } = &i.self_type
+    if let a::Type::Borrow { inner, .. } = &i.self_type
         && let a::Type::Named(root, inputs) = &**inner
         && !i.parameters.is_empty() && !inputs.is_empty() {
         if !matches!(this, Ty::Borrow { pointee, .. } if layouts.nominal(pointee.ty()) == Some(root.as_str())) {
             return Err(placed(error("a generic reference impl needs a named pointee that determines its parameters")));
         }
-        true
-    } else { false };
-    let mapped = if !blanket && !i.parameters.is_empty()
-        && (borrowed || i.bounds.iter().any(|b| crate::parser::const_generics::scalar_bound(b).is_some())
-            || matches!(&i.self_type, a::Type::Named(_, args) if args.iter().any(|a|
-                matches!(a, a::Type::Named(n, _) if n.starts_with("Witchy#U64#") || n.starts_with("Witchy#Bool#"))))) {
+    }
+    // Only a positional receiver supplies all parameters in order.
+    // In particular, equal arities do not imply positional binding.
+    let mapped = if !blanket && !i.parameters.is_empty() {
         let count = i.parameters.iter().take_while(|p| !p.contains('.')).count();
         let slots = layouts.impl_arguments(this);
         if slots.len() == count && slots.iter().enumerate().all(|(index,t)|

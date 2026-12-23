@@ -1,0 +1,21 @@
+import console
+
+pub type Maker:
+    n: U64
+
+pub type Boxed<T>:
+    item: T
+
+pub trait Link<X, Y>:
+    fn build(self: &Self, x: X) -> Y
+
+pub trait Get<T>:
+    fn get(self: &Self) -> T
+
+impl<A> Link<A, Boxed<A>> for Maker:
+    fn build(self: &Maker, x: A) -> Boxed<A>:
+        return Boxed(x)
+
+impl Get<U64> for Bool:
+    fn get(self: &Bool) -> U64:
+        return 42

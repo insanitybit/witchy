@@ -1,0 +1,18 @@
+import console
+type Holder:
+    key: U64
+trait Supply<T, U>:
+    type Output
+    fn accept(self: &Self, v: T) -> Self.Output
+impl<T> Supply<T, T> for Holder:
+    type Output = T
+    fn accept(self: &Holder, v: T) -> T:
+        return v
+fn forward<T, W: Supply<T,T>>(w: &W, v: T) -> (W as Supply<T,T>).Output:
+    return w.accept(v)
+fn main(c: Console<Write>):
+    let w = Holder(1)
+    let x: U64 = w.accept(42)
+    let y: Bool = forward(&w, true)
+    c.print_int(x)
+    c.print("${y}")

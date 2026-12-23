@@ -1466,9 +1466,10 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 // the block's own. They are ordinary functions on that instance's type, in the
                 // type's one namespace of methods. `impl Area for &U64`, `impl Area for
                 // Pair<U64>`: a trait for one instance, each such impl's methods its own functions.
-                // Some scalar inputs can be fixed in the receiver,
-                // repeated, or bound by a trait input alone. Every
-                // variable must have a direct determining position.
+                // The full key determines the impl. A slot can repeat
+                // or come from a trait argument alone, even for a
+                // receiver with no parameters. Neither an output nor
+                // a bound can determine an otherwise missing input.
                 // A reference to a nominal application determines its
                 // parameters through that application. The owner stays
                 // & or &mut for coherence and method lookup.
@@ -1478,15 +1479,17 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 };
                 let determining = borrowed.unwrap_or(arguments);
                 let partial = !own && !blanket && !generics.is_empty() && implements.is_some()
-                    && (borrowed.is_some() || bounds.iter().any(|b| crate::parser::const_generics::scalar_bound(b).is_some())
-                        || arguments.iter().any(|a| matches!(a, a::Type::Named(n,_) if n.starts_with("Witchy#U64#") || n.starts_with("Witchy#Bool#"))))
-                    && determining.iter().all(|a| matches!(a, a::Type::Lifetime(_)) || matches!(a, a::Type::Named(n, v) if v.is_empty()
-                        && (generics.contains(n) || n.starts_with("Witchy#U64#") || n.starts_with("Witchy#Bool#"))))
-                    && generics.iter().enumerate().all(|(i,g)| {
-                        let input = |t: &a::Type| matches!(t, a::Type::Named(n, v) if n == g && v.is_empty());
-                        determining.iter().any(input) || (crate::parser::const_generics::scalar_bound(&bounds[i]).is_some()
-                            && trait_arguments.iter().any(input))
-                    });
+                    && !generics.contains(owner)
+                    && determining.iter().all(|a| matches!(a, a::Type::Lifetime(_))
+                        || matches!(a, a::Type::Named(n, v) if v.is_empty() && !n.contains('.')));
+                if partial {
+                    for g in &generics {
+                        if !determining.iter().chain(&trait_arguments).any(|t|
+                            matches!(t, a::Type::Named(n, v) if n == g && v.is_empty())) {
+                            return Err(refused(&span, format!("the impl header leaves `{g}` undetermined: use it as a direct input of the receiver or the trait")));
+                        }
+                    }
+                }
                 let one = partial || generics.is_empty() && !arguments.is_empty();
                 if !blanket && !own && !one { return Err(refuse(&span, "an impl block is for every instance of its type, `impl<T> Name<T>`, or for one, `impl Name<U64>`")); }
                 if one && let Some(trait_name) = &implements {

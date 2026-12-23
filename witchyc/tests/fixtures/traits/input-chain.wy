@@ -1,0 +1,15 @@
+import console
+import "parts/input-chain.wy"
+
+fn main(port: Console<Write>):
+    let p: Duo<U64, Bool> = Duo(42, true)
+    let a: U64 = 7
+    let b: Bool = false
+    let c: U64 = 11
+    let out = chain(p, a, b, c, &port)
+    port.print("${out.left.item}")
+    port.print_int(out.right)
+    let q: Duo<Bool, U64> = Duo(false, 9)
+    let next = chain(q, true, 7, false, &port)
+    port.print_int(next.left.item)
+    port.print("${next.right}")

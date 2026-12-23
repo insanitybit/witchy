@@ -237,8 +237,8 @@ fn span_is(view: Span, key: &String) -> Bool:
     return true
 
 // A map keyed by String looked up with a part of a text, without copying it into a String:
-// `get_by_span(&counts, word)`. The same probe as `find`; Err as `find`'s. (Functions, as an
-// impl block is for every instance of a type or for one.)
+// `get_by_span(&counts, word)`. The probe and Err are the same as for `find`.
+// An inherent impl must cover every instance of a type or one specific instance.
 pub fn find_by_span<V: Any>(map: &HashMap<String, V>, key: Span) -> Result<U64, U64>:
     return map.find_by(&key)
 

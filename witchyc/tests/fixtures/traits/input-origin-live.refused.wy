@@ -1,0 +1,12 @@
+import console
+import "parts/input-origin.wy"
+
+fn main(c: Console<Write>):
+    let seed: U64 = 42
+    let owner = Entry(&seed)
+    let mut x: U64 = 7
+    let key = Key(&x)
+    let held: &U64 = query(&owner, &key)
+    x = 8
+    c.print_int(*held)
+    c.print_int(x)

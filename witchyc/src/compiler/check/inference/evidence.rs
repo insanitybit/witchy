@@ -4,6 +4,30 @@
 use super::*;
 use crate::compiler::semantic_types::PartialTerm;
 
+pub(super) enum Inputs<'a> {
+    Premise(&'a [Ty]),
+    Header(&'a Impl, Vec<Option<Ty>>),
+}
+
+impl Inputs<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Premise(inputs) => inputs.len(),
+            Self::Header(header, _) => header.arguments.len(),
+        }
+    }
+
+    pub(super) fn get(&self, types: &mut Types, at: usize) -> Result<Option<Ty>> {
+        match self {
+            Self::Premise(inputs) => Ok(inputs.get(at).copied()),
+            Self::Header(header, slots) => match header.arguments.get(at) {
+                Some(&t) => types.partial(t, IMPL, slots),
+                None => Ok(None),
+            },
+        }
+    }
+}
+
 #[derive(Default)]
 struct Pending {
     readers: std::collections::BTreeMap<usize, Vec<usize>>,
@@ -16,6 +40,19 @@ impl Pending {
             PartialTerm::Ready(ty) => Some(ty),
             PartialTerm::Waiting(slot) => {
                 self.readers.entry(slot).or_default().push(task);
+                None
+            }
+        }
+    }
+
+    // A partial header can wait for several caller arguments at once.
+    // Re-reading it after one binding must not multiply its other waits.
+    fn input(&mut self, task: usize, term: PartialTerm) -> Option<Ty> {
+        match term {
+            PartialTerm::Ready(ty) => Some(ty),
+            PartialTerm::Waiting(slot) => {
+                let tasks = self.readers.entry(slot).or_default();
+                if !tasks.contains(&task) { tasks.push(task); }
                 None
             }
         }
@@ -56,15 +93,28 @@ impl<'scope> Checker<'scope> {
                 let premise = &sig.predicates[i];
                 if premise.arguments.is_empty() || premise.name.starts_with("Witchy#Compare#") { continue; }
                 let Some(receiver) = pending.read(i, self.layouts.partial_term(premise.receiver, sig.definition, solved)?) else { continue };
-                let Some(inputs) = self.unique_inputs(receiver, &premise.name)? else { continue };
+                let Some(mut inputs) = self.unique_inputs(receiver, &premise.name)? else { continue };
                 if premise.arguments.len() != inputs.len() { continue; }
                 // A lone parameter is the common case. It can be filled
                 // directly because failure cannot leave a partial answer.
                 if let [pattern @ Ty::Param { .. }] = premise.arguments.as_slice() {
-                    if self.layouts.unify(*pattern, inputs[0], sig.definition, solved).is_err() { continue; }
+                    let Some(input) = inputs.get(self.layouts, 0)? else { continue };
+                    if self.layouts.unify(*pattern, input, sig.definition, solved).is_err() { continue; }
                 } else {
+                    // Read a direct trait input in the caller's scope.
+                    // In H<T,T> either argument can determine the other.
+                    // Never solve backwards through an associated output.
+                    if let Inputs::Header(header, slots) = &mut inputs && header.mapped != 0 {
+                        for (&term, &arg) in header.arguments.iter().zip(&premise.arguments) {
+                            let Ty::Param { owner: IMPL, index } = term else { continue };
+                            let at = index as usize;
+                            if at >= header.mapped || slots[at].is_some() { continue; }
+                            slots[at] = pending.input(i, self.layouts.partial_term(arg, sig.definition, solved)?);
+                        }
+                    }
                     let mut tried = solved.to_vec();
-                    for (&pattern, &input) in premise.arguments.iter().zip(inputs.iter()) {
+                    for (at, &pattern) in premise.arguments.iter().enumerate() {
+                        let Some(input) = inputs.get(self.layouts, at)? else { continue };
                         if self.layouts.unify(pattern, input, sig.definition, &mut tried).is_err() { continue 'tasks; }
                     }
                     solved.copy_from_slice(&tried);
@@ -131,13 +181,23 @@ impl<'scope> Checker<'scope> {
     // A repeated premise contributes the same inputs. Distinct
     // applications leave the choice to the written arguments. Use
     // the whole receiver, including the caller's scoped parameters.
-    pub(super) fn unique_inputs(&mut self, receiver: Ty, name: &str) -> Result<Option<std::borrow::Cow<'scope, [Ty]>>> {
+    pub(super) fn unique_inputs(&mut self, receiver: Ty, name: &str) -> Result<Option<Inputs<'scope>>> {
         let mut matches = self.predicates.iter().filter(|p| p.receiver == receiver && p.name == name);
         if let Some(first) = matches.next() {
             return Ok(matches.all(|p| p.arguments == first.arguments)
-                .then_some(std::borrow::Cow::Borrowed(&first.arguments)));
+                .then_some(Inputs::Premise(&first.arguments)));
         }
-        if matches!(receiver, Ty::Param { .. }) { return Ok(None); }
-        Ok(self.only_trait_arguments(name, receiver)?.map(std::borrow::Cow::Owned))
+        if matches!(receiver, Ty::Param { .. }) || !self.impls.blankets(name).is_empty() { return Ok(None); }
+        let Some(owner) = self.layouts.impl_owner(receiver) else { return Ok(None) };
+        let [header] = self.impls.own(name, &owner) else { return Ok(None) };
+        let mut slots = if header.mapped == 0 {
+            let Some(given) = header.given(self.layouts, receiver) else { return Ok(None) };
+            given.into_iter().map(Some).collect()
+        } else {
+            let Some(slots) = header.receiver_slots(self.layouts, receiver) else { return Ok(None) };
+            slots
+        };
+        slots.resize(header.parameters.len(), None);
+        Ok(Some(Inputs::Header(header, slots)))
     }
 }

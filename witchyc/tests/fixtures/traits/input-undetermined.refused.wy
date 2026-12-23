@@ -1,0 +1,13 @@
+import console
+type Maker:
+    n: U64
+trait Link<X, Y>:
+    fn weight(self: &Self) -> U64
+impl<A> Link<A, A> for Maker:
+    fn weight(self: &Maker) -> U64:
+        return self.n
+fn call<X, Y, M: Link<X, Y>>(m: &M) -> U64:
+    return m.weight()
+fn main(c: Console<Write>):
+    let m = Maker(42)
+    c.print_int(call(&m))

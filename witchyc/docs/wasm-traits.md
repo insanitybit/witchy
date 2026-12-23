@@ -22,8 +22,8 @@ and nothing else. A call must give each bounded parameter a type that
 implements the trait, or one of the caller's own parameters with the same
 bound.
 
-Scalars can implement traits (`impl Same for U64`). A generic type implements
-a trait for every instance, with bounds of its own if it needs them:
+Scalars can implement traits (`impl Same for U64`). An impl can cover
+every instance of a generic type and add its own bounds.
 
 ```
 impl<T: Same> Same for Pair<T>:
@@ -139,6 +139,47 @@ For example, [a route with two wrapped inputs](../tests/fixtures/traits/header-n
 can use `impl<X> Route<Wrap<X>, Wrap<X>> for X` only when both
 inputs wrap the receiver type. A separate impl for `Row` with
 two `Wrap<Row>` inputs [would overlap](../tests/fixtures/traits/header-nested-open.refused.wy).
+
+### Parameters from the receiver and the trait
+
+```
+impl<Y, X> Finish<Y> for Tag<X>:
+    type Reply = Duo<Tag<X>, Y>
+    fn close(self: Tag<X>, y: Y, port: &Console<Write>) -> Duo<Tag<X>, Y>:
+        return Duo(self, y)
+```
+
+For a `Tag<Bool>` and a `U64`, the arguments in declaration order
+are `Y = U64` and `X = Bool`. A generic caller can [pass the result
+of another method](../tests/fixtures/traits/parts/input-chain.wy) as
+the receiver. Its `where W.Out: Finish<C>` supplies the second method
+and the type `W.Out.Reply`. The caller must respect both methods'
+[declared effects](../tests/fixtures/traits/input-chain-quiet.refused.wy).
+
+Give each parameter a direct position in the receiver or the trait
+inputs. An associated output alone [cannot choose an
+argument](../tests/fixtures/traits/input-open.refused.wy). The same
+parameter may appear more than once. All its occurrences must agree,
+even if the receiver's fields have [different
+types](../tests/fixtures/traits/input-fields.wy).
+
+When a bound or a single impl fixes some arguments, the caller can use
+those facts immediately and learn the rest from another use. In the
+[map example](../tests/fixtures/hashmap/query-input.wy), the receiver
+`HashMap<String, V>` determines the result element type, and the
+query supplies `Q`. In [this example with two bounds](../tests/fixtures/traits/input-later.wy),
+`Get<X>` fixes `X` and then `Link<X, Boxed<X>>` determines the result.
+Either order of bounds works. With several possible impls, [supply
+enough information to identify the inputs](../tests/fixtures/traits/input-ambiguous.refused.wy).
+
+A query can itself hold a reference. For example, the
+[entry and the key](../tests/fixtures/traits/parts/input-origin.wy)
+have the same lifetime parameter. The impl returns the key's stored
+reference even though the result names the lifetime of the receiver
+borrow. [Use that result](../tests/fixtures/traits/input-origin.wy)
+before changing the value borrowed by the key.
+
+### Choosing the method
 
 Each impl's methods are functions of their own, `Type.method#n`, a name no source spells
 (`src/compiler/methods.rs`); the impl is found by its trait and type, and then by its
@@ -688,9 +729,8 @@ impl<T, P: Holds<T>> Holds<T> for Both<T, P>:
 ```
 
 An impl of a trait with parameters may have type parameters of its own, and name them in
-the trait's arguments and in its own bounds. The arguments are read with the impl's
-parameters as names; where a bound is asked of a type, that type's own arguments take
-their place. `Pair<U64>` is a `Holds<U64>` and meets `C: Holds<U64>`; it is not a
+the trait's arguments and in its own bounds. Match the receiver and the trait's
+inputs to find the arguments in the [impl's declaration order](#parameters-from-the-receiver-and-the-trait). `Pair<U64>` is a `Holds<U64>` and meets `C: Holds<U64>`; it is not a
 `Holds<Bool>`. The impl's bounds are asked the same way, each of the type's argument for
 that parameter and with its arguments worked out for that type: `Both<U64, Pair<U64>>`
 needs `Pair<U64>: Holds<U64>`, which holds, and `Both<U64, Pair<Bool>>` is refused

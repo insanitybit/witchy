@@ -1,0 +1,21 @@
+import console
+type Maker:
+    n: U64
+type Boxed<T>:
+    item: T
+trait Link<X, Y>:
+    fn build(self: &Self, x: X) -> Y
+impl<A> Link<A, Boxed<A>> for Maker:
+    fn build(self: &Maker, x: A) -> Boxed<A>:
+        return Boxed(x)
+impl Link<Bool, U64> for Maker:
+    fn build(self: &Maker, x: Bool) -> U64:
+        return 7
+fn call<X, Y, M: Link<X, Y>>(m: &M, value: X) -> Y:
+    return m.build(value)
+fn main(c: Console<Write>):
+    let m = Maker(0)
+    let first = call(&m, true)
+    let second = m.build(42)
+    c.print("${first.item}")
+    c.print_int(second.item)

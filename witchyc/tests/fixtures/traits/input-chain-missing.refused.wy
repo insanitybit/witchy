@@ -1,0 +1,8 @@
+import console
+import "parts/input-chain.wy"
+
+fn wrong<A, B, C, W: Make<A, B>>(v: W, a: A, b: B, c: C, port: &Console<Write>) -> W.Out.Reply where W.Out: Finish<B>:
+    let stage = v.start(a, b, port)
+    return stage.close(c, port)
+fn main():
+    return

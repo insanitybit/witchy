@@ -1,0 +1,8 @@
+type Holder:
+    key: U64
+trait Value<T>:
+    type Out
+impl<T, U> Value<T> for Holder:
+    type Out = U
+fn main():
+    return

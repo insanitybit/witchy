@@ -1,0 +1,12 @@
+type Tag<T>:
+    item: T
+trait ReadBack<A>:
+    type Out
+    fn read(self: &Self, v: A) -> Self.Out
+impl<A, T> ReadBack<A> for Tag<T>:
+    type Out = T
+    fn read(self: &Tag<T>, v: A) -> T:
+        return v
+fn main():
+    let v: Tag<U64> = Tag(42)
+    let _ = v.read(7)

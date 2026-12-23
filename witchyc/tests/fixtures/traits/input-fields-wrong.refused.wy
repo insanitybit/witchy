@@ -1,0 +1,17 @@
+import console
+type Duo<A,B>:
+    left: A
+    right: B
+trait Map<A>:
+    type Out
+    fn get(self: &Self, tag: A) -> Self.Out
+impl<Y, X> Map<X> for Duo<X,Y>:
+    type Out = Y
+    fn get(self: &Duo<X,Y>, tag: X) -> Y:
+        return self.right
+fn use_map<X, T: Map<X>>(w: &T, tag: X) -> (T as Map<X>).Out:
+    return w.get(tag)
+fn main(c: Console<Write>):
+    let w: Duo<Bool,U64> = Duo(true,42)
+    c.print_int(use_map(&w,42))
+    c.print_int(w.get(true))

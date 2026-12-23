@@ -1,0 +1,13 @@
+import console
+import "parts/input-chain.wy"
+
+fn quiet<A, B, C, W: Make<A, B>>(v: W, a: A, b: B, c: C, port: &Console<Write>) -> W.Out.Reply noblock where W.Out: Finish<C>:
+    return chain(v, a, b, c, port)
+fn main(port: Console<Write>):
+    let p: Duo<U64, Bool> = Duo(42, true)
+    let a: U64 = 7
+    let b: Bool = false
+    let c: U64 = 11
+    let out = quiet(p, a, b, c, &port)
+    port.print("${out.left.item}")
+    port.print_int(out.right)

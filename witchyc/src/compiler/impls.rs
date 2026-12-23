@@ -173,7 +173,7 @@ pub(super) struct Impl {
     pub number: Option<u32>,
     /// Its own type parameters, then the associated types its bounds leave unbound.
     pub parameters: Vec<String>,
-    /// Number of explicit variables in a non-positional scalar header.
+    /// Number of explicit variables in a non-positional header.
     /// Zero is the common positional or fully concrete case.
     pub mapped: usize,
     pub any: Vec<bool>,
@@ -227,6 +227,20 @@ impl Impl {
             if !self.instance(types) { return Some(types.impl_arguments(ty)); }
             return (self.this == ty).then(Vec::new);
         }
+        let mut slots = self.receiver_slots(types, ty)?;
+        // Fill only missing slots. fits checks every occurrence of
+        // the trait arguments after completing associated outputs.
+        for (&p, &a) in self.arguments.iter().zip(arguments) {
+            if let Ty::Param { owner: IMPL, index } = p && let Some(slot) = slots.get_mut(index as usize) {
+                slot.get_or_insert(a);
+            }
+        }
+        slots.into_iter().collect()
+    }
+    /// The receiver can determine a strict subset of the explicit
+    /// inputs. Retain that information while inferring the rest.
+    pub fn receiver_slots(&self, types: &Types, ty: Ty) -> Option<Vec<Option<Ty>>> {
+        debug_assert_ne!(self.mapped, 0);
         let mut slots = vec![None; self.mapped];
         if let Ty::Borrow { mutable, pointee } = self.this {
             // Matching a header is not a coercion site. The reference
@@ -247,14 +261,7 @@ impl Impl {
                 } else if p != a { return None; }
             }
         }
-        // Fill only missing slots. fits checks every occurrence of
-        // the trait arguments after completing associated outputs.
-        for (&p, &a) in self.arguments.iter().zip(arguments) {
-            if let Ty::Param { owner: IMPL, index } = p && let Some(slot) = slots.get_mut(index as usize) {
-                slot.get_or_insert(a);
-            }
-        }
-        slots.into_iter().collect()
+        Some(slots)
     }
 }
 

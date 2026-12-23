@@ -1,0 +1,11 @@
+import console
+import "parts/input-loan.wy"
+
+fn main(c: Console<Write>):
+    let mut store = Cellar(1)
+    let mut n: U64 = 42
+    let loan = pass(&store, &n)
+    store.id = 7
+    c.print_int(*loan)
+    n = 43
+    c.print_int(n)

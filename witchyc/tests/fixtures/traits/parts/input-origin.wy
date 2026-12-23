@@ -1,0 +1,20 @@
+// The two arguments share a lifetime in this impl. The read
+// returns the query's reference even though the signature names
+// only the receiver's lifetime on the returned reference.
+import console
+
+pub type Key<'a>:
+    value: &'a U64
+
+pub type Entry<'a>:
+    value: &'a U64
+
+pub trait Read<Q, V>:
+    fn read<'m>(self: &'m Self, q: &Q) -> &'m V
+
+impl<'a> Read<Key<'a>, U64> for Entry<'a>:
+    fn read<'m>(self: &'m Entry<'a>, q: &Key<'a>) -> &'m U64:
+        return q.value
+
+pub fn query<'m, Q, V, M: Read<Q, V>>(m: &'m M, q: &Q) -> &'m V:
+    return m.read(q)

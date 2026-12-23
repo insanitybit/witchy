@@ -1,0 +1,27 @@
+import console
+
+pub type Supply<X>:
+    item: X
+
+pub trait Key:
+    type Code
+    fn key(self: &Self) -> Self.Code
+
+pub type Event:
+    value: U64
+impl Key for Event:
+    type Code = U64
+    fn key(self: &Event) -> U64:
+        return self.value
+
+pub trait Encode<T>:
+    type Result
+    fn encode(self: &Self, value: T) -> Self.Result
+
+impl<T: Key, X> Encode<T> for Supply<X>:
+    type Result = T.Code
+    fn encode(self: &Supply<X>, value: T) -> T.Code:
+        return value.key()
+
+pub fn send<T, S: Encode<T>>(s: &S, value: T) -> S.Result:
+    return s.encode(value)

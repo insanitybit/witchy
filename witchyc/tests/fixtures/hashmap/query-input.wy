@@ -1,0 +1,47 @@
+// The receiver fixes V and the borrowed key fixes Q. Keep the map
+// loan on success, including when the key is a short view of the text.
+import console
+import hashmap
+import span
+import string
+import hash
+import result
+
+trait Query<Q, V>:
+    fn read<'m>(self: &'m Self, key: &Q) -> Result<&'m V, U64>
+
+impl<Q: Hash + Equivalent<String>, V> Query<Q, V> for HashMap<String, V>:
+    fn read<'m>(self: &'m HashMap<String, V>, key: &Q) -> Result<&'m V, U64>:
+        return self.get(key)
+
+fn search<'m, Q, V, M: Any + Query<Q, V>>(map: &'m M, key: &Q) -> Result<&'m V, U64>:
+    return map.read(key)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(made): HashMap<String, U64> = HashMap.new(&allocator, 8) else Err(code):
+        return
+    let mut counts = made
+    let Ok(key_made): String = String.new(&allocator) else Err(code):
+        counts.discard()
+        return
+    let mut key = key_made
+    let _ = key.push_text(&allocator, "beta")
+    match counts.insert(key, 1):
+        Ok:
+            console.line("inserted")
+        Err(back):
+            let Entry(k, v) = back
+            k.close()
+    let Ok(text_made): String = String.new(&allocator) else Err(code):
+        counts.discard()
+        return
+    let mut text = text_made
+    let _ = text.push_text(&allocator, "alpha beta gamma")
+    let word = text.span().part(6, 10)
+    match search(&counts, &word):
+        Ok(n):
+            console.print_int(*n)
+        Err(code):
+            console.line("beta absent")
+    text.close()
+    counts.discard()

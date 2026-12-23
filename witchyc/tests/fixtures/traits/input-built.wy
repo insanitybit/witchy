@@ -1,0 +1,11 @@
+import console
+import "parts/input-later.wy"
+
+fn call<X, Y, M: Link<X, Y>>(m: &M, value: X) -> Y:
+    return m.build(value)
+fn main(c: Console<Write>):
+    let m = Maker(0)
+    let first = call(&m, true)
+    let second = m.build(42)
+    c.print("${first.item}")
+    c.print_int(second.item)

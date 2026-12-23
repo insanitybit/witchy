@@ -11312,3 +11312,28 @@ This check runs with the [offline model](../type-model/README.md#discovering-eff
 The facts and positive equations are inputs to the proof. Extracting
 them from source and checking every operational effect remain
 separate obligations.
+
+## Let the receiver and trait inputs determine an impl's parameters
+
+A method on `Tag<X>` can take a separate type argument from
+`Finish<Y>`. The previous rule accepted this shape for scalar
+parameters but required every type parameter in the receiver. It
+also treated argument order in a nominal type as the declaration
+order of the impl.
+
+Match every direct occurrence against a slot local to the impl.
+Keep the positional shortcut only when the receiver supplies the
+slots exactly once and in order. Reject an undetermined parameter
+at its declaration. Apply coherence to the entire header, including
+[repeated inputs](../tests/fixtures/traits/input-same-overlap.refused.wy).
+Select by that key before checking the bounds. Keep the restrictions
+on `Discard`, `StableDeref` and inherent methods.
+
+A single header can determine one input while another is still
+missing. Use what is known and revisit the premise when a relevant
+caller parameter becomes available. Propagate along direct inputs,
+including into [constructed arguments](../tests/fixtures/traits/input-built.wy).
+Do not infer backwards through an associated output or choose between
+impls by trying their bodies. Retain the ordinary checks on every
+bound, effect and loan. In particular an abstract query may
+[supply a reference from inside the key](../tests/fixtures/traits/input-origin-live.refused.wy).

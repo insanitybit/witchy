@@ -1,0 +1,32 @@
+import console
+
+pub type Tag<X>:
+    item: X
+
+pub type Duo<X, Y>:
+    left: X
+    right: Y
+
+pub trait Make<A, B>:
+    type Out
+    fn start(self: Self, x: A, y: B, port: &Console<Write>) -> Self.Out
+
+pub trait Finish<T>:
+    type Reply
+    fn close(self: Self, y: T, port: &Console<Write>) -> Self.Reply
+
+impl<X, Y> Make<X, Y> for Duo<X, Y>:
+    type Out = Tag<Y>
+    fn start(self: Duo<X, Y>, x: X, y: Y, port: &Console<Write>) -> Tag<Y>:
+        port.print_int(7)
+        return Tag(self.right)
+
+impl<Y, X> Finish<Y> for Tag<X>:
+    type Reply = Duo<Tag<X>, Y>
+    fn close(self: Tag<X>, y: Y, port: &Console<Write>) -> Duo<Tag<X>, Y>:
+        port.print_int(8)
+        return Duo(self, y)
+
+pub fn chain<A, B, C, W: Make<A, B>>(v: W, a: A, b: B, c: C, port: &Console<Write>) -> W.Out.Reply where W.Out: Finish<C>:
+    let stage = v.start(a, b, port)
+    return stage.close(c, port)

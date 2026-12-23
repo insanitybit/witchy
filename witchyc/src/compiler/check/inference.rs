@@ -416,7 +416,9 @@ impl Checker<'_> {
                     if !matches!(arg.kind, a::Expression::Integer(_)) { continue; }
                     let Ty::Param { owner, index } = *pattern else { continue };
                     let at = index as usize;
-                    if owner == sig.definition && at >= 1 && at <= arguments.len() && solved[at].is_none() { solved[at] = Some(arguments[at - 1]); }
+                    if owner == sig.definition && at >= 1 && solved[at].is_none() {
+                        solved[at] = arguments.get(self.layouts, at - 1)?;
+                    }
                 }
                 self.project_into(sig, &mut solved)?;
             }

@@ -1,0 +1,21 @@
+import console
+trait Convert<T>:
+    type Out
+    fn make(self: &Self, value: T) -> Self.Out
+type Pair<X,Y>:
+    key: X
+    data: Y
+impl<X> Convert<X> for Pair<X,X>:
+    type Out = X
+    fn make(self: &Pair<X,X>, value: X) -> X:
+        return value
+impl<Y> Convert<Y> for Pair<Y,U64>:
+    type Out = Y
+    fn make(self: &Pair<Y,U64>, value: Y) -> Y:
+        return value
+fn through<X, V: Convert<X>>(v: &V, x: X) -> (V as Convert<X>).Out:
+    return v.make(x)
+fn main(c: Console<Write>):
+    let p: Pair<U64,U64> = Pair(10, 20)
+    c.print_int(through(&p,42))
+    c.print_int(p.make(7))

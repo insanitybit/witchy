@@ -1,0 +1,16 @@
+import console
+import "parts/input-later.wy"
+
+fn call<X, Y, M: Link<X, Y>, G: Get<X>>(m: &M, source: &G) -> Y:
+    return m.build(source.get())
+
+fn another<X, Y, G: Get<X>, M: Link<X, Y>>(m: &M, source: &G) -> Y:
+    return m.build(source.get())
+
+fn main(c: Console<Write>):
+    let m = Maker(0)
+    let flag = true
+    let value = call(&m, &flag)
+    c.print_int(value.item)
+    let next = another(&m, &flag)
+    c.print_int(next.item)

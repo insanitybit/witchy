@@ -1,0 +1,14 @@
+import console
+
+pub type Cellar:
+    id: U64
+
+pub trait Keep<T>:
+    fn lend<'a>(self: &Self, value: &'a T) -> &'a T
+
+impl<T> Keep<T> for Cellar:
+    fn lend<'a>(self: &Cellar, value: &'a T) -> &'a T:
+        return value
+
+pub fn pass<'a, T, C: Keep<T>>(store: &C, value: &'a T) -> &'a T:
+    return store.lend(value)
