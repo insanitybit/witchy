@@ -1336,3 +1336,31 @@ the representation of those labels and the Rust collections trusted.
 The proofs start with normalized types and supplied layouts. They
 leave the derivation of legal keys, the link to concrete storage,
 the bodies' proofs, forwarder extraction and the emitted code open.
+
+## Effects after dispatch
+
+[CaseEffects](CaseEffects.lean) connects this choice to an
+[effect graph](EffectGraph.lean). An edge carries the body,
+substitution and address. Require a synchronous fallback
+bound for this fragment. The caller can have permission to pause.
+Check each supplied instance against that same declaration.
+The graph must contain the selected instance at the stated address
+and validate the code, including recursive calls and cleanup.
+
+`unique` makes the edge independent of the indexed column.
+`callee_contract` proves the declared and caller bounds on every
+finite execution of the selected body. `execution` admits a safe
+continuation with pending cleanups. Each prefix preserves the
+caller's bounds and admits another step or an empty stack. For
+each cleanup address, prior obligations plus new registrations
+equal outstanding obligations plus entries into the cleanup.
+`no_pause` rules out a pause in the selected body even if the
+caller can suspend. `Example.continues` steps through an early
+exit and cleanup, then a pause and cleanup in the caller.
+
+The premises include the correspondence of labels to bodies and
+the behavior and availability of any named host operations. The
+examples use no external operations. The model leaves source effect
+inference, conditional fallback effects, coverage of reachable
+instantiations, task scheduling, loans across a suspension and the
+two runtimes to separate checks.

@@ -9319,6 +9319,15 @@ and then dispatch with live arguments. A [forwarder](../tests/fixtures/specializ
 can pause after dispatch. Use the caller's effect bound for that
 continuation.
 
+In the [reference model](../type-model/CaseEffects.lean), require
+both the selected key and the address of a checked body. Reject a
+different substitution even when the body label agrees. The graph
+checks every supplied instance against the declared effect bound.
+The proof covers a synchronous selected body and a continuation
+that can pause with pending cleanup. It assumes the table describes
+the intended program. A pause is an event in this model. Resumption,
+scheduling and the source of the instance graph remain separate.
+
 ## Constraints from direct bindings (2026-12-20)
 
 Use later constraints on a direct constructor call even when its
