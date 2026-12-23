@@ -73,8 +73,9 @@ room in a [channel](wasm-channel.md), its values) has a list of its own instead,
 `Waiter` in the owner's box. `park` links a waiter in it and pauses; `wake_first` takes the first
 out. No key is hashed, no list searched, and the waking task does not pause: a waiter's `home`
 names the head of its scheduler's *woken* list, `wake_first` moves it there, and the scheduler
-queues what is in that list when the step ends. These are `pub sealed fn`: lists are named by
-address, so only the library uses them.
+queues what is in that list when the step ends. `park` borrows the head for as long as it waits,
+so the owner's box outlives the wait. A list that threads share is named by address (`park_at`),
+and its caller keeps the head in place. These are `pub sealed fn`: only the library uses them.
 
 - `park` makes the waiter in its own frame, which it leaves only by taking the waiter out of
   whichever list holds it (`discard`). So a waiter found in a list belongs to a live task, and

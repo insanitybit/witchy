@@ -16,19 +16,30 @@
 //
 // Waiting tasks are in lists the channel holds, so a send or receive that wakes one costs a
 // few words written, whatever else waits (library/wasm-scheduler.wy `park`).
-import "wasm-deque.wy"
+import "wasm-counted.wy"
+import "wasm-interior.wy"
+import "wasm-option.wy"
 import "wasm-scheduler.wy"
 import "wasm-tasks.wy"
+import "wasm-vec.wy"
 
-// What both ends share besides the values, in a box named by its address.
-type Pipe:
-    // Open ends: how many senders, and whether the receiver is.
-    senders: U64
-    receiving: Bool
-    // Tasks waiting for room, and for a value.
+// Tasks waiting for room, and for a value. A list's head stays where it is made, so the two are
+// in a box of their own.
+type Waiting:
     full: Waiter
     empty: Waiter
-impl !Move for Pipe
+impl !Move for Waiting
+
+// What both ends share. Each end is a handle to it, and the last to close frees it.
+type Pipe<T>:
+    // Open ends: how many senders, and whether the receiver is.
+    senders: Cell<U64>
+    receiving: Cell<Bool>
+    waiting: Box<Waiting>
+    // The values: `count` cells from `first` on, and on from cell 0 after the last.
+    slots: Vec<Cell<Option<T>>>
+    first: Cell<U64>
+    count: Cell<U64>
 
 // Why a value was not sent. It is given back.
 pub type SendError<T>:
@@ -48,16 +59,11 @@ pub type ReceiveError:
 
 // The end values go in at. `share` makes another.
 pub sealed type Sender<T>:
-    pipe: U64
-    // The values: a `Deque<T>` in a box named by its address.
-    queue: U64
-    values: *const T
+    pipe: Rc<Pipe<T>>
 
 // The end values come out of. There is one.
 pub sealed type Receiver<T>:
-    pipe: U64
-    queue: U64
-    values: *const T
+    pipe: Rc<Pipe<T>>
 
 // The two ends of a new channel: `let Channel(sender, receiver) = made`.
 pub type Channel<T>:
@@ -70,193 +76,182 @@ impl<T: 'static + Any + Discard> Channel<T>:
     pub fn new(allocator: &Allocator, capacity: U64) -> Result<Channel<T>, U64>:
         if capacity == 0:
             return Err(2)
-        let Ok(made): Deque<T> = Deque.new(allocator, capacity) else Err(code):
+        let boxed: Result<Box<Waiting>, ()> = memory.try_box_with(allocator, fn() -> Waiting: Waiting(wait_list_head(), wait_list_head()))
+        let Ok(built): Box<Waiting> = boxed else Err(none):
             return Err(1)
-        let held = memory.try_box(allocator, made)
-        let Ok(values): Box<Deque<T>> = held else Err(back):
+        let mut waiting = built
+        let lists = memory.box_mut(&mut waiting)
+        wait_list(&mut (*lists).full)
+        wait_list(&mut (*lists).empty)
+        let Ok(made): Vec<Cell<Option<T>>> = Vec.with_capacity(allocator, capacity) else Err(code):
+            return Err(1)
+        let mut slots = made
+        for index in 0..capacity:
+            let none: Option<T> = None
+            if let Err(back) = slots.push_spare_mut(Cell.new(none)):
+                unreachable
+        let pipe: Pipe<T> = Pipe(Cell.new(1), Cell.new(true), waiting, slots, Cell.new(0), Cell.new(0))
+        let Ok(first): Rc<Pipe<T>> = counted(allocator, pipe) else Err(back):
             back.discard()
             return Err(1)
-        let boxed: Result<Box<Pipe>, ()> = memory.try_box_with(allocator, fn() -> Pipe: Pipe(1, true, wait_list_head(), wait_list_head()))
-        let Ok(built): Box<Pipe> = boxed else Err(none):
-            let unused: Deque<T> = memory.unbox(values)
-            unused.discard()
-            return Err(1)
-        let mut owner = built
-        let inner = memory.box_mut(&mut owner)
-        wait_list(&mut (*inner).full)
-        wait_list(&mut (*inner).empty)
-        let pipe = memory.box_into_word(owner)
-        let queue = memory.box_into_word(values)
-        return Ok(Channel(Sender(pipe, queue, memory.null_ptr()), Receiver(pipe, queue, memory.null_ptr())))
+        let second = first.share()
+        return Ok(Channel(Sender(first), Receiver(second)))
 
-// Puts a value in last. Err(the value): there is no room.
-fn push<T: 'static + Any + Discard>(queue: U64, value: T) -> Result<(), T>:
-    let mut owner: Box<Deque<T>> = memory.box_from_word(queue)
-    let values = memory.box_mut(&mut owner)
-    let pushed: Result<(), T> = (*values).push_back_mut(value)
-    let kept = memory.box_into_word(owner)
-    return pushed
+impl<T: 'static + Any + Discard> Pipe<T>:
+    // Puts a value in last. Err(the value): there is no room.
+    fn push(self: &Pipe<T>, value: T) -> Result<(), T>:
+        let count = (*self).count.get()
+        let capacity = (*self).slots.len()
+        if count >= capacity:
+            return Err(value)
+        let mut at = (*self).first.get() + count
+        if at >= capacity:
+            at -= capacity
+        let Ok(slot) = (*self).slots.at(at) else Err(code):
+            unreachable
+        if let Some(other) = (*slot).replace(Some(value)):
+            unreachable
+        (*self).count.set(count + 1)
+        return Ok(())
 
-// Takes the oldest value out. Err: there is none.
-fn pop<T: 'static + Any + Discard>(queue: U64, like: *const T) -> Result<T, U64>:
-    let mut owner: Box<Deque<T>> = memory.box_from_word(queue)
-    let values = memory.box_mut(&mut owner)
-    let popped: Result<T, U64> = (*values).pop_front_mut()
-    let kept = memory.box_into_word(owner)
-    return popped
+    // Takes the oldest value out. Err: there is none.
+    fn pop(self: &Pipe<T>) -> Result<T, U64>:
+        let count = (*self).count.get()
+        if count == 0:
+            return Err(2)
+        let at = (*self).first.get()
+        let Ok(slot) = (*self).slots.at(at) else Err(code):
+            unreachable
+        let Some(value): T = (*slot).replace(None) else None:
+            unreachable
+        if at + 1 < (*self).slots.len():
+            (*self).first.set(at + 1)
+        else:
+            (*self).first.set(0)
+        (*self).count.set(count - 1)
+        return Ok(value)
 
-// How many values wait, and how many more fit.
-fn held<T: 'static + Any + Discard>(queue: U64, like: *const T) -> (U64, U64):
-    let owner: Box<Deque<T>> = memory.box_from_word(queue)
-    let values = memory.box_ref(&owner)
-    let count = (*values).len()
-    let seen = (count, (*values).capacity() - count)
-    let kept = memory.box_into_word(owner)
-    return seen
+    // The tasks waiting for room, and those waiting for a value.
+    fn room_waiters(self: &Pipe<T>) -> &Waiter:
+        let lists = memory.box_ref(&(*self).waiting)
+        return &(*lists).full
 
-// How many senders are open, and whether the receiver is.
-fn ends(word: U64) -> (U64, Bool):
-    let owner: Box<Pipe> = memory.box_from_word(word)
-    let pipe = memory.box_ref(&owner)
-    let seen = ((*pipe).senders, (*pipe).receiving)
-    let kept = memory.box_into_word(owner)
-    return seen
+    fn value_waiters(self: &Pipe<T>) -> &Waiter:
+        let lists = memory.box_ref(&(*self).waiting)
+        return &(*lists).empty
 
-// Wakes the task that has waited longest for room, or for a value.
-fn wake_one(word: U64, room: Bool):
-    let owner: Box<Pipe> = memory.box_from_word(word)
-    let pipe = memory.box_ref(&owner)
-    if room:
-        wake_first(&(*pipe).full)
-    else:
-        wake_first(&(*pipe).empty)
-    let kept = memory.box_into_word(owner)
+    // How many values wait, and how many more fit.
+    fn room(self: &Pipe<T>) -> (U64, U64):
+        let count = (*self).count.get()
+        return (count, (*self).slots.len() - count)
 
-// Waits for room, or for a value.
-fn wait_for(word: U64, room: Bool) -> U64 suspends:
-    let owner: Box<Pipe> = memory.box_from_word(word)
-    let pipe = memory.box_ref(&owner)
-    let mut list = memory.address(&(*pipe).empty)
-    if room:
-        list = memory.address(&(*pipe).full)
-    let kept = memory.box_into_word(owner)
-    return park(list)
-
-// Closes a sender, or the receiver: true when it was the last end.
-fn leave(word: U64, sender: Bool) -> Bool:
-    let mut owner: Box<Pipe> = memory.box_from_word(word)
-    let pipe = memory.box_mut(&mut owner)
-    if sender:
-        (*pipe).senders -= 1
-        if (*pipe).senders == 0:
-            wake_every(&(*pipe).empty)
-    else:
-        (*pipe).receiving = false
-        wake_every(&(*pipe).full)
-    let last = (*pipe).senders == 0 && !(*pipe).receiving
-    let kept = memory.box_into_word(owner)
-    return last
-
-// Gives back the memory of a channel with no end open.
-fn end<T: 'static + Any + Discard>(word: U64, queue: U64, like: *const T):
-    let pipe: Box<Pipe> = memory.box_from_word(word)
-    let owner: Box<Deque<T>> = memory.box_from_word(queue)
-    let values: Deque<T> = memory.unbox(owner)
-    values.discard()
+impl<T: 'static + Any + Discard> Discard for Pipe<T>:
+    fn discard(self: Pipe<T>):
+        let Pipe(senders, receiving, waiting, slots, first, count) = self
+        let mut cells = slots
+        while let Ok(cell) = cells.take_last_mut():
+            if let Some(value) = cell.into_inner():
+                value.discard()
+        cells.release_empty()
 
 impl<T: 'static + Any + Discard> Sender<T>:
     // Sends `value`, waiting while the channel is full.
     pub fn send(sender: &Sender<T>, value: T) -> Result<(), SendError<T>> suspends:
         // No task on this executor can consume a slot between the failed
         // push and linking the waiter. Keep ownership of the returned value.
+        let pipe = (*sender).pipe.get()
         let mut pending = value
         while true:
-            let (senders, receiving) = ends((*sender).pipe)
-            if !receiving:
+            if !(*pipe).receiving.get():
                 return Err(Closed(pending))
             // Use the queue's two-way result directly. Only a full queue
             // returns a value here, and it stays in this task's frame.
-            match push((*sender).queue, pending):
+            match (*pipe).push(pending):
                 Ok:
-                    wake_one((*sender).pipe, false)
+                    wake_first((*pipe).value_waiters())
                     return Ok(())
                 Err(back):
                     pending = back
-            if wait_for((*sender).pipe, true) == CANCELLED:
+            if park((*pipe).room_waiters()) == CANCELLED:
                 // It may have been woken for room, which is then the next task's.
-                let (count, free) = held((*sender).queue, (*sender).values)
+                let (count, free) = (*pipe).room()
                 if free > 0:
-                    wake_one((*sender).pipe, true)
+                    wake_first((*pipe).room_waiters())
                 return Err(Cancelled(pending))
         return Err(Cancelled(pending))
 
     // Sends `value` if there is room now.
     pub fn try_send(sender: &Sender<T>, value: T) -> Result<(), SendError<T>>:
-        let (senders, receiving) = ends((*sender).pipe)
-        if !receiving:
+        let pipe = (*sender).pipe.get()
+        if !(*pipe).receiving.get():
             return Err(Closed(value))
-        if let Err(back) = push((*sender).queue, value):
+        if let Err(back) = (*pipe).push(value):
             return Err(Full(back))
-        wake_one((*sender).pipe, false)
+        wake_first((*pipe).value_waiters())
         return Ok(())
 
     // Another sender for the same channel, to move into another task.
     pub fn share(sender: &Sender<T>) -> Sender<T>:
-        let mut owner: Box<Pipe> = memory.box_from_word((*sender).pipe)
-        let pipe = memory.box_mut(&mut owner)
-        (*pipe).senders += 1
-        let kept = memory.box_into_word(owner)
-        return Sender((*sender).pipe, (*sender).queue, (*sender).values)
+        let pipe = (*sender).pipe.get()
+        (*pipe).senders.set((*pipe).senders.get() + 1)
+        return Sender((*sender).pipe.share())
 
     // How many values wait to be received.
     pub fn len(sender: &Sender<T>) -> U64:
-        let (count, room) = held((*sender).queue, (*sender).values)
+        let pipe = (*sender).pipe.get()
+        let (count, free) = (*pipe).room()
         return count
 
 impl<T: 'static + Any + Discard> Receiver<T>:
     // The next value, waiting while there is none.
     pub fn receive(receiver: &mut Receiver<T>) -> Result<T, ReceiveError> suspends:
+        let pipe = (*receiver).pipe.get()
         while true:
-            if let Ok(value) = pop((*receiver).queue, (*receiver).values):
-                wake_one((*receiver).pipe, true)
+            if let Ok(value) = (*pipe).pop():
+                wake_first((*pipe).room_waiters())
                 return Ok(value)
-            let (senders, receiving) = ends((*receiver).pipe)
-            if senders == 0:
+            if (*pipe).senders.get() == 0:
                 return Err(Ended)
-            if wait_for((*receiver).pipe, false) == CANCELLED:
+            if park((*pipe).value_waiters()) == CANCELLED:
                 return Err(Stopped)
         return Err(Stopped)
 
     // The next value if there is one now. Err(Ended): there will be none.
     pub fn try_receive(receiver: &mut Receiver<T>) -> Result<Option<T>, ReceiveError>:
-        if let Ok(value) = pop((*receiver).queue, (*receiver).values):
-            wake_one((*receiver).pipe, true)
+        let pipe = (*receiver).pipe.get()
+        if let Ok(value) = (*pipe).pop():
+            wake_first((*pipe).room_waiters())
             return Ok(Some(value))
-        let (senders, receiving) = ends((*receiver).pipe)
-        if senders == 0:
+        if (*pipe).senders.get() == 0:
             return Err(Ended)
         return Ok(None)
 
     // How many values wait to be received.
     pub fn len(receiver: &Receiver<T>) -> U64:
-        let (count, room) = held((*receiver).queue, (*receiver).values)
+        let pipe = (*receiver).pipe.get()
+        let (count, free) = (*pipe).room()
         return count
 
 impl<T: 'static + Any + Discard> Discard for Sender<T>:
     fn discard(self: Sender<T>):
-        let Sender(pipe, queue, values) = self
-        if leave(pipe, true):
-            end(pipe, queue, values)
+        let Sender(handle) = self
+        let pipe = handle.get()
+        let left = (*pipe).senders.get() - 1
+        (*pipe).senders.set(left)
+        if left == 0:
+            wake_every((*pipe).value_waiters())
+        handle.discard()
 
 // What no one received goes with the receiver.
 impl<T: 'static + Any + Discard> Discard for Receiver<T>:
     fn discard(self: Receiver<T>):
-        let Receiver(pipe, queue, values) = self
-        let last = leave(pipe, false)
-        while let Ok(value) = pop(queue, values):
+        let Receiver(handle) = self
+        let pipe = handle.get()
+        (*pipe).receiving.set(false)
+        wake_every((*pipe).room_waiters())
+        while let Ok(value) = (*pipe).pop():
             value.discard()
-        if last:
-            end(pipe, queue, values)
+        handle.discard()
 
 // State kept on one executor or accessed only by its owner.
 impl !Send for Sender

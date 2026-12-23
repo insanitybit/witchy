@@ -345,9 +345,13 @@ fn set_home(at: U64, task: U64, home: U64):
     (*inner).home = home
     let kept = memory.box_into_word(node)
 
-// Waits in the list whose head is at `head` until woken, as `wait` does for a key: after reading the state
-// waited for, with no pause between.
-pub sealed fn park(head: U64) -> U64 suspends:
+// Waits in the list of `head` until woken, as `wait` does for a key: after reading the state
+// waited for, with no pause between. The head stays lent, and so in place, until it returns.
+pub sealed fn park(head: &Waiter) -> U64 suspends:
+    return park_at(memory.address(head))
+
+// `park` for a list known only by its head's address. The caller keeps the head in place.
+pub sealed fn park_at(head: U64) -> U64 suspends:
     let mut node = waiter(0)
     node.home = UNSEEN
     let at = memory.address(&node)
