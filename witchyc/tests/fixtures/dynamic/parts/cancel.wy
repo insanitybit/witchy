@@ -1,0 +1,123 @@
+import console
+import tasks
+
+type Cleanup<'a>:
+    count: &'a mut U64
+
+impl<'a> Discard for Cleanup<'a>:
+    fn discard(self: Cleanup<'a>):
+        let Cleanup(n) = self
+        *n += 1
+
+dyn trait Handler:
+    fn ready(self: &Self) -> Bool
+    fn handle(self: &mut Self, request: &U64) -> U64 suspends
+
+// Decode a script of pauses in bijective base three. Plain
+// tokens identify their position, starting at one after token 17.
+type Visitor:
+    count: U64
+
+impl Handler for Visitor:
+    fn ready(self: &Visitor) -> Bool:
+        return self.count == 0
+
+    fn handle(self: &mut Visitor, request: &U64) -> U64 suspends:
+        if pause_for(17) != CANCELLED:
+            return 999999
+        let mut script = *request
+        while script > 0:
+            let digit = (script - 1) % 3
+            script = (script - 1) / 3
+            self.count += 1
+            if digit == 0:
+                if pause_for(self.count) != CANCELLED:
+                    return 999999
+            else:
+                if digit == 1:
+                    report(REPORTED + self.count)
+                else:
+                    pause(ALSO + self.count)
+        return *request
+
+fn forward<T: Any + Handler>(h: &mut T, x: &U64) -> U64 suspends:
+    return h.handle(x)
+
+fn run(h: &mut dyn Handler, x: &U64, released: &mut U64) -> U64 suspends:
+    let cleanup = Cleanup(released)
+    nosuspend:
+        if !h.ready():
+            return 999999
+    return forward(h, x)
+
+// A handler with a different layout. Four reports fit. Their sum
+// leaves room for three more before the accumulator overflows.
+type Large:
+    started: Bool
+    maximum: U64
+
+impl Handler for Large:
+    fn ready(self: &Large) -> Bool:
+        return !self.started
+    fn handle(self: &mut Large, request: &U64) -> U64 suspends:
+        self.started = true
+        if pause_for(17) != CANCELLED:
+            return 999999
+        let mut i: U64 = 0
+        while i < 4:
+            report(self.maximum)
+            i += 1
+        if *request == 364:
+            return 2
+        if *request == 368:
+            return 3
+        if pause_for(5) != CANCELLED:
+            return 999999
+        if pause_for(6) != CANCELLED:
+            return 999999
+        if pause_for(7) != CANCELLED:
+            return 999999
+        if *request == 365:
+            report(9)
+            return 12
+        if *request == 366:
+            report(9)
+            return REPORTED + 12
+        let mut end: U64 = 0
+        while end < 4:
+            report(self.maximum)
+            end += 1
+        return 2
+
+fn worker(code: U64) suspends:
+    let mut released: U64 = 0
+    if code < 364:
+        let mut visitor = Visitor(0)
+        let answer = run(&mut visitor, &code, &mut released)
+        report(10000 * released + 1000 * visitor.count + answer)
+    else:
+        let mut large = Large(false, REPORTED - 1)
+        let answer = run(&mut large, &code, &mut released)
+        report(released + answer)
+
+pub fn exercise(console: &Console<Write>, allocator: &Allocator, code: U64):
+    let Ok(made): Task = Task.spawn(allocator, 4096, worker, code) else Err(back):
+        return
+    let mut task = made
+    match task.step():
+        Ok:
+            console.print_int(0)
+        Err(first):
+            console.print_int(first)
+    while !task.finished():
+        match task.cancel():
+            Ok(sum):
+                console.print_int(sum)
+            Err(token):
+                console.print_int(token)
+    match task.cancel():
+        Ok(again):
+            console.print_int(again)
+        Err(extra):
+            console.print_int(extra)
+    task.close()

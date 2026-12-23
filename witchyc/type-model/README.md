@@ -1541,3 +1541,60 @@ the interpretation of an update. It does not derive these from
 Witchy syntax, model unique borrows or prove Rust's control flow
 analysis. The offline transcript comparison and the separate
 loan comparison exercise different judgments.
+
+## Repeated cancellation
+
+[CancelBudget](CancelBudget.lean) starts at an already suspended
+method. Only new pauses count in a call to [Task.cancel](../library/wasm-tasks.wy).
+`Correct` partitions those pauses at the first stopping point.
+Count adjacent pairs of plain waits. Two such pairs return the
+last token, even if a report or another kind of pause separated
+the pairs. Each report contributes its low 62 bits to this call.
+An addition past the largest `U64` traps immediately. A retry
+starts at the next pause with zero reports and replies counted.
+
+`Trace` specifies all the calls through completion. `trace_check`
+relates the structurally bounded checker to that judgment. Each
+retry consumes a nonempty prefix. `verified` relates the resulting
+replies to `Suspension` for a finite sequence, a stable heap and a
+single cleanup. Each pending wait preserves the held value and
+the cleanup obligation. At completion there is one receipt.
+`entry_unique` checks the nominal owner, interface, signatures,
+slot, argument and result shapes, associated item and receiver
+loan even for two methods with identical observable behavior.
+
+[CancelCharge](CancelCharge.lean) appends the worker's report after
+the method returns. It changes only the last sum. The worker can
+report more than the largest `U64` in total across several calls.
+Every addition still has to fit within its own call. Compare
+[the two implementations](../tests/fixtures/dynamic/parts/cancel.wy)
+in [the successful run](../tests/fixtures/dynamic/cancel-steps.wy)
+and [the overflowing run](../tests/fixtures/dynamic/cancel-overflow.traps.wy).
+
+[CancelGrid](CancelGrid.lean) checks examples and rejects 21 changes
+to the entry, permissions, loans, words or returns. Its optional
+`--run` expects a file of space-separated lines in this order.
+
+- `cancel-v1 script-N` for 0 through 363. After the initial wait at
+  17, read the digits of N from least significant to most significant
+  in bijective base three. Digit 1 waits, 2 reports and 3 issues
+  an extra wait. The payload is the position starting at 1.
+- `cancel-v1 limit`, `retry`, `reduce` and `twice` use requests
+  364 through 367 with the second implementation. Each line starts
+  with `cancel-v1`. For all successful runs append the token from
+  the initial step, every cancellation answer and the zero from
+  cancelling the finished task.
+- `cancel-v1 overflow trap` records the trap at request 368.
+
+For instance `cancel-v1 script-130 17 5 15130 0` has a pending wait
+at 5. The report at 3 belongs to the first call. The last sum
+includes the value returned by the method, five pauses and one
+cleanup, as encoded by the worker.
+
+The offline comparison assumes the translation to a finite packet
+sequence, the held value, counter and worker arithmetic, memory
+operations, task status and the interpretation of the output. A
+trap ends the observation without a claim about subsequent cleanup.
+Compiler elaboration, live storage across a switch, scheduling,
+unbounded handlers and execution by either backend remain outside
+this proof.

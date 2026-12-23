@@ -1,0 +1,6 @@
+// The final report exceeds the remaining three by one.
+import console
+import "parts/cancel.wy"
+
+fn main(console: Console<Write>, allocator: Allocator):
+    exercise(&console, &allocator, 368)

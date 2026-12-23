@@ -11387,3 +11387,26 @@ against the caller's view. The model separates aliases from distinct
 formal paths even if both have the same address. Its proof covers
 finite reads and updates on initially populated addresses. Keep
 source translation and the existing loan comparison separate.
+
+## Follow a borrowed handler through repeated cancellation
+
+A task can [report progress between waits](wasm-tasks.md#inside-a-task).
+The call to `cancel()` counts adjacent pairs of new plain waits.
+A report breaks a pair. A second pair in the same call still makes
+it return with a live task. Keep the view, the request and the
+pending cleanup through that return. Check the sum for overflow on
+each addition. A retry starts its own sum.
+
+Two [implementations](../tests/fixtures/dynamic/parts/cancel.wy)
+with different layouts pass through one borrowed dynamic call and
+a generic forwarder. The [successful calls](../tests/fixtures/dynamic/cancel-steps.wy)
+observe the returned tokens and a single cleanup. One more unit in
+the [last report](../tests/fixtures/dynamic/cancel-overflow.traps.wy)
+traps in the sum.
+
+The [independent model](../type-model/README.md#repeated-cancellation)
+compares the selected entry before erasing its pauses. Even two
+bodies producing identical tokens must retain their respective
+owners. Its cleanup proof assumes a stable authorized receiver,
+a finite sequence and completion without a trap. The ordinary
+compiler and loan checks do not invoke this model.

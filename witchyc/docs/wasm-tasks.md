@@ -53,7 +53,7 @@ runs the next piece of work handed to it, and its memory is given back when its 
 | `Task.spawn(&allocator, bytes, work, input)` | A task that will run `work(input)` with a stack of `bytes` (512 to 1 MiB, a multiple of 16). `work` is a function named there (it may be generic) of one owned input with no references, and no `requires`. `Err(input)` when there is no memory. |
 | `task.step()` | Runs it until it finishes, `Ok(())`, or pauses, `Err(token)`. Stepping a finished task traps. |
 | `task.resume(word)` | `step`, and the pause it continues from returns `word`. |
-| `task.cancel()` | Steps with `CANCELLED` and returns `Ok(reported)` on completion. If the task still waits after the initial step and two more replies at plain waits, it returns `Err(token)`. A fresh task receives `CANCELLED` as its first word. |
+| `task.cancel()` | Steps with `CANCELLED` until completion, `Ok(sum)`, or a pending wait, `Err(token)`. A fresh task receives `CANCELLED` as its first word. An already finished task gives `Ok(0)`. |
 | `task.finished()` | Whether it has finished. |
 | `task.close()` | Gives back a finished task's memory; closing one that has not finished traps. A task must be closed. |
 | `tasks.close_all()` | Closes every task in a `Vec<Task>` (all finished), then the Vec. |
@@ -61,12 +61,21 @@ runs the next piece of work handed to it, and its memory is given back when its 
 A `Task` may be kept anywhere, a `Vec` included: its block never moves. It is not a
 capability, though it holds what its input held; generic code can move one but not run it.
 
-Cancellation runs the task's own code. A report can arrive during
-cancellation. The library steps past it and keeps the reported value.
-The first step of each `cancel()` call establishes what the task is
-waiting for. Only replies to plain waits observed inside that call
-count toward the limit. If it returns `Err(token)`, keep the task
-alive. A later cancellation or resume can still reach its cleanup.
+Cancellation runs the task's own code. Look at the pauses produced
+inside one `cancel()` call. Each consecutive pair of plain waits
+counts as one reply that led to another wait. Three plain waits in
+a row count as two pairs. A report or an `ALSO` token breaks the
+pair and leaves the earlier count intact. On the second pair,
+the call returns `Err(token)` with the task still paused. Keep the
+task alive. A later cancellation or resume can still reach its cleanup.
+
+A call starts with a count and sum of zero. Each `report(value)`
+contributes `value % REPORTED` to this call's sum. Addition traps
+on overflow. Only the call that finishes returns its sum. In
+[these examples](../tests/fixtures/dynamic/cancel-steps.wy), waits
+1 and 2, a report of 3, then waits 4 and 5 return `Err(5)`.
+The next call sees the report after cleanup. Its sum excludes
+the earlier 3.
 
 In [this handler](../tests/fixtures/dynamic/retry.wy), a suspended
 call keeps a mutable receiver, a borrowed request and a cleanup value.

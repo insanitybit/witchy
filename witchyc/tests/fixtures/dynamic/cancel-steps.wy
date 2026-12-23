@@ -1,0 +1,28 @@
+// Before trying again, keep the pending token but reset both
+// the report sum and the count of replies. Retain the handler
+// and the cleanup obligation until the task returns.
+import console
+import "parts/cancel.wy"
+
+fn main(console: Console<Write>, allocator: Allocator):
+    exercise(&console, &allocator, 0)
+    exercise(&console, &allocator, 1)
+    exercise(&console, &allocator, 2)
+    exercise(&console, &allocator, 3)
+    exercise(&console, &allocator, 7)
+    exercise(&console, &allocator, 13)
+    exercise(&console, &allocator, 14)
+    exercise(&console, &allocator, 40)
+    exercise(&console, &allocator, 41)
+    exercise(&console, &allocator, 43)
+    exercise(&console, &allocator, 48)
+    exercise(&console, &allocator, 121)
+    exercise(&console, &allocator, 122)
+    exercise(&console, &allocator, 130)
+    exercise(&console, &allocator, 139)
+    exercise(&console, &allocator, 242)
+    exercise(&console, &allocator, 363)
+    exercise(&console, &allocator, 364)
+    exercise(&console, &allocator, 365)
+    exercise(&console, &allocator, 366)
+    exercise(&console, &allocator, 367)

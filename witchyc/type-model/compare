@@ -81,6 +81,9 @@ echo 'view-v1 128 comparisons agree'
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Permissions.olean" witchyc/type-model/Permissions.lean
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Suspension.olean" witchyc/type-model/Suspension.lean
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/SuspensionGrid.olean" witchyc/type-model/SuspensionGrid.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/CancelBudget.olean" witchyc/type-model/CancelBudget.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/CancelCharge.olean" witchyc/type-model/CancelCharge.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/CancelGrid.olean" witchyc/type-model/CancelGrid.lean
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/EffectGraph.olean" witchyc/type-model/EffectGraph.lean
 printf '%s\n' 'import Permissions' 'def main := Permissions.printGrid' >"$dir/RunPermissions.lean"
 LEAN_PATH="$dir" "$lean_bin/lean" --run "$dir/RunPermissions.lean" >"$dir/permissions-lean"
