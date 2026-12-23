@@ -1,0 +1,35 @@
+// The view stays live across the write to the same element.
+import console
+import tasks
+
+fn next(a: &mut [[U64; 2]; 2]) -> U64 suspends:
+    a[1][1] += 1
+    pause(a[1][1])
+    return 1
+
+fn delta() -> U64 suspends:
+    pause(5)
+    return 9
+
+fn work(seed: U64) suspends:
+    let mut a: [[U64; 2]; 2] = [[seed, 41]; 2]
+    let value = a[next(&mut a)][next(&mut a)]
+    pause(value)
+    let view = &mut a[next(&mut a)][next(&mut a)]
+    a[1][1] = 100
+    *view += 7
+    pause(*view)
+    a[next(&mut a)][next(&mut a)] += delta()
+    pause(a[1][1])
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let Ok(mut t): Task = Task.spawn(&allocator, 4096, work, 7) else Err(given):
+        return
+    let mut more = true
+    while more:
+        match t.step():
+            Ok:
+                more = false
+            Err(token):
+                out.print_int(token)
+    t.close()

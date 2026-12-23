@@ -12,7 +12,8 @@ pub(super) struct Place {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Projection {
     Field { slot: u32, byte_offset: u32 },
-    Index { value: Expr, site: u32, length: u32, slots: u32, stride: u32 },
+    /// The array type identifies the prefix to retain across a pause in the index.
+    Index { array: Ty, value: Expr, site: u32, length: u32, slots: u32, stride: u32 },
 }
 impl Place {
     pub fn static_offsets(&self) -> Option<(u32, u32)> {

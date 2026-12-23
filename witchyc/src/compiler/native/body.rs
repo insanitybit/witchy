@@ -99,6 +99,8 @@ struct Body<'a, 'b> {
     /// Every slot made to hold a record argument, and those no call is using.
     argument_slots: Vec<StackSlot>,
     spare_slots: Vec<(Ty, StackSlot)>,
+    /// Frame-charged snapshots available for another array read.
+    spare_arrays: Vec<(Ty, StackSlot)>,
     index_mask: Option<Value>,
     path_mask: Option<Value>,
     filtered: Option<super::input::filtered::Site>,
@@ -208,6 +210,7 @@ pub(super) fn lower(
         return_slot,
         argument_slots: Vec::new(),
         spare_slots: Vec::new(),
+        spare_arrays: Vec::new(),
         index_mask: None,
         path_mask: None,
         filtered: None,
@@ -847,13 +850,49 @@ impl Body<'_, '_> {
         Ok(Location::Address(self.place(place)?, place.ty))
     }
 
+    /// Read a value before effects in its indices. Through a quiet prefix
+    /// the array cannot change. At the first possible call or write, save
+    /// just the remaining subarray and read the whole suffix from it.
+    fn read_place<R>(
+        &mut self,
+        place: &Place,
+        read: impl FnOnce(&mut Self, Location) -> Result<R>,
+    ) -> Result<R> {
+        if let Some(first) = place.first_effectful_index()
+            && !matches!(self.locals[place.root as usize], Local::Table(_))
+        {
+            let base = self.base_address(place)?;
+            let (prefix, suffix) = place.projections.split_at(first);
+            let (from, ty) = self.project(base, place.root_ty, prefix)?;
+            let slot = match self.spare_arrays.iter().position(|&(array, _)| array == ty) {
+                Some(i) => self.spare_arrays.swap_remove(i).1,
+                None => self.slot(ty)?,
+            };
+            let saved = self.fb.ins().stack_addr(I64, slot, 0);
+            self.copy_record(from, saved, ty)?;
+            let (addr, element) = self.project(saved, ty, suffix)?;
+            let result = read(self, Location::Address(addr, element))?;
+            // Nested indices can read the same array. Reuse the slot only
+            // after the selected value has been loaded or copied out.
+            self.spare_arrays.push((ty, slot));
+            return Ok(result);
+        }
+        let location = self.locate(place)?;
+        read(self, location)
+    }
+
     fn place(&mut self, place: &Place) -> Result<Value> {
+        let base = self.base_address(place)?;
+        Ok(self.project(base, place.root_ty, &place.projections)?.0)
+    }
+
+    fn base_address(&mut self, place: &Place) -> Result<Value> {
         if matches!(place.root_ty, Ty::Slice(_)) {
             return Err(error(
                 "slice storage must be accessed with indexing or len()",
             ));
         }
-        let mut addr = match (place.pointer, self.locals[place.root as usize]) {
+        Ok(match (place.pointer, self.locals[place.root as usize]) {
             (true, Local::Scalar(var, _)) => self.fb.use_var(var),
             (true, _) => {
                 let slot = self.local_address(place.root)?;
@@ -862,9 +901,11 @@ impl Body<'_, '_> {
             (false, Local::Table(global)) if matches!(place.projections.as_slice(), [Projection::Index { .. }]) =>
                 self.fb.ins().symbol_value(I64, global),
             (false, _) => self.local_address(place.root)?,
-        };
-        let mut ty = place.root_ty;
-        for projection in &place.projections {
+        })
+    }
+
+    fn project(&mut self, mut addr: Value, mut ty: Ty, projections: &[Projection]) -> Result<(Value, Ty)> {
+        for projection in projections {
             match projection {
                 Projection::Field { ordinal } => {
                     let field = self.layout.field(ty, *ordinal)?;
@@ -882,7 +923,7 @@ impl Body<'_, '_> {
                 }
             }
         }
-        Ok(addr)
+        Ok((addr, ty))
     }
 
     fn index_trap(&mut self, past: Value, index: Value, len: Value, high: Option<u64>) {

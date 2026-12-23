@@ -11597,3 +11597,20 @@ states the condition on the site count explicitly. Both borrowed task
 guests, [generic](../tests/fixtures/borrowed-tasks/generic.wy) and
 [scope](../tests/fixtures/borrowed-tasks/scope.wy), keep their original
 64 KiB module grant.
+
+## Keep value and place evaluation distinct across an index call
+
+Preserve the [fixed array order](wasm-index.md#fixed-arrays-and-evaluation-order)
+for a generic call, an index inside another index and a call that suspends.
+Only steps known to have no calls or writes can precede saving the array.
+An effect inside an index also counts when checking whether anonymous
+record operands can be reordered.
+
+Native reads save the remaining array in a frame slot. Wasm lowers
+the suffix as ordinary value indexing, retaining each bounds site and
+using the existing word and byte selection for packed arrays. Address
+operations retain the actual cell. Wasm task lowering saves the evaluated
+prefix before a later index can pause and checks a destination before
+the right side runs. The [model](../type-model/README.md#array-reads-and-addresses)
+states the premise on quiet steps. Neither target can discard a failing
+index merely because the result is unused.

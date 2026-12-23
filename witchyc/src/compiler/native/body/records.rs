@@ -50,7 +50,7 @@ impl Body<'_, '_> {
 
     // Two places of one type are the same place or share no byte, so each
     // chunk can be stored before the next is read. Padding is not copied.
-    fn copy_record(&mut self, from: Value, to: Value, ty: Ty) -> Result<()> {
+    pub(super) fn copy_record(&mut self, from: Value, to: Value, ty: Ty) -> Result<()> {
         let storage = self.layout.storage(ty)?;
         let mut cells = storage.cells.iter().peekable();
         while let Some(first) = cells.next() {
@@ -85,12 +85,13 @@ impl Body<'_, '_> {
                     return Ok(());
                 }
                 Logical::ReadPlace(place) | Logical::Move { place, .. } => {
-                    let location = self.locate(place)?;
-                    if let Location::Address(from, ty) = location {
-                        return self.copy_record(from, to, ty);
-                    }
-                    let values = self.read_location(location)?;
-                    return self.store_typed(to, expr.ty, &values);
+                    return self.read_place(place, |body, location| {
+                        if let Location::Address(from, ty) = location {
+                            return body.copy_record(from, to, ty);
+                        }
+                        let values = body.read_location(location)?;
+                        body.store_typed(to, expr.ty, &values)
+                    });
                 }
                 Logical::Call(call)
                     if self.functions[call.instance.expect("specialized call") as usize].indirect_result() =>

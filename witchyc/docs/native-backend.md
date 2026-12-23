@@ -213,6 +213,22 @@ heap budget; operators limit a run with the operating system's tools. See
 "A native program is one process that calls the kernel itself" in
 [decisions](decisions.md).
 
+### Reading an array through a call
+
+For a [fixed array read](wasm-index.md#fixed-arrays-and-evaluation-order),
+fields and indices that cannot write or call can be resolved first.
+Before evaluating the first remaining index, copy the selected array's
+storage cells into a frame slot. The read, including any subsequent
+indices, uses the saved cells. A nested index can require another
+slot. Return each slot to the pool for its type after loading the value
+or copying the selected record into the result. The ordinary 64 KiB
+frame limit applies. Constant tables are immutable.
+
+A borrow, assignment or exchange keeps its destination address.
+See [the original order case](../tests/fixtures/arithmetic/array-index-order.wy),
+[large records](../tests/fixtures/arithmetic/array-index-record.wy)
+and [packed bytes](../tests/fixtures/arithmetic/array-index-packed.wy).
+
 ### Endpoint-scoped networking
 
 The [Redis example](../examples/redis/README.md) uses a shared `Net` and owned

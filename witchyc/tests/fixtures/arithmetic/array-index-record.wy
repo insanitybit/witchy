@@ -1,0 +1,24 @@
+// Choose a large record, then project an array inside it.
+import console
+
+type Block:
+    head: [U64; 8]
+    data: [U64; 2]
+
+type Table:
+    id: U64
+    rows: [Block; 2]
+
+fn change(rows: &mut [Block; 2]) -> U64:
+    rows[1].data[1] += 1
+    return 1
+
+fn main(out: Console<Write>):
+    let mut table = Table(9, [Block([1; 8], [7, 41]); 2])
+    let block = table.rows[change(&mut table.rows)]
+    out.print_int(block.data[1])
+    let cell = table.rows[change(&mut table.rows)].data[change(&mut table.rows)]
+    out.print_int(cell)
+    let sibling = table.rows[1].data[change(&mut table.rows)]
+    out.print_int(sibling)
+    out.print_int(table.rows[1].data[1])

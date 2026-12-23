@@ -62,6 +62,10 @@ imports. Mark functions and types with `pub` to expose them to other modules.
 | `(1, true)` | a tuple ([wasm-tuples.md](wasm-tuples.md)) |
 | `[1, 2, 3]`, `[0; 8]` | fixed arrays |
 
+[Fixed array indexing](wasm-index.md#fixed-arrays-and-evaluation-order)
+reads the array value before evaluating an index. A borrow or assignment
+selects the actual cell. Each index runs once, even across a task pause.
+
 A fixed array is sliced with `.slice()` and `.slice_mut()`; a `Vec` with `.as_slice()` and
 `.as_mut_slice()` (the refusal for either written on the other says which). A number is
 changed to another type by a call that can fail where the value may not fit: `I64.from(n)`

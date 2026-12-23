@@ -1,0 +1,17 @@
+// A bad destination index must trap before the right side can pause.
+import tasks
+
+fn later() -> U64 suspends:
+    let token = pause_for(5)
+    return token
+
+fn work(index: U64) suspends:
+    let mut a: [U64; 2] = [7, 41]
+    a[index] = later()
+
+fn main(allocator: Allocator):
+    let Ok(mut t): Task = Task.spawn(&allocator, 4096, work, 2) else Err(given):
+        return
+    let first = t.step()
+    let told = t.cancel()
+    t.close()

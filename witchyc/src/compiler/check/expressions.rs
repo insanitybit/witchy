@@ -325,7 +325,8 @@ impl Checker<'_> {
                 // `[0; 4]` is as quiet as its value (it counted as an effect).
                 fn quiet(value: &Expr) -> bool {
                     match &value.kind {
-                        Value::ReadPlace(_) | Value::Move { .. } | Value::U64(_) | Value::Bool(_) => true,
+                        Value::ReadPlace(place) | Value::Move { place, .. } => place.first_effectful_index().is_none(),
+                        Value::U64(_) | Value::Bool(_) => true,
                         Value::Repeat(inner, _) => quiet(inner),
                         _ => false,
                     }

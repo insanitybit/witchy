@@ -197,19 +197,6 @@ pub(super) fn lower(program: &mut Program, spans: &[(usize, usize)]) -> Result<(
     Ok(())
 }
 
-/// The same place again, once its indices are locals (or numbers).
-fn duplicate(place: &Place) -> Place {
-    let projections = place.projections.iter().map(|p| match p {
-        Projection::Field { slot, byte_offset } => Projection::Field { slot: *slot, byte_offset: *byte_offset },
-        Projection::Index { value, length, slots, stride, site } => Projection::Index { value: match &value.kind {
-            Value::ReadPlace(read) => Expr { ty: value.ty, kind: Value::ReadPlace(duplicate(read)) },
-            Value::U64(n) => Expr { ty: value.ty, kind: Value::U64(*n) },
-            _ => unreachable!("an index is a local by now"),
-        }, site: *site, length: *length, slots: *slots, stride: *stride },
-    }).collect();
-    Place { root: place.root, root_ty: place.root_ty, ty: place.ty, pointer: place.pointer, projections }
-}
-
 struct Flatten<'a> {
     pausing: &'a [bool],
     layouts: &'a Layouts,
@@ -234,9 +221,47 @@ impl Flatten<'_> {
         self.prelude.push(Stmt::Set(start, taken));
         *e = Expr { ty, kind: Value::ReadPlace(Place { root: start, root_ty: ty, ty, pointer: false, projections: Vec::new() }) };
     }
+    /// Keep a checked address in one pointer local. The prefix ends at
+    /// `target`. Later projections and the final access use that address
+    /// even if an index or the right-hand side suspends.
+    fn save_address(&mut self, p: &mut Place, target: Ty, mutable: bool) -> Result<()> {
+        let pointee = super::borrow::Pointee::from_ty(target)
+            .ok_or_else(|| refuse("cannot retain this place across a pause"))?;
+        let ty = Ty::Borrow { mutable, pointee };
+        let root = self.locals.len() as u32;
+        self.locals.push(ty);
+        let mut prefix = std::mem::replace(p, Place {
+            root, root_ty: target, ty: p.ty, pointer: true, projections: Vec::new(),
+        });
+        prefix.ty = target;
+        self.prelude.push(Stmt::Set(root, Expr { ty, kind: Value::Address(prefix) }));
+        Ok(())
+    }
+
+    /// Complete the earlier indices, including bounds checks, before
+    /// entering a call in the next index. A destination is also resolved
+    /// before evaluating the right-hand side.
+    fn indices(&mut self, p: &mut Place, mutable: bool, destination: bool) -> Result<()> {
+        if indices(p).next().is_none() { return Ok(()); }
+        for mut step in std::mem::take(&mut p.projections) {
+            if let Projection::Index { value, array, .. } = &mut step && self.has(value) {
+                if p.pointer || !p.projections.is_empty() {
+                    self.save_address(p, *array, mutable)?;
+                }
+                self.expr(value)?;
+            }
+            p.projections.push(step);
+        }
+        if destination { self.save_address(p, p.ty, mutable)?; }
+        Ok(())
+    }
+
     /// After this, `e` holds no site: each went before it, as a statement of its own.
     fn expr(&mut self, e: &mut Expr) -> Result<()> {
         if !self.has(e) { return Ok(()); }
+        if let Value::Address(p) = &mut e.kind {
+            return self.indices(p, matches!(e.ty, Ty::Borrow { mutable: true, .. }), false);
+        }
         if places(&e.kind).into_iter().any(|p| indices(p).any(|i| self.has(i))) {
             return Err(refuse("a call that may pause cannot be the index of a place yet: bind its result with `let` first"));
         }
@@ -283,8 +308,8 @@ impl Flatten<'_> {
                 // A site statement stays as it is: its arguments are made locals above.
                 Stmt::Eval(mut e) => { self.expr(&mut e)?; if matches!(e.kind, Value::Unit) { None } else { Some(Stmt::Eval(e)) } }
                 Stmt::Return(mut e, expired) => { self.expr(&mut e)?; Some(Stmt::Return(e, expired)) }
-                Stmt::Replace(slot, place, mut e) => {
-                    if indices(&place).any(|i| self.has(i)) { return Err(refuse("a call that may pause cannot be the index of a place yet: bind its result with `let` first")); }
+                Stmt::Replace(slot, mut place, mut e) => {
+                    self.indices(&mut place, true, true)?;
                     self.expr(&mut e)?; Some(Stmt::Replace(slot, place, e))
                 }
                 // The place's indices are evaluated first, as where it is found comes before the
@@ -293,9 +318,8 @@ impl Flatten<'_> {
                 // A compound assignment reads the old value next, before the value (round 26):
                 // `x op= v` is `x = old op v` with `old` read first.
                 Stmt::StorePlace(site, mut place, op, mut e) => {
-                    if indices(&place).any(|i| self.has(i)) { return Err(refuse("a call that may pause cannot be the index of a place yet: bind its result with `let` first")); }
-                    for projection in &mut place.projections { if let Projection::Index { value, .. } = projection { self.spill(value); } }
-                    let old = op.map(|_| { let mut old = Expr { ty: place.ty, kind: Value::ReadPlace(duplicate(&place)) }; self.spill(&mut old); old });
+                    self.indices(&mut place, true, true)?;
+                    let old = op.map(|_| { let mut old = Expr { ty: place.ty, kind: Value::ReadPlace(place.clone()) }; self.spill(&mut old); old });
                     self.expr(&mut e)?; self.spill(&mut e);
                     match (op, old) {
                         (Some(op), Some(old)) => Some(Stmt::StorePlace(site, place, None, Expr { ty: e.ty, kind: Value::Binary(site, op, Box::new(old), Box::new(e)) })),

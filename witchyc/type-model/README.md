@@ -1799,3 +1799,27 @@ semantics. The classification of a child step, extraction of all sites,
 loop and branch lowering, preservation of the stored program counter,
 and agreement with the generated Wasm remain to be shown. For runtime
 examples see [the task guide](../docs/wasm-tasks.md#inside-a-task).
+
+## Array reads and addresses
+
+[IndexOrder](IndexOrder.lean) treats the store as including an event trace.
+Each step evaluates an index and selects a projection for that position.
+A field can use a constant index. The selectors depend on the fixed
+layout. An index can change the store or trap, and an invalid selection
+stops the path. The model assumes that each successful index classified
+as quiet preserves the store.
+
+`split_correct` and `delayed_correct` justify keeping an address through
+a quiet prefix, then copying the remaining subarray once.
+`continue_correct` lifts the result to any continuation observing the
+value and final store. `staged_correct`, `prefix_trap` and `prefix_resume`
+justify resolving part of an address before an index call, then keeping
+the view for the rest. `late_load_changes_result` and `mislabelled`
+show the consequences of reading an updated cell or treating a write
+as quiet.
+
+See [the evaluation rule and cases](../docs/wasm-index.md#fixed-arrays-and-evaluation-order).
+These proofs concern projections over a supplied store. The quietness
+classifier, typed layouts, byte packing, address stability, actual writes,
+preservation across suspension, slot reuse and translation to either
+target remain separate obligations.

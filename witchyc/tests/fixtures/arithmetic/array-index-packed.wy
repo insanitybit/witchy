@@ -1,0 +1,14 @@
+// The byte lies inside a packed word. Its index must be evaluated once.
+import console
+
+fn change(data: &mut [U8; 1024]) -> U64:
+    data[781] += 1
+    return 781
+
+fn main(out: Console<Write>):
+    let mut data: [U8; 1024] = [41; 1024]
+    data[780] = 8
+    let seen = data[change(&mut data)]
+    out.print_int(U8.to_u64(seen))
+    out.print_int(U8.to_u64(data[781]))
+    out.print_int(U8.to_u64(data[780]))

@@ -1,0 +1,8 @@
+// Reordering the labels would run the second read before the index call.
+fn bump(a: &mut [U64; 2]) -> U64:
+    a[1] = 70
+    return 1
+
+fn main():
+    let mut a: [U64; 2] = [7, 41]
+    let pair = .{second: a[bump(&mut a)], first: a[1]}

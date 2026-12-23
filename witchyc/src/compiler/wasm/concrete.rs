@@ -191,11 +191,44 @@ impl Lower<'_> {
                 let SemanticKind::Array(element,_)=self.types.get(current).expect("semantic array").kind else { unreachable!() };
                 let t=self.ty(element)?; let stride=u32::try_from(self.layouts.storage(t)?.0).map_err(|_|error("array stride exceeds memory32"))?;
                 let slots=self.layouts.flat(t).len() as u32;
-                projections.push(Projection::Index{value:self.expr(value,locals)?,length:length.fixed(),slots,stride,site}); current=element;
+                projections.push(Projection::Index{array:self.ty(current)?,value:self.expr(value,locals)?,length:length.fixed(),slots,stride,site}); current=element;
             },
         }}
         Ok(Place{root:locals[p.root as usize],root_ty,ty,pointer:p.pointer,projections})
     }
+    /// Keep place addressing through the quiet prefix. The remaining
+    /// indices apply to a value. This uses the ordinary packed-byte
+    /// selection and lets pause lowering save the array before a call.
+    fn read_place(&mut self, mut p: logical_place::Place, locals: &[u32]) -> Result<c::Value> {
+        let Some(first) = p.first_effectful_index() else {
+            return Ok(c::Value::ReadPlace(self.place(p, locals)?));
+        };
+        if !p.pointer { self.indexed.insert(p.root); }
+        let suffix = p.projections.split_off(first);
+        let mut current = p.root_ty;
+        for step in &p.projections {
+            current = step.result_type(self.types.get(current).expect("projection base"));
+        }
+        p.ty = current;
+        let base = self.place(p, locals)?;
+        let mut value = c::Expr { ty: base.ty, kind: c::Value::ReadPlace(base) };
+        for step in suffix {
+            let next = step.result_type(self.types.get(current).expect("projection base"));
+            let kind = match step {
+                logical_place::Projection::Field { ordinal } => {
+                    let field = &self.layouts.get(value.ty).expect("concrete field").fields[ordinal as usize];
+                    c::Value::Project(Box::new(value), field.slot)
+                }
+                logical_place::Projection::Index { value: index, length, site } => {
+                    c::Value::Index(Box::new(value), Box::new(self.expr(index, locals)?), length.fixed(), site)
+                }
+            };
+            current = next;
+            value = c::Expr { ty: self.ty(next)?, kind };
+        }
+        Ok(value.kind)
+    }
+
     fn expr(&mut self,e:s::Expr,locals:&[u32])->Result<c::Expr> {
         let ty=self.ty(e.ty)?;
         // A permission token, or a reference to one, read or lent from a place: erased. Such a
@@ -212,7 +245,7 @@ impl Lower<'_> {
             s::Value::StaticStr(bytes)=>{self.layouts.static_text=true; c::Value::StaticStr(bytes)},
             s::Value::Unit=>c::Value::Unit,s::Value::U64(n)=>c::Value::U64(n),s::Value::Bool(b)=>c::Value::Bool(b),
             s::Value::EntryConsole=>c::Value::EntryConsole,s::Value::TaskWord=>c::Value::TaskWord,s::Value::InTask=>c::Value::InTask,s::Value::EntryInput=>c::Value::EntryInput,s::Value::EntryHost(host,grant)=>c::Value::EntryHost(host,host.authorizer_operand(grant)),s::Value::EntryAllocator=>c::Value::EntryAllocator,
-            s::Value::ReadPlace(p)=>c::Value::ReadPlace(self.place(p,locals)?),
+            s::Value::ReadPlace(p)=>self.read_place(p,locals)?,
             s::Value::Address(p)=>c::Value::Address(self.place(p,locals)?),
             s::Value::Stored(p,v)=>{let v=self.expr(*v,locals)?;c::Value::Stored(self.place(p,locals)?,Box::new(v))},
             s::Value::Move{slot,place}=>c::Value::Move{slot,place:self.place(place,locals)?},

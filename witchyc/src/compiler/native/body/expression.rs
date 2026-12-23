@@ -175,13 +175,16 @@ impl Body<'_, '_> {
             | Logical::Move { place, .. }
             | Logical::Extract { place, .. } => {
                 if lanes == 0 {
+                    // Even an erased result must run its indices and checks.
+                    if place.projections.iter().any(|p| matches!(p, super::Projection::Index { .. })) {
+                        self.place(place)?;
+                    }
                     return Ok(vec![]);
                 }
                 if let Some(value) = self.read_shared(place)? {
                     return Ok(vec![value]);
                 }
-                let location = self.locate(place)?;
-                let values = self.read_location(location)?;
+                let values = self.read_place(place, Self::read_location)?;
                 if !self.relations.fields.is_empty()
                     && let Some(super::Projection::Index { site, .. }) = place.projections.last()
                 {

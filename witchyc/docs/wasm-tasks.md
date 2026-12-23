@@ -92,6 +92,13 @@ that steps a child resumes at its own saved position. A
 return path and [holds its loan](../tests/fixtures/tasks/resume-cleanup.refused.wy)
 until then.
 
+An index call can [pause while reading an array](../tests/fixtures/tasks/array-index-callback.wy).
+The value being indexed survives the pause. For an indexed assignment,
+the destination and the old value used in a compound assignment survive
+a [pause in the right side](../tests/fixtures/tasks/array-index-steps.wy).
+[Cancellation](../tests/fixtures/tasks/array-index-cancel.wy) can begin
+inside the index itself.
+
 | | |
 |---|---|
 | `pause(token)` | Ends this step; the next continues here. |

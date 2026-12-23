@@ -1,0 +1,8 @@
+// The index is checked even though the result is unused.
+fn advance(a: &mut [U64; 2]) -> U64:
+    a[1] += 1
+    return a[1]
+
+fn main():
+    let mut a: [U64; 2] = [0, 1]
+    let seen = a[advance(&mut a)]

@@ -60,4 +60,9 @@ fn main(console: Console<Write>):
 
 Read `Limits` as “a record with a low and high number.” The `.{…}` spelling works for both the shape and the value. Read `ReadingStatus` as “either an in-range number or an outside marker.” The `.[…]` spelling lists the alternatives. Put a dot before a tag when constructing it or matching it. Here the return type of `classify` tells Witchy which sum the tag belongs to.
 
+In a record literal with effects, write the labels in alphabetical order.
+An [index that calls a function](../tests/fixtures/messages/record-index-order.refused.wy)
+counts as an effect. To use a different order, evaluate the fields in
+separate `let` bindings and build the record from those names.
+
 Try passing `11` instead of `7` to take the other branch. For more, see [anonymous records and tuples](../docs/wasm-tuples.md) and [anonymous sums and widening](../docs/wasm-unions.md).

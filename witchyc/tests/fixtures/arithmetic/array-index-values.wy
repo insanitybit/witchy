@@ -1,0 +1,34 @@
+// Index calls may change the array. The read uses its earlier value.
+import console
+
+fn bump(a: &mut [U64; 2]) -> U64:
+    a[1] = 70
+    return 1
+
+fn pick<T, const N: U64>(a: &mut [T; N], f: fn(&mut [T; N]) -> U64) -> T:
+    return a[f(a)]
+
+fn main(out: Console<Write>):
+    let mut a: [U64; 2] = [7, 41]
+    let seen = pick(&mut a, fn(v: &mut [U64; 2]) -> U64: bump(v))
+    out.print_int(seen)
+    out.print_int(a[1])
+
+    a[1] = 1
+    let nested = a[a[bump(&mut a)]]
+    out.print_int(nested)
+    out.print_int(a[1])
+
+    a[1] = 41
+    let pair = .{first: a[bump(&mut a)], second: a[1]}
+    out.print_int(pair.first)
+    out.print_int(pair.second)
+    let i: U64 = 0
+    let quiet = .{second: a[1], first: a[i + 1]}
+    out.print_int(quiet.first)
+    a[1] = 41
+    let view = &mut a[bump(&mut a)]
+    *view += 2
+    out.print_int(a[1])
+    a[bump(&mut a)] = 92
+    out.print_int(a[1])

@@ -46,6 +46,28 @@ evaluated before the element is borrowed, so it may read the same Vec
 (`cells[1].pos.x = cells[0].count + 1`) (`index/element-fields.wy`, `element-field-order.wy`,
 `element-field-past-end.traps.wy`).
 
+## Fixed arrays and evaluation order
+
+A read such as `let n = data[next(&mut data)]` takes the value of
+`data` first. If element 1 was 41 and `next` writes 70 there and returns
+1, `n` is 41. The next read of `data[1]` gives 70. This rule also applies
+in a [generic callback](../tests/fixtures/tasks/array-index-callback.wy).
+
+A borrow or an assignment needs the [actual element](../tests/fixtures/arithmetic/array-index-values.wy).
+For `&data[next(&mut data)]` the borrow sees 70. For
+`data[next(&mut data)] += delta()`, the call to `next` runs once,
+the bounds check runs, and the program reads 70 before calling `delta`.
+It adds the result to 70 and writes to the selected cell. An invalid
+index [stops the assignment](../tests/fixtures/tasks/array-index-bounds.traps.wy)
+before the right side runs.
+
+With [several indices](../tests/fixtures/arithmetic/array-index-record.wy)
+evaluate and check each one in order. A [pause](../tests/fixtures/tasks/array-index-steps.wy)
+keeps the earlier value or destination until the call returns.
+The usual [loan](../tests/fixtures/tasks/array-index-steps.refused.wy)
+and [effect](../tests/fixtures/tasks/array-index-callback.refused.wy)
+checks apply to calls in indices.
+
 ## Cost
 
 The inliner now runs up to three rounds, so a function whose calls were all

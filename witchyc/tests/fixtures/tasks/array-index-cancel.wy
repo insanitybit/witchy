@@ -1,0 +1,29 @@
+// Cancel while evaluating the index. No later pause reaches the caller.
+import console
+import tasks
+
+fn bump(a: &mut [U64; 2]) -> U64 suspends:
+    a[1] = 70
+    pause(a[1])
+    a[1] = 80
+    return 1
+
+fn work(seed: U64) suspends:
+    let mut a: [U64; 2] = [seed, 41]
+    let seen = a[bump(&mut a)]
+    pause(seen)
+    pause(a[1])
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let Ok(mut t): Task = Task.spawn(&allocator, 4096, work, 7) else Err(given):
+        return
+    let mut more = true
+    while more:
+        match t.step():
+            Ok:
+                more = false
+            Err(token):
+                out.print_int(token)
+                more = false
+    let told = t.cancel()
+    t.close()

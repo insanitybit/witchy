@@ -1,0 +1,14 @@
+// The effect in an index reaches the enclosing block.
+import tasks
+
+fn bump(a: &mut [U64; 2]) -> U64 suspends:
+    pause(a[1])
+    return 1
+
+fn get(a: &mut [U64; 2]) -> U64:
+    nosuspend:
+        return a[bump(a)]
+
+fn main():
+    let mut a: [U64; 2] = [7, 41]
+    let v = get(&mut a)
