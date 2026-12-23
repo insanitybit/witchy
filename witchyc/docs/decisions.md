@@ -11602,6 +11602,15 @@ guests, [generic](../tests/fixtures/borrowed-tasks/generic.wy) and
 [scope](../tests/fixtures/borrowed-tasks/scope.wy), keep their original
 64 KiB module grant.
 
+## Two ghost cells lent at once are an `Option` of a pair (2026-12-23)
+
+- **Context:** `GhostCell.borrow_mut2(&mut token, &a, &b)` gave `BothMut<T>`, `Apart(GhostPair(x, y))`
+  or `Same`, since a sum's type argument once held no `&mut` (stage D2). It does now.
+- **Decision:** `a.borrow_both(&b, &mut token)` gives `Option<(&mut T, &mut T)>`, `None` for one cell
+  twice. `a.swap(&b, &mut token)` exchanges two cells' values and leaves one cell as it was, so the
+  commonest use names no pair. `borrow_mut2`, `BothMut` and `GhostPair` are gone.
+- **Unchanged:** one compare of addresses, and results that keep the token and both cells lent.
+
 ## Keep value and place evaluation distinct across an index call
 
 Preserve the [fixed array order](wasm-index.md#fixed-arrays-and-evaluation-order)

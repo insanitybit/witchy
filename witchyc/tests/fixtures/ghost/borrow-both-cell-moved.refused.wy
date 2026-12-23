@@ -1,0 +1,13 @@
+// Both values `borrow_both` gives keep their cells lent: neither cell is given up meanwhile.
+import console
+import ghost
+
+fn main(console: Console<Write>):
+    brand GhostToken.new() as mut token:
+        let a = GhostCell.new(&token, 1)
+        let b = GhostCell.new(&token, 2)
+        let Some(both) = a.borrow_both(&b, &mut token) else None:
+            return
+        let (x, y) = both
+        let gone = b.into_inner()
+        *x = gone

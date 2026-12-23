@@ -1,7 +1,7 @@
 // A doubly linked list of three nodes, each a `GhostCell` shared by its neighbours in both
 // directions (OWNERSHIP-DESIGN §6). One `&mut GhostToken<G>` gives exclusive mutation of the
 // whole aliased structure: values are doubled through the forward links, then the list is
-// walked forward and backward. `borrow_mut2` swaps the ends' values. Linking writes a reference
+// walked forward and backward. `borrow_both` swaps the ends' values. Linking writes a reference
 // into a cell another cell points at, so the cells borrow one another for as long as the list.
 import console
 import ghost
@@ -51,9 +51,9 @@ fn main(console: Console<Write>):
         double_all(&mut token, &a)
         forward(&console, &token, &a)
         backward(&console, &token, &c)
-        let Apart(both) = GhostCell.borrow_mut2(&mut token, &a, &c) else Same:
+        let Some(both) = a.borrow_both(&c, &mut token) else None:
             return
-        let GhostPair(first, last) = both
+        let (first, last) = both
         let held = first.value
         first.value = last.value
         last.value = held

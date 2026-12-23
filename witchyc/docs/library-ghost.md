@@ -36,7 +36,8 @@ fn main(console: Console<Write>):
 | `GhostCell.new(&token, value)` | A cell of the token's brand holding `value`. The token is read for its brand alone. |
 | `cell.borrow(&token) -> &T` | The value, for as long as both the cell and the token are lent. |
 | `cell.borrow_mut(&mut token) -> &mut T` | The value, unique, for as long as both are lent. |
-| `GhostCell.borrow_mut2(&mut token, &a, &b) -> BothMut<T>` | Two cells' values, both unique: `Apart(GhostPair(x, y))`, or `Same` when `a` and `b` are one cell. |
+| `a.borrow_both(&b, &mut token) -> Option<(&mut T, &mut T)>` | Two cells' values, both unique, or `None` when `a` and `b` are one cell. |
+| `a.swap(&b, &mut token)` | Exchanges two cells' values. One cell with itself is left as it was. |
 | `cell.into_inner() -> T` | The value, the cell given up. |
 | `cell.discard()` | For `T: Discard`: disposes of the value. |
 
@@ -57,12 +58,13 @@ value; the brand cannot be named outside generic code.
 - **Reading lends the token `&`, writing lends it `&mut`.** So a cell's value
   cannot change while a reference read from any cell of the brand is in use
   (`borrow-mut-while-borrowed`), and two cells are lent `&mut` together only
-  through `borrow_mut2` (`two-borrow-mut`).
+  through `borrow_both` (`two-borrow-mut`), which keeps the token and both
+  cells lent (`borrow-both-token-lent`, `borrow-both-cell-moved`).
 - **A reference lives no longer than the cell or the token.** Every result's
   lifetime is both the cell's loan and the token's, as in the paper. If it were
   the token's alone, a token from an outer scope could carry a reference out of
   a scope whose cell has ended (`borrow-outlives-cell`,
-  `borrow-mut-outlives-cell`, `borrow-mut2-outlives-cells`). The cell cannot
+  `borrow-mut-outlives-cell`, `borrow-both-outlives-cells`). The cell cannot
   be moved while a reference into it is in use, through a function that passes
   the reference on too (`cell-moved-while-lent`, `borrow-mut-through-call`).
 - **A cell is never copied, and its field is reached only in its own file.** A
@@ -71,13 +73,20 @@ value; the brand cannot be named outside generic code.
   `memory.ghost_mut`, which lends the value `&mut` through `&`, is refused
   outside `GhostCell`'s own methods (`primitive-outside`).
 
-## `borrow_mut2` and its one compare
+## Two cells at once, and the one compare
 
-The design states `borrow_mut2`'s distinct cells as a proof obligation at
-the call. Nothing in today's proofs knows the addresses of two references, so
-the library compares the two addresses instead, once per call, and gives
-`Same` for one cell twice (`ghost/borrow-mut2.wy`). That is the type's one
-run-time check; `borrow` and `borrow_mut` have none.
+```witchy
+let Some(both) = a.borrow_both(&b, &mut token) else None:
+    return
+let (x, y) = both
+*x += *y
+```
+
+The design states the distinct cells as a proof obligation at the call.
+Nothing in today's proofs knows the addresses of two references, so the
+library compares the two addresses instead, once per call, and gives `None`
+for one cell twice (`ghost/borrow-both.wy`). `swap` makes the same compare.
+That is the type's one run-time check; `borrow` and `borrow_mut` have none.
 
 ## Proofs
 
@@ -106,6 +115,6 @@ along the links may take the token `&mut` again at each step. A brand names no l
 
 ## Not built
 
-- The proof obligation for `borrow_mut2`'s distinct cells, in place of the
+- The proof obligation for `borrow_both`'s distinct cells, in place of the
   compare.
 - Several tokens for one structure, which the paper leaves open too.

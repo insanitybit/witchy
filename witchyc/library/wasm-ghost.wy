@@ -5,7 +5,9 @@
 //     brand GhostToken.new() as mut token:
 //         let a = GhostCell.new(&token, 1)
 //         let b = GhostCell.new(&token, 2)
-//         *a.borrow_mut(&mut token) += 10
+//         let value = a.borrow_mut(&mut token)
+//         *value += 10
+//         a.swap(&b, &mut token)
 //         let x = *a.borrow(&token) + *b.borrow(&token)
 //
 // A cell is reached through `&GhostCell<G, T>`, which is copied anywhere. Reading it needs the
@@ -26,16 +28,6 @@ pub sealed type GhostToken<G>:
 pub sealed type GhostCell<G, T>:
     value: T
 
-// Two cells' values, each lent unique: what `GhostCell.borrow_mut2` gives for two cells.
-pub type GhostPair<'t, T>:
-    first: &'t mut T
-    second: &'t mut T
-
-// What `GhostCell.borrow_mut2` gives: both cells' values, or `Same` when the two are one cell.
-pub type BothMut<'t, T>:
-    Apart(GhostPair<'t, T>)
-    Same
-
 impl<G: Fresh> GhostToken<G>:
     // The token of a brand new at this opening: `brand GhostToken.new() as mut token:`.
     pub fn new() -> GhostToken<G>:
@@ -55,12 +47,18 @@ impl<G: Brand, T: Any> GhostCell<G, T>:
     pub fn borrow_mut<'a>(self: &'a GhostCell<G, T>, token: &'a mut GhostToken<G>) -> &'a mut T:
         return memory.ghost_mut(self)
 
-    // Two cells' values, both unique, for as long as the token and both cells are lent.
-    // `Same` when `a` and `b` are one cell: one compare of their addresses.
-    pub fn borrow_mut2<'t>(token: &'t mut GhostToken<G>, a: &'t GhostCell<G, T>, b: &'t GhostCell<G, T>) -> BothMut<'t, T>:
-        if memory.ptr_address(memory.as_ptr(a)) == memory.ptr_address(memory.as_ptr(b)):
-            return Same
-        return Apart(GhostPair(memory.ghost_mut(a), memory.ghost_mut(b)))
+    // This cell's value and `other`'s, both unique, for as long as the token and both cells are
+    // lent. None when the two are one cell: one compare of their addresses.
+    pub fn borrow_both<'t>(self: &'t GhostCell<G, T>, other: &'t GhostCell<G, T>, token: &'t mut GhostToken<G>) -> Option<(&'t mut T, &'t mut T)>:
+        if memory.ptr_address(memory.as_ptr(self)) == memory.ptr_address(memory.as_ptr(other)):
+            return None
+        return Some((memory.ghost_mut(self), memory.ghost_mut(other)))
+
+    // Exchanges this cell's value and `other`'s. One cell with itself: nothing changes.
+    pub fn swap(self: &GhostCell<G, T>, other: &GhostCell<G, T>, token: &mut GhostToken<G>):
+        if let Some(both) = self.borrow_both(other, token):
+            let (mine, theirs) = both
+            memory.exchange(mine, theirs)
 
     // The value, the cell given up. Needs no token: no one else reaches a cell given by value.
     pub fn into_inner(self: GhostCell<G, T>) -> T:

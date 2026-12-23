@@ -1,5 +1,5 @@
 // A cell may hold an owner (OWNERSHIP-DESIGN §6): a `Vec` changed in place through the token,
-// read through it, then disposed of with the cell.
+// read through it, exchanged with another cell's (`swap`), then disposed of with the cell.
 import console
 import ghost
 import vec
@@ -21,5 +21,12 @@ fn main(console: Console<Write>, allocator: Allocator):
         let Ok(last) = items.get(1) else Err(code):
             return
         console.print_int(last)
+        let none: Vec<U64> = Vec.new()
+        let other = GhostCell.new(&token, none)
+        cell.swap(&other, &mut token)
+        cell.swap(&cell, &mut token)
+        console.print_int(cell.borrow(&token).len())
+        console.print_int(other.borrow(&token).len())
         cell.discard()
+        other.discard()
         console.line("discarded")
