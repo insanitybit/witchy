@@ -11135,3 +11135,24 @@ For alias-qualified reads in the database example, a missing closed
 argument. Check the original 312 decisions against the unchanged
 reference rules. Exercise both available applications with distinct
 result types in the [two-key fixture](../tests/fixtures/qualified-types/selected-alias-head.wy).
+
+## Compare structured impls in separate scopes
+
+To check two impl headers, give each a private set of parameters.
+For a blanket impl on `X` and a direct impl on `Duo<X,Y>`, the
+blanket variable can stand for the entire record. Within a single
+header use the same assignment at every occurrence, including
+nested trait arguments. Compare the receiver and ordered inputs
+before reading any associated output.
+
+[HeaderSelection](../type-model/HeaderSelection.lean) proves the
+coherence and selection rules on erased finite constructor terms.
+A bounded search can certify separation only by establishing a
+contradiction. The selected result must depend solely on slots
+fixed by the key. These facts identify the method that must meet
+the contract. Checking the body is a separate obligation.
+
+The [offline comparison](../type-model/SelectionGrid.lean) checks
+positive and negative outcomes against the Rust checker and
+instantiated plan. Ordinary checking uses the existing header
+algorithm. No change to source dispatch or the loan model.

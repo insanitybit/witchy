@@ -1143,3 +1143,44 @@ to the scalar representation. It models a single borrowed result,
 initialized inputs, forwarding without effects and a linear sequence
 of events. Arbitrary method bodies, branching, mutable aliases,
 disposal obligations, extraction and code generation remain open.
+
+## Structured implementation headers
+
+[HeaderSelection](HeaderSelection.lean) uses the finite constructor
+equations from [EquationDecision](EquationDecision.lean) on a trait
+identity, receiver and ordered argument list. The output is separate.
+Give each impl its own assignment, including when both declarations
+spell their first slot `X`. The even and odd renamings combine the two
+assignments without sharing any slot. The proof of `independent`
+relates a solution of the joint equation to a common concrete key.
+
+Only a proved conflict establishes that two headers are disjoint.
+The comparison can stop for lack of a budget. In that case it cannot
+certify coherence. To select an impl, solve its header against a
+ground key. Read the output in that assignment only when every slot
+it uses occurs in the header. By `sound`, the selected body and
+associated type follow from the declarations. By `stable`, any two
+successful orders of the same list have the same result. Under the
+declarative validity predicate, `complete` gives a finite threshold
+beyond which a matching declaration will always be selected.
+`missing` and `missing_eventually` cover the corresponding negative
+judgment. This is an existence claim about the model's budget. Rust
+has a separate bounded walk.
+
+[SelectionGrid](SelectionGrid.lean) reads `selection-v1` from the
+[offline Rust test](../src/compiler/traits_tests/header_selection.rs).
+The first 144 ordered pairs compare applications of `Observe` on a
+two-parameter record. At each of the 90 disjoint pairs, check four
+concrete receivers against four argument lists. An acceptance reports
+the declaration of the reachable method, its receiver substitutions
+and its instantiated result. Check that the generic caller and method
+agree. A missing impl requires conflicts with both candidates.
+A further 64 pairs put a blanket header and a record in independent
+scopes, including apparent cycles that disappear with correct binding.
+
+Kinding, constructor identity, lifetime erasure and the lifting of
+the input patterns are premises. This model treats the constructors
+as free, excludes open arithmetic and unknown associated inputs,
+and does not discharge impl prerequisites or the chosen method's
+body contract. Its result proves the identity of that obligation.
+It does not establish that the body satisfies it.

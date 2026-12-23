@@ -532,7 +532,7 @@ t/test rust --incremental --lib compiler::equation_tests::equation_grid -- --ign
 grep '^equations-v1 ' "$dir/equation-test" >"$dir/equations-rust"
 test "$(wc -l <"$dir/equations-rust")" -eq 1944
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Equations.olean" witchyc/type-model/Equations.lean
-LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model witchyc/type-model/EquationDecision.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/EquationDecision.olean" witchyc/type-model/EquationDecision.lean
 LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/EquationsGrid.lean "$dir/equations-rust"
 sed '/^equations-v1 0 0 4 false 0 /s/Container<T>/Container<U>/' "$dir/equations-rust" >"$dir/equations-receiver"
 sed '/^equations-v1 0 0 4 false 0 /s/Family/Another/' "$dir/equations-rust" >"$dir/equations-owner"
@@ -551,6 +551,26 @@ for mutation in receiver owner item binding call stage budget missing duplicate;
     fi
     grep -q 'invalid output equation transcript' "$dir/equations-refusal"
 done
+
+t/test rust --incremental --lib compiler::traits_tests::header_selection::grid -- --ignored --exact --nocapture >"$dir/selection-test" || { tail -35 "$dir/selection-test"; exit 1; }
+grep '^selection-v1 ' "$dir/selection-test" >"$dir/selection-rust"
+test "$(wc -l <"$dir/selection-rust")" -eq 1648
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/HeaderSelection.olean" witchyc/type-model/HeaderSelection.lean
+sed '1s/overlap/apart/' "$dir/selection-rust" >"$dir/selection-overlap"
+sed '/^selection-v1 0 3 apart$/s/apart/overlap/' "$dir/selection-rust" >"$dir/selection-cycle"
+sed '/^selection-v1 0 3 0 0 /s/body 0/body 3/' "$dir/selection-rust" >"$dir/selection-method"
+sed '/^selection-v1 0 3 0 1 /s/Tag<Bool>/Tag<U64>/' "$dir/selection-rust" >"$dir/selection-output"
+sed '/^selection-v1 0 3 1 0 /s/Bool U64/U64 Bool/' "$dir/selection-rust" >"$dir/selection-slots"
+sed '/^selection-v1 3 6 0 1 /s/body .*/missing/' "$dir/selection-rust" >"$dir/selection-hidden"
+sed '/^selection-v1 3 6 0 2 /s/missing/body 6 U64 Bool Tag<U64>/' "$dir/selection-rust" >"$dir/selection-extra"
+sed '1d' "$dir/selection-rust" >"$dir/selection-missing"
+sed '1p' "$dir/selection-rust" >"$dir/selection-duplicate"
+sed '/^selection-v1 scopes 0 4 /s/overlap/apart/' "$dir/selection-rust" >"$dir/selection-scope"
+sed '/^selection-v1 scopes 0 6 /s/apart/overlap/' "$dir/selection-rust" >"$dir/selection-occurs"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/SelectionGrid.lean "$dir/selection-rust" --reject \
+    "$dir/selection-overlap" "$dir/selection-cycle" "$dir/selection-method" "$dir/selection-output" \
+    "$dir/selection-slots" "$dir/selection-hidden" "$dir/selection-extra" "$dir/selection-missing" \
+    "$dir/selection-duplicate" "$dir/selection-scope" "$dir/selection-occurs"
 
 t/test rust --incremental --lib compiler::traits_tests::capture_evidence::environments -- --ignored --exact --nocapture >"$dir/capture-test" || { tail -12 "$dir/capture-test"; exit 1; }
 grep '^capture-v1 ' "$dir/capture-test" >"$dir/capture-rows"

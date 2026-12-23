@@ -1588,3 +1588,5 @@ mod equation_scope;
 mod equation_use;
 
 mod borrowed_method;
+
+mod header_selection;
