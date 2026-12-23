@@ -1,0 +1,45 @@
+// Finishing or suspending the child returns control to a running
+// parent. While resuming the parent, never step the child twice.
+import console
+import tasks
+
+fn child(seed: U64) suspends:
+    pause(seed)
+    pause(seed + 1)
+
+fn work(allocator: Allocator) suspends:
+    let Ok(mut nested): Task = Task.spawn(&allocator, 2048, child, 7) else Err(input):
+        return
+    let mut sum: U64 = 0
+    match nested.step():
+        Ok:
+            unreachable
+        Err(token):
+            sum += token
+    sum += 1
+    pause(sum)
+    match nested.step():
+        Ok:
+            unreachable
+        Err(token):
+            sum += token
+    sum += 2
+    match nested.step():
+        Ok:
+            sum += 3
+        Err(token):
+            unreachable
+    nested.close()
+    pause(sum)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(mut t): Task = Task.spawn(&allocator, 4096, work, allocator.share()) else Err(given):
+        return
+    let mut more = true
+    while more:
+        match t.step():
+            Ok:
+                more = false
+            Err(token):
+                console.print_int(token)
+    t.close()

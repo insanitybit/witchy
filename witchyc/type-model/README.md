@@ -1777,3 +1777,25 @@ the trait, type, length, flag and predicate independently. Varying
 the order of the bounds and the use of a short name in the callee
 gives 4,096 cases, including 128 successes. The comparison also
 requires the reader to reject twelve altered transcripts.
+
+## Entering a sequence on resume
+
+[ResumeGuards](ResumeGuards.lean) models the test on a statement's
+interval of pause sites. Normal execution enters every statement.
+Reentry at a site skips intervals that exclude it. An early exit
+leaves the sequence and carries its store to the enclosing context.
+The store is arbitrary and can include an event log or cleanup counts.
+
+`Sound` requires any statement with zero sites to preserve normal
+execution on fallthrough. `plain_block` removes inner tests under this
+condition. `compact_correct` proves that joining adjacent statements
+with zero sites preserves the resulting state, starting at any site
+or in normal execution. `same_sites` preserves the ordered nonempty
+interval widths. `counterexample` changes the phase in a statement
+incorrectly marked as having no sites. The two executions then disagree.
+
+These results are about finite sequences with supplied statement
+semantics. The classification of a child step, extraction of all sites,
+loop and branch lowering, preservation of the stored program counter,
+and agreement with the generated Wasm remain to be shown. For runtime
+examples see [the task guide](../docs/wasm-tasks.md#inside-a-task).

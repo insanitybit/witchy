@@ -1,0 +1,43 @@
+// Each update to the borrowed total runs once, including the
+// groups ending in continue, break and an early return.
+import console
+import tasks
+
+fn visit(total: &mut U64) suspends:
+    let mut i: U64 = 0
+    while i < 8:
+        i += 1
+        *total += i
+        if i == 2:
+            *total += 20
+            continue
+        if i == 4:
+            *total += 40
+            break
+        pause(*total)
+        *total += 1
+        *total += i
+    *total += 100
+    pause(*total)
+    if *total > 10:
+        *total += 5
+        return
+    *total += 5000
+
+fn work(seed: U64) suspends:
+    let mut total = seed
+    visit(&mut total)
+    total += 1
+    pause(total)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(mut t): Task = Task.spawn(&allocator, 4096, work, 7) else Err(given):
+        return
+    let mut more = true
+    while more:
+        match t.step():
+            Ok:
+                more = false
+            Err(token):
+                console.print_int(token)
+    t.close()

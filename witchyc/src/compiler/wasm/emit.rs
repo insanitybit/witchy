@@ -214,6 +214,7 @@ pub(super) fn module(program: &Program, indices: &Indices, tracked: &std::collec
             scratch: None,
             tasks: &program.tasks,
             resumable,
+            normal_only: !resumable,
             proved: program.proved_arithmetic.get(ordinal).copied().unwrap_or(false),
             proved_index: program.proved_index.get(ordinal).copied().unwrap_or(false),
             proved_sites: program.definitions.get(ordinal).and_then(|id| program.proved_sites.get(id)),
@@ -473,6 +474,8 @@ struct Emitter<'a> {
     tasks: &'a super::pause::Tasks,
     /// This function may pause: it is emitted to unwind and resume (pause.rs).
     resumable: bool,
+    /// Non-pausing function or already guarded sequence with no site.
+    normal_only: bool,
     /// Its accepted proof shows every unsigned `+ - *` in range: they are emitted unchecked.
     proved: bool,
     /// This function's proof shows every array index below its length.

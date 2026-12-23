@@ -11577,3 +11577,23 @@ justify a step drawn from a local value.
 
 See [the source rule](wasm-generic-functions.md#a-bound-for-every-step)
 and [the model](../type-model/README.md#one-step-with-fixed-inputs).
+
+## Share a resume check only between statements without a pause site
+
+Walking back into a suspended Wasm task consults a range of site
+numbers at each statement that can suspend it. Keep these ranges,
+including those of nested calls, in source order. Consecutive statements
+containing no such site run together under one check for normal execution.
+Their subtrees need no further check. Entering this group cannot change
+the task into one looking for a saved site. Exiting early still takes
+the original branch, return or trap and runs the same cleanup.
+
+A step of a child may itself return a pause. It leaves the parent running
+normally. See [nested tasks](../tests/fixtures/tasks/resume-nested.wy),
+[loop exits](../tests/fixtures/tasks/resume-groups.wy) and
+[cleanup](../tests/fixtures/tasks/resume-cleanup.wy). The
+[offline argument](../type-model/README.md#entering-a-sequence-on-resume)
+states the condition on the site count explicitly. Both borrowed task
+guests, [generic](../tests/fixtures/borrowed-tasks/generic.wy) and
+[scope](../tests/fixtures/borrowed-tasks/scope.wy), keep their original
+64 KiB module grant.

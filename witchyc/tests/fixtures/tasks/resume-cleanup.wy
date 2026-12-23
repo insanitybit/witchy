@@ -1,0 +1,38 @@
+// Early exit and a completed loop must each consume their cleanup
+// exactly once. The caller keeps its borrow through both pauses.
+import console
+import tasks
+
+type Cleanup<'a>:
+    count: &'a mut U64
+
+impl<'a> Discard for Cleanup<'a>:
+    fn discard(self: Cleanup<'a>):
+        let Cleanup(n) = self
+        *n += 1
+
+fn use_once(n: &mut U64, early: Bool) suspends:
+    let cleanup = Cleanup(n)
+    pause(1)
+    if early:
+        return
+    pause(2)
+
+fn work(seed: U64) suspends:
+    let mut total = seed
+    use_once(&mut total, true)
+    pause(total)
+    use_once(&mut total, false)
+    pause(total)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(mut t): Task = Task.spawn(&allocator, 4096, work, 7) else Err(given):
+        return
+    let mut more = true
+    while more:
+        match t.step():
+            Ok:
+                more = false
+            Err(token):
+                console.print_int(token)
+    t.close()

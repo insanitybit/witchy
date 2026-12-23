@@ -1,0 +1,27 @@
+// The later read keeps the unique loan across the mutation.
+import console
+import tasks
+
+fn visit(total: &mut U64) suspends:
+    *total += 1
+    pause(*total)
+    *total += 1
+
+fn work(seed: U64) suspends:
+    let mut total = seed
+    let active = &mut total
+    visit(active)
+    total += 1
+    pause(*active)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let Ok(mut t): Task = Task.spawn(&allocator, 4096, work, 7) else Err(given):
+        return
+    let mut more = true
+    while more:
+        match t.step():
+            Ok:
+                more = false
+            Err(token):
+                console.print_int(token)
+    t.close()

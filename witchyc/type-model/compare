@@ -100,6 +100,7 @@ LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/PayloadGrid.lean "$di
     "$dir/payload-version" "$dir/payload-trait" "$dir/payload-access" "$dir/payload-hidden" \
     "$dir/payload-index" "$dir/payload-order" "$dir/payload-owner" "$dir/payload-fixed" \
     "$dir/payload-box" "$dir/payload-input" "$dir/payload-short" "$dir/payload-duplicate"
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/ResumeGuards.olean" witchyc/type-model/ResumeGuards.lean
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/Suspension.olean" witchyc/type-model/Suspension.lean
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/SuspensionGrid.olean" witchyc/type-model/SuspensionGrid.lean
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/CancelBudget.olean" witchyc/type-model/CancelBudget.lean

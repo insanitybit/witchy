@@ -84,6 +84,14 @@ returns token 4. The next call finishes and runs cleanup once.
 
 ## Inside a task
 
+When execution resumes inside a call, statements before that call do
+not run a second time. A [loop](../tests/fixtures/tasks/resume-groups.wy)
+can keep a mutable reference across the pause. A [parent](../tests/fixtures/tasks/resume-nested.wy)
+that steps a child resumes at its own saved position. A
+[cleanup](../tests/fixtures/tasks/resume-cleanup.wy) runs once on either
+return path and [holds its loan](../tests/fixtures/tasks/resume-cleanup.refused.wy)
+until then.
+
 | | |
 |---|---|
 | `pause(token)` | Ends this step; the next continues here. |

@@ -3,11 +3,15 @@ use crate::compiler::scalar_vc::CheckSite;
 
 impl Emitter<'_> {
     pub(super) fn block(&mut self, out: &mut Vec<u8>, body: &[Stmt]) {
-        for stmt in body {
-            if !self.resumable { self.statement(out, stmt); continue; }
-            // Going back into a paused task runs only the statements that hold the site it
-            // paused in (`resume`); while running, every statement runs.
-            let count = crate::compiler::wasm::pause::count(stmt, &self.tasks.pausing);
+        if self.normal_only {
+            for stmt in body { self.statement(out, stmt); }
+            return;
+        }
+        let pausing = &self.tasks.pausing;
+        let mut statements = body.iter().map(|s| (s, crate::compiler::wasm::pause::count(s, pausing))).peekable();
+        while let Some((stmt, count)) = statements.next() {
+            // Going back to a pause runs only statements containing the
+            // saved site. In normal execution every statement runs.
             indexed(out, 0x23, STATE); out.push(0x45);
             if count > 0 {
                 get(out, self.resume); Self::i32_const(out, self.site); out.push(0x6b);
@@ -16,7 +20,17 @@ impl Emitter<'_> {
             out.extend([0x04, 0x40]);
             self.labels += 1;
             let first = self.site;
+            // A statement with no site cannot suspend this task. On
+            // fallthrough it is still running normally, so its children
+            // and adjacent site-free statements share this guard.
+            self.normal_only = count == 0;
             self.statement(out, stmt);
+            if count == 0 {
+                while let Some((next, _)) = statements.next_if(|(_, sites)| *sites == 0) {
+                    self.statement(out, next);
+                }
+            }
+            self.normal_only = false;
             debug_assert_eq!(self.site, first + count, "every site is counted where it is emitted");
             self.labels -= 1;
             out.push(0x0b);
