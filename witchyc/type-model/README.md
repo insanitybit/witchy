@@ -1406,3 +1406,46 @@ This model assumes correct constructor labels, header grouping
 and normalized input terms. It leaves the representation of tables,
 the choice of a column in Rust, image reuse, the translation of
 bounds, value contracts and executable bodies to separate checks.
+
+## Using one method's output as the next receiver
+
+[CallChain](CallChain.lean) checks a list of calls. A site gives the
+trait and the argument values. The initial receiver and the library
+determine all the intermediate types, selected body identities and
+the final type. The declarative judgment `Typed` requires a matching
+header and compatible method promise for each link.
+
+* `sound` recovers the judgment and the validity of the whole library
+  from a successful check. `complete` gives a sufficient search budget
+  for every supported index. `unique` rules out two different plans
+  for the same typed inputs. A failed bounded search alone cannot
+  establish absence.
+* `callee` finds the selected definition and proves that its value
+  expression returns the promised type and its effect code meets the
+  caller's requirements. The next call waits for the current frame
+  stack to empty, including pending cleanup.
+* `execution` covers every finite prefix. An external operation must
+  meet its named specification. Progress also requires availability.
+  Each prefix respects the effect bounds and grants. `order` places
+  new cleanup entries at the front and releases the innermost entry
+  first. `completed` relates the returned value to the pure result of
+  the whole chain and accounts for all registered cleanup entries by
+  body id. The examples exercise a pause and an early exit.
+
+[The Rust observer](../src/compiler/traits_tests/impl_body/chain.rs)
+follows both the generic calls and their closed instances. It checks
+the local connecting them, the selected definitions, their argument
+lists in declaration order, result types, return expressions and
+direct effects. [ImplBodyGrid](ImplBodyGrid.lean) independently
+reconstructs the `call-chain-v1` decisions. Of 72 body checks, 12
+succeed and 60 fail. Of 1,536 effect checks, 252 succeed and 1,284
+fail. Fourteen changes to the evidence must be detected. Inputs vary
+the receiver type, whether slots coincide at this call, the second
+impl's binder order, each implementation's use of the console and the
+two method promises and caller requirements.
+
+The model keeps the immutable values and single method per trait of
+[ImplBody](ImplBody.lean). The effect code cannot alter returned data.
+The comparison assumes the console operation by name. It supplies
+neither a proof of the Rust observer nor a proof of external code,
+mutable or borrowed method chains, general contracts or termination.

@@ -11337,3 +11337,19 @@ Do not infer backwards through an associated output or choose between
 impls by trying their bodies. Retain the ordinary checks on every
 bound, effect and loan. In particular an abstract query may
 [supply a reference from inside the key](../tests/fixtures/traits/input-origin-live.refused.wy).
+
+## Check the continuation of a selected call
+
+The first method in [a two-call example](../tests/fixtures/traits/input-chain.wy)
+constructs the next receiver. Keep each method's trait application
+and body identity. The next call can use the promised result only
+after the selected body has produced it and finished its cleanup.
+
+The [offline model](../type-model/README.md#using-one-methods-output-as-the-next-receiver)
+checks the definitions under their own binders and follows arbitrary
+finite chains on immutable data. It proves preservation of the result
+and the declared effect bound across calls. External behavior and
+availability are explicit hypotheses. The comparison observes two
+links through the Rust checker and instance builder, including a
+reversal of the second impl's binders. Source translation, stored
+loans, mutable inputs and host implementations need separate evidence.

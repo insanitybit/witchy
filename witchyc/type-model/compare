@@ -637,6 +637,7 @@ t/test rust --incremental --lib compiler::traits_tests::impl_body::grid -- --ign
 grep '^impl-body-v1 ' "$dir/body-test" >"$dir/body-rust"
 test "$(wc -l <"$dir/body-rust")" -eq 366
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/ImplBody.olean" witchyc/type-model/ImplBody.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/CallChain.olean" witchyc/type-model/CallChain.lean
 sed '1s/field0/arg0/' "$dir/body-rust" >"$dir/body-field"
 sed '/^impl-body-v1 value 1 0 0 /s/field0/field1/' "$dir/body-rust" >"$dir/body-same"
 sed '/^impl-body-v1 value 1 0 1 /s/type$/body U64 U64 U64 field1 pure 0 7 7/' "$dir/body-rust" >"$dir/body-concrete"
@@ -652,6 +653,28 @@ LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/ImplBodyGrid.lean "$d
     "$dir/body-field" "$dir/body-same" "$dir/body-concrete" "$dir/body-order" "$dir/body-result" \
     "$dir/body-write" "$dir/body-declared" "$dir/body-demand" "$dir/body-permission" \
     "$dir/body-missing" "$dir/body-duplicate"
+
+t/test rust --incremental --lib compiler::traits_tests::impl_body::chain::grid -- --ignored --exact --nocapture >"$dir/chain-test" || { tail -38 "$dir/chain-test"; exit 1; }
+grep '^call-chain-v1 ' "$dir/chain-test" >"$dir/chain-rust"
+test "$(wc -l <"$dir/chain-rust")" -eq 1608
+sed '1s/Make.start/Finish.start/' "$dir/chain-rust" >"$dir/chain-head"
+sed '1s/Finish.close/Make.close/' "$dir/chain-rust" >"$dir/chain-tail"
+sed '1s/Tag<Bool>/Tag<U64>/' "$dir/chain-rust" >"$dir/chain-mid"
+sed '1s/Duo<Tag<Bool>,U64>/Duo<U64,Tag<Bool>>/' "$dir/chain-rust" >"$dir/chain-result"
+sed '/^call-chain-v1 value 0 1 0 0 /s/Finish.close U64 Bool/Finish.close Bool U64/' "$dir/chain-rust" >"$dir/chain-order"
+sed '/^call-chain-v1 value 1 0 0 0 /s/field1/field0/' "$dir/chain-rust" >"$dir/chain-field"
+sed '1s/duo(receiver,arg0)/duo(arg0,receiver)/' "$dir/chain-rust" >"$dir/chain-body"
+sed '/^call-chain-v1 value 1 0 2 0 /s/type$/Make.start U64 U64 Tag<U64> tag(field0) 0 0 Finish.close U64 U64 Duo<Tag<U64>,U64> duo(receiver,arg0) 0 0 need 0/' "$dir/chain-rust" >"$dir/chain-generic"
+sed '/^call-chain-v1 effect 0 0 1 0 0 0 /s/3 0 Finish/0 0 Finish/' "$dir/chain-rust" >"$dir/chain-first"
+sed '/^call-chain-v1 effect 0 0 2 0 0 0 /s/3 0 need/0 0 need/' "$dir/chain-rust" >"$dir/chain-next"
+sed '/^call-chain-v1 effect 0 0 3 3 3 3 /s/3 4 need/3 2 need/' "$dir/chain-rust" >"$dir/chain-bound"
+sed '/^call-chain-v1 effect 0 0 0 2 0 2 /s/effect$/Make.start U64 Bool Tag<Bool> tag(field1) 0 2 Finish.close Bool U64 Duo<Tag<Bool>,U64> duo(receiver,arg0) 0 0 need 2/' "$dir/chain-rust" >"$dir/chain-caller"
+sed '1d' "$dir/chain-rust" >"$dir/chain-missing"
+sed '1p' "$dir/chain-rust" >"$dir/chain-duplicate"
+LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/ImplBodyGrid.lean --chains "$dir/chain-rust" --reject \
+    "$dir/chain-head" "$dir/chain-tail" "$dir/chain-mid" "$dir/chain-result" "$dir/chain-order" \
+    "$dir/chain-field" "$dir/chain-body" "$dir/chain-generic" "$dir/chain-first" "$dir/chain-next" \
+    "$dir/chain-bound" "$dir/chain-caller" "$dir/chain-missing" "$dir/chain-duplicate"
 
 t/test rust --incremental --lib compiler::traits_tests::capture_evidence::environments -- --ignored --exact --nocapture >"$dir/capture-test" || { tail -12 "$dir/capture-test"; exit 1; }
 grep '^capture-v1 ' "$dir/capture-test" >"$dir/capture-rows"

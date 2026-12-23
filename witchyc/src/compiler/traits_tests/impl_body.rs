@@ -8,6 +8,8 @@ use crate::compiler::{
     logical_place::Projection,
 };
 
+mod chain;
+
 const TYPES: [&str; 6] = ["X", "Y", "Tag<X>", "Tag<Y>", "Duo<X, Y>", "Duo<Y, X>"];
 const VALUES: [&str; 12] = [
     "self.left", "self.right", "x", "y", "Tag(self.left)", "Tag(self.right)", "Tag(x)", "Tag(y)",
@@ -50,6 +52,7 @@ fn main(port: Console<Write>):
 fn term(expr: &Expr) -> String {
     match &expr.kind {
         Value::ReadPlace(place) => match (place.root, place.projections.as_slice()) {
+            (0, []) => "receiver".into(),
             (0, [Projection::Field { ordinal }]) if *ordinal < 2 => format!("field{ordinal}"),
             (1 | 2, []) => format!("arg{}", place.root - 1),
             _ => panic!("unexpected read {place:?}"),
