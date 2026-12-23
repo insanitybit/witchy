@@ -83,7 +83,10 @@ theorem cell_tok_overlap {K : List Nat} {m : Mem} (hT : TokBase K m)
 
 /-! The access to the heap cell. -/
 
-/-- The heap cell a `PointsTo` token names. -/
+/-- A token an access to a heap cell goes through: a `PointsTo`, or a counted handle for a read. -/
+def HeapTok (tr : TokR) (w : Bool) : Prop := tr.kind = .pt ∨ (tr.kind = .counted ∧ w = false)
+
+/-- The heap cell a `PointsTo` token or a counted handle names. -/
 def tokCell (tr : TokR) : Addr := { aid := tr.aid, idx := tr.lo, fld := none }
 
 /-- The access through `l0` to the cell of the token `l0`'s target holds spares every valid
@@ -94,7 +97,7 @@ theorem spare_heap {K K' : List Nat} {m : Mem} (ht : LoanTree m) (hh : HeapInv m
     (hone : ∀ b ∈ K, ∃ lv v, m.allocs b = some { live := lv, cells := [v] })
     {l0 r0 t tr w} (h0 : m.loans l0 = some r0) (hv0 : validLoan m l0 = true)
     (hw : w = true → r0.kind = .mut) (ha : r0.addr.aid ∈ K)
-    (hc : cellAt m r0.addr = some (.lf (.tok t))) (htr : Live m.toks t tr) (hk : tr.kind = .pt)
+    (hc : cellAt m r0.addr = some (.lf (.tok t))) (htr : Live m.toks t tr) (hk : HeapTok tr w)
     {l} (hl : KChain K' m l)
     (hN : r0.kind = .mut → ∀ e ∈ chainOf m l, ∀ re, m.loans e = some re → re.parent ≠ some l0) :
     ∀ j ∈ chainOf m l, ∀ rj, m.loans j = some rj → revokes m (some l0) (tokCell tr) w j rj = false := by
@@ -129,10 +132,19 @@ theorem spare_heap {K K' : List Nat} {m : Mem} (ht : LoanTree m) (hh : HeapInv m
   -- the parent's cell holds the same token
   have e1 : tr'.aid = tr.aid := by rw [← hjaid, hwi.1, c4]
   have e2 : tr'.lo = tr.lo := by rw [← hjidx, hwi.2.1, c4]
-  have hlt := hT.ivl.pt t tr htr hk
-  have hlt' := hT.ivl.pt t' tr' c2 c3
-  have htt : t' = t := hT.ivl.unique_at c2 htr (by rw [c3]; exact not_whole_pt)
-    (by rw [hk]; exact not_whole_pt) e1 (c := tr.lo) (by omega) (by omega) (Nat.le_refl _) hlt
+  -- both are `PointsTo` tokens: a counted allocation has only shared edges, which a read keeps
+  have hkk : tr.kind = .pt ∧ tr'.kind = .pt := by
+    rcases hk with hk | ⟨hk, hwf⟩ <;> rcases c3 with c3 | ⟨c3, hrx'⟩
+    · exact ⟨hk, c3⟩
+    · exact absurd e1 (hT.counts.ne htr (by rw [hk]; simp) t' tr' c2 c3)
+    · exact absurd e1.symm (hT.counts.ne c2 (by rw [c3]; simp) t tr htr hk)
+    · subst hwf
+      have hjm : rj.kind = .mut := by simpa using hwk
+      rw [hkx hjm] at hrx'; cases hrx'
+  have hlt := hT.ivl.pt t tr htr hkk.1
+  have hlt' := hT.ivl.pt t' tr' c2 hkk.2
+  have htt : t' = t := hT.ivl.unique_at c2 htr (by rw [hkk.2]; exact part_pt)
+    (by rw [hkk.1]; exact part_pt) e1 (c := tr.lo) (by omega) (by omega) (Nat.le_refl _) hlt
   subst htt
   have hovy : ry.addr.overlap r0.addr = true := cell_tok_overlap hT.toTokBase hone (hK' _ hyK) ha c1 hc
   -- one of `y`, `l0` is mutable
@@ -168,7 +180,7 @@ theorem spare_heapop {K K' : List Nat} {m : Mem} (ht : LoanTree m) (hh : HeapInv
     (hone : ∀ b ∈ K, ∃ lv v, m.allocs b = some { live := lv, cells := [v] })
     {l0 r0 t tr w} (h0 : m.loans l0 = some r0) (hv0 : validLoan m l0 = true)
     (hw : w = true → r0.kind = .mut) (ha : r0.addr.aid ∈ K)
-    (hc : cellAt m r0.addr = some (.lf (.tok t))) (htr : Live m.toks t tr) (hk : tr.kind = .pt)
+    (hc : cellAt m r0.addr = some (.lf (.tok t))) (htr : Live m.toks t tr) (hk : HeapTok tr w)
     {l} (hl : KChain K' m l)
     (hN : r0.kind = .mut → ∀ e ∈ chainOf m l, ∀ re, m.loans e = some re → re.parent ≠ some l0) :
     ∀ d ∈ chainOf m l,
@@ -198,7 +210,7 @@ theorem Frozen.heapop {K K' : List Nat} {m : Mem} (ht : LoanTree m) (hh : HeapIn
     (hone : ∀ b ∈ K, ∃ lv v, m.allocs b = some { live := lv, cells := [v] })
     {l0 r0 t tr w} (h0 : m.loans l0 = some r0) (hv0 : validLoan m l0 = true)
     (hw : w = true → r0.kind = .mut) (ha : r0.addr.aid ∈ K)
-    (hc : cellAt m r0.addr = some (.lf (.tok t))) (htr : Live m.toks t tr) (hk : tr.kind = .pt) :
+    (hc : cellAt m r0.addr = some (.lf (.tok t))) (htr : Live m.toks t tr) (hk : HeapTok tr w) :
     Frozen K' (fun p => p = l0 ∧ r0.kind = .mut) m
       (Sem.revoke (Sem.revoke m (some l0) r0.addr w) (some l0) (tokCell tr) w) where
   nextA := Nat.le_refl _
@@ -230,7 +242,7 @@ theorem Inv.heapop {env ext stk L st fr m vs} (hI : Inv env ext stk L st fr m)
     {l0 r0 t tr w} (h0 : m.loans l0 = some r0) (hv0 : validLoan m l0 = true)
     (hw : w = true → r0.kind = .mut) (hmut : r0.kind = .mut → l0 ∈ mutLoans m vs)
     (ha : r0.addr.aid ∈ allLa fr stk) (hc : cellAt m r0.addr = some (.lf (.tok t)))
-    (htr : Live m.toks t tr) (hk : tr.kind = .pt) :
+    (htr : Live m.toks t tr) (hk : HeapTok tr w) :
     Inv env ext stk L st fr (revoke (revoke m (some l0) r0.addr w) (some l0) (tokCell tr) w) := by
   have hone : ∀ b ∈ allLa fr stk, ∃ lv v, m.allocs b = some { live := lv, cells := [v] } :=
     fun b hb => let ⟨v, h⟩ := hI.one b hb; ⟨true, v, h⟩

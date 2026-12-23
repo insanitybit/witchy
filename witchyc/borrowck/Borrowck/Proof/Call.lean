@@ -1036,7 +1036,9 @@ theorem TokInv.freeAll {fr2 : Frame} {stk : List SFrame} {m2 : Mem} (h : TokInv 
     (hlas : (allLa fr2 stk).Nodup) : TokInv (keepLa stk) (freeAll m2 fr2.la) := by
   obtain ⟨f1, f2, f3, f4, f5, f6⟩ := freeAll_spec fr2.la m2
   have hnot : ∀ b ∈ keepLa stk, b ∉ fr2.la := fun b hb hin => nodup_append_disj hlas hin hb
-  refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, by rw [f4]; exact h.ivl, h.heap.of fun b hb hl => ?_⟩
+  refine ⟨⟨?_, ?_, ?_, ?_, ?_⟩, by rw [f4]; exact h.ivl, h.heap.of fun b hb hl => ?_,
+    h.counts.of (fun t r hl => ⟨r, by rw [f4] at hl; exact hl, TokEqv.refl r⟩)
+      fun t r hl _ => f5 _ fun hin => (h.aid t r hl.1 hl.2).2 (List.mem_append_left _ hin)⟩
   rotate_right
   · have hnf : b ∉ fr2.la := fun hin => by rw [isLive_freeAll hin] at hl; cases hl
     exact ⟨fun hin => by
@@ -1069,7 +1071,7 @@ theorem Flight.freeAll {fr2 : Frame} {stk : List SFrame} {m2 : Mem} {ts : List N
 theorem TokInv.perm {K K' : List Nat} {m : Mem} (h : TokInv K m) (hK : ∀ b, b ∈ K' ↔ b ∈ K) : TokInv K' m :=
   ⟨⟨fun aid ha => h.homes aid ((hK aid).mp ha), h.fresh,
    fun t r h1 h2 => ⟨(h.aid t r h1 h2).1, fun hin => (h.aid t r h1 h2).2 ((hK _).mp hin)⟩, h.live, h.uniq⟩, h.ivl,
-   h.heap.of fun b hb _ => ⟨fun hin => hb ((hK b).mpr hin), rfl⟩⟩
+   h.heap.of fun b hb _ => ⟨fun hin => hb ((hK b).mpr hin), rfl⟩, h.counts⟩
 
 /-- A new local's storage, holding a value in flight. -/
 theorem TokInv.newLocal {K : List Nat} {m : Mem} {v : Val} {vs : List Val} (h : TokInv K m)
@@ -1088,7 +1090,9 @@ theorem TokInv.newLocal {K : List Nat} {m : Mem} {v : Val} {vs : List Val} (h : 
   have hnd := List.nodup_append.mp hfl.1
   refine ⟨⟨⟨?_, ?_, ?_, ?_, ?_⟩, by rw [htk]; exact h.ivl.setHomes v m.nextA,
     h.heap.of fun b hb _ => ⟨fun hin => hb (List.mem_cons_of_mem _ hin), by
-      rw [hal]; simp [show b ≠ m.nextA from fun he => hb (he ▸ List.mem_cons_self)]⟩⟩, ⟨hnd.2.1, ?_⟩, ?_, ?_⟩
+      rw [hal]; simp [show b ≠ m.nextA from fun he => hb (he ▸ List.mem_cons_self)]⟩,
+    h.counts.of (fun t r' hl => by rw [htk] at hl; exact live_setHomes hl) fun t r hl _ => by
+      rw [hal]; simp [show r.aid ≠ m.nextA by have := (h.aid t r hl.1 hl.2).1; omega]⟩, ⟨hnd.2.1, ?_⟩, ?_, ?_⟩
   · intro aid hK al hal' w hw
     rw [hal] at hal'
     rw [htk]

@@ -46,7 +46,7 @@ theorem soundness_run (P : Program) (hcheck : checkProgram P = .ok ())
       rw [hparams _ (List.getElem_mem h2)]
       simp only [List.getElem_map]
       exact ⟨.int args[i], rfl, args[i], rfl⟩
-    · refine ⟨⟨fun _ h => by simp [keepLa] at h, fun _ _ => rfl, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_⟩, ?_⟩
+    · refine ⟨⟨fun _ h => by simp [keepLa] at h, fun _ _ => rfl, ?_, ?_, ?_⟩, ⟨?_, ?_, ?_, ?_⟩, ?_, fun _ _ h => by cases h.1⟩
       · intro _ _ h; cases h
       · intro _ _ h; cases h
       · intro _ _ _ _ h; cases h

@@ -272,30 +272,35 @@ theorem TokStep.freeAlloc {K : List Nat} {m : Mem} {aid : Nat} (hK : aid ∉ K) 
      · subst hb; simp only [isLive, freeAlloc_allocs, ite_true] at h; cases hm : m.allocs b <;> simp [hm] at h
      · simpa [isLive, freeAlloc_allocs, hb] using h⟩
 
-theorem RefAt_newAlloc_uninits {m : Mem} {n : Nat} {pos p}
-    (h : RefAt (Sem.newAlloc m (List.replicate n .uninit)).1 pos p) : RefAt m pos p := by
+/-- The cells of a new heap allocation: numbers or uninitialized. -/
+def Plain (cs : List Val) : Prop := ∀ v ∈ cs, v = .uninit ∨ ∃ n, v = .lf (.int n)
+
+theorem Plain.uninits (n : Nat) : Plain (List.replicate n .uninit) :=
+  fun _ hv => Or.inl (List.eq_of_mem_replicate hv)
+
+theorem RefAt_newAlloc_plain {m : Mem} {cs : List Val} (hcs : Plain cs) {pos p}
+    (h : RefAt (Sem.newAlloc m cs).1 pos p) : RefAt m pos p := by
   obtain ⟨hl, a, hc⟩ := h
   by_cases he : pos.aid = m.nextA
   · exfalso
     simp only [cellAt, Sem.newAlloc, he, upd_same, Option.bind_eq_bind, Option.bind_some] at hc
-    cases hi : (List.replicate n Val.uninit)[pos.idx]? with
+    cases hi : cs[pos.idx]? with
     | none => rw [hi] at hc; simp at hc
     | some w =>
-      have hw : w = .uninit := List.eq_of_mem_replicate (List.mem_of_getElem? hi)
-      subst hw
       rw [hi] at hc
-      cases hf : pos.fld <;> simp [hf] at hc
+      rcases hcs w (List.mem_of_getElem? hi) with rfl | ⟨n, rfl⟩ <;>
+        cases hf : pos.fld <;> simp [hf] at hc
   · refine ⟨?_, a, ?_⟩
     · simpa [isLive, Sem.newAlloc, upd_other _ _ he] using hl
     · simpa [cellAt, Sem.newAlloc, upd_other _ _ he] using hc
 
-theorem TokStep.newAlloc {K : List Nat} {m : Mem} (hlt : ∀ b ∈ K, b < m.nextA) (n : Nat) :
-    TokStep K m (Sem.newAlloc m (List.replicate n .uninit)).1 :=
+theorem TokStep.newAlloc {K : List Nat} {m : Mem} (hlt : ∀ b ∈ K, b < m.nextA) {cs : List Val}
+    (hcs : Plain cs) : TokStep K m (Sem.newAlloc m cs).1 :=
   ⟨rfl, rfl, by simp, fun a ha => by rw [newAlloc_allocs]; simp [show a ≠ m.nextA by have := hlt a ha; omega],
    fun hf b hb => by
      simp only [newAlloc_nextA] at hb
      rw [newAlloc_allocs]; simp [show b ≠ m.nextA by omega, hf b (by omega)],
-   fun _ _ => rfl, Nat.le_refl _, fun _ r h _ => ⟨r, h⟩, fun _ _ h => RefAt_newAlloc_uninits h,
+   fun _ _ => rfl, Nat.le_refl _, fun _ r h _ => ⟨r, h⟩, fun _ _ h => RefAt_newAlloc_plain hcs h,
    fun b hb => by simp [cellAt, newAlloc_allocs, show b.aid ≠ m.nextA by omega],
    fun b hb h => by simpa [isLive, newAlloc_allocs, show b ≠ m.nextA by omega] using h⟩
 
@@ -385,6 +390,10 @@ theorem NoWhole.newTok {m : Mem} {aid : Nat} (h : NoWhole m aid) {k : TK} (hk : 
 
 theorem not_whole_range : ¬ Whole .range := by simp [Whole]
 theorem not_whole_pt : ¬ Whole .pt := by simp [Whole]
+theorem part_range : Part .range := Or.inr rfl
+theorem part_pt : Part .pt := Or.inl rfl
+theorem Part.not_whole {k : TK} (h : Part k) : ¬ Whole k := by
+  rcases h with rfl | rfl <;> simp [Whole]
 
 theorem isLive_killTok (m : Mem) (t a : Nat) : isLive (Sem.killTok m t) a = isLive m a := rfl
 theorem isLive_newTok (m : Mem) k aid lo hi a : isLive (Sem.newTok m k aid lo hi).1 a = isLive m a := rfl
@@ -592,8 +601,8 @@ theorem killTok_comm (m : Mem) {a b : Nat} (hab : a ≠ b) :
     · subst hb; simp [ha]
     · simp [ha, hb]
 
-/-- Killing a part keeps the intervals. -/
-theorem Ivl.killPart {m : Mem} (h : Ivl m.toks) {t : Nat} (hw : ∀ r, m.toks t = some r → ¬ Whole r.kind) :
+/-- Killing a token that is no owner or `AllocationToken` keeps the intervals. -/
+theorem Ivl.killOther {m : Mem} (h : Ivl m.toks) {t : Nat} (hw : ∀ r, m.toks t = some r → ¬ Whole r.kind) :
     Ivl (Sem.killTok m t).toks where
   le := fun i r hl hw' => h.le i r (live_killTok hl).1 hw'
   disj := fun i j r r' h1 h2 => h.disj i j r r' (live_killTok h1).1 (live_killTok h2).1
@@ -604,9 +613,12 @@ theorem Ivl.killPart {m : Mem} (h : Ivl m.toks) {t : Nat} (hw : ∀ r, m.toks t 
     have : w ≠ t := fun he => hw rw (he ▸ hlw.1) (by rw [hk]; exact whole_atok)
     exact ⟨w, rw, live_killTok' hlw this, hk, ha, hh⟩
 
+theorem Ivl.killPart {m : Mem} (h : Ivl m.toks) {t : Nat} (hw : ∀ r, m.toks t = some r → Part r.kind) :
+    Ivl (Sem.killTok m t).toks := h.killOther fun r e => (hw r e).not_whole
+
 /-- Killing an owner or `AllocationToken` whose allocation has no nonempty part. -/
 theorem Ivl.killWhole {m : Mem} (h : Ivl m.toks) {t : Nat} {r0 : TokR} (ht : m.toks t = some r0)
-    (hno : ∀ i r, Live m.toks i r → ¬ Whole r.kind → r.aid = r0.aid → r.hi ≤ r.lo) :
+    (hno : ∀ i r, Live m.toks i r → Part r.kind → r.aid = r0.aid → r.hi ≤ r.lo) :
     Ivl (Sem.killTok m t).toks where
   le := fun i r hl hw' => h.le i r (live_killTok hl).1 hw'
   disj := fun i j r r' h1 h2 => h.disj i j r r' (live_killTok h1).1 (live_killTok h2).1
@@ -622,9 +634,9 @@ theorem Ivl.killWhole {m : Mem} (h : Ivl m.toks) {t : Nat} {r0 : TokR} (ht : m.t
 
 /-- A new part, ordered, disjoint from the live parts of its allocation, and inside its
 `AllocationToken` when nonempty. -/
-theorem Ivl.newPart {K : List Nat} {m : Mem} (h : Ivl m.toks) (hb : TokBase K m) {k : TK} (hk : ¬ Whole k)
+theorem Ivl.newPart {K : List Nat} {m : Mem} (h : Ivl m.toks) (hb : TokBase K m) {k : TK} (hk : Part k)
     {aid lo hi : Nat} (hle : lo ≤ hi)
-    (hd : ∀ i r, Live m.toks i r → ¬ Whole r.kind → r.aid = aid → r.hi ≤ lo ∨ hi ≤ r.lo ∨ r.hi ≤ r.lo ∨ hi ≤ lo)
+    (hd : ∀ i r, Live m.toks i r → Part r.kind → r.aid = aid → r.hi ≤ lo ∨ hi ≤ r.lo ∨ r.hi ≤ r.lo ∨ hi ≤ lo)
     (hc : lo < hi → ∃ w rw, Live m.toks w rw ∧ rw.kind = .atok ∧ rw.aid = aid ∧ hi ≤ rw.hi)
     (hpt : k = .pt → lo < hi) :
     Ivl (Sem.newTok m k aid lo hi).1.toks where
@@ -653,37 +665,42 @@ theorem Ivl.newPart {K : List Nat} {m : Mem} (h : Ivl m.toks) (hb : TokBase K m)
     · obtain ⟨w, rw, hlw, h1, h2, h3⟩ := h.cover i r hl hw hlt
       exact ⟨w, rw, live_newTok' hlw (hb.live_lt hlw), h1, h2, h3⟩
 
-/-- A new owner or `AllocationToken`. -/
-theorem Ivl.newWhole {K : List Nat} {m : Mem} (h : Ivl m.toks) (hb : TokBase K m) {k : TK} (hk : Whole k)
+/-- A new token that is no part. -/
+theorem Ivl.newOther {K : List Nat} {m : Mem} (h : Ivl m.toks) (hb : TokBase K m) {k : TK} (hk : ¬ Part k)
     (aid lo hi : Nat) : Ivl (Sem.newTok m k aid lo hi).1.toks where
   pt := by
     intro i r hl hk'
     rcases live_newTok hl with ⟨-, rfl⟩ | ⟨hl, -⟩
-    · exact absurd (hk' ▸ hk) not_whole_pt
+    · exact absurd (Or.inl hk') hk
     · exact h.pt i r hl hk'
   le := by
     intro i r hl hw
     rcases live_newTok hl with ⟨-, rfl⟩ | ⟨hl, -⟩
-    · exact absurd hk hw
+    · exact absurd hw hk
     · exact h.le i r hl hw
   disj := by
     intro i j r r' h1 h2 hne w1 w2 ha
     rcases live_newTok h1 with ⟨-, rfl⟩ | ⟨h1, -⟩
-    · exact absurd hk w1
+    · exact absurd w1 hk
     rcases live_newTok h2 with ⟨-, rfl⟩ | ⟨h2, -⟩
-    · exact absurd hk w2
+    · exact absurd w2 hk
     exact h.disj i j r r' h1 h2 hne w1 w2 ha
   cover := by
     intro i r hl hw hlt
     rcases live_newTok hl with ⟨-, rfl⟩ | ⟨hl, -⟩
-    · exact absurd hk hw
+    · exact absurd hw hk
     obtain ⟨w, rw, hlw, h1, h2, h3⟩ := h.cover i r hl hw hlt
     exact ⟨w, rw, live_newTok' hlw (hb.live_lt hlw), h1, h2, h3⟩
+
+/-- A new owner or `AllocationToken`. -/
+theorem Ivl.newWhole {K : List Nat} {m : Mem} (h : Ivl m.toks) (hb : TokBase K m) {k : TK} (hk : Whole k)
+    (aid lo hi : Nat) : Ivl (Sem.newTok m k aid lo hi).1.toks :=
+  h.newOther hb (fun hp => hp.not_whole hk) aid lo hi
 
 /-- A live owner's allocation has no nonempty part. -/
 theorem TokInv.noPart_owner {K : List Nat} {m : Mem} (h : TokInv K m) {t : Nat} {r0 : TokR}
     (ht : Live m.toks t r0) (hk : r0.kind = .owner) :
-    ∀ i r, Live m.toks i r → ¬ Whole r.kind → r.aid = r0.aid → r.hi ≤ r.lo := by
+    ∀ i r, Live m.toks i r → Part r.kind → r.aid = r0.aid → r.hi ≤ r.lo := by
   intro i r hl hw ha
   apply Nat.le_of_not_lt; intro hlt
   obtain ⟨w, rw, hlw, hwk, hwa, -⟩ := h.ivl.cover i r hl hw hlt
@@ -694,9 +711,9 @@ theorem TokInv.noPart_owner {K : List Nat} {m : Mem} (h : TokInv K m) {t : Nat} 
 /-- With the `AllocationToken` and a part covering it all, the allocation has no other
 nonempty part. -/
 theorem TokInv.only_whole_range {K : List Nat} {m : Mem} (h : TokInv K m) {tw tp : Nat} {rw rp : TokR}
-    (hw : Live m.toks tw rw) (hwk : rw.kind = .atok) (hp : Live m.toks tp rp) (hpk : ¬ Whole rp.kind)
+    (hw : Live m.toks tw rw) (hwk : rw.kind = .atok) (hp : Live m.toks tp rp) (hpk : Part rp.kind)
     (ha : rp.aid = rw.aid) (hlo : rp.lo = 0) (hhi : rp.hi = rw.hi) :
-    ∀ i r, Live m.toks i r → i ≠ tp → ¬ Whole r.kind → r.aid = rw.aid → r.hi ≤ r.lo := by
+    ∀ i r, Live m.toks i r → i ≠ tp → Part r.kind → r.aid = rw.aid → r.hi ≤ r.lo := by
   intro i r hl hne hk ha'
   apply Nat.le_of_not_lt; intro hlt
   obtain ⟨w, rw', hlw, hwk', hwa, hh⟩ := h.ivl.cover i r hl hk hlt
@@ -712,7 +729,7 @@ theorem TokInv.ivl_whole_range {K : List Nat} {m : Mem} (h : TokInv K m) {tw tp 
     (hpa : rp.aid = rw.aid) (hplo : rp.lo = 0) (hphi : rp.hi = rw.hi) :
     Ivl (Sem.killTok (Sem.killTok m tw) tp).toks := by
   have hne : tw ≠ tp := fun he => by subst he; rw [hw1] at hp1; cases hp1; rw [hw3] at hp3; cases hp3
-  have hpw : ¬ Whole rp.kind := by rw [hp3]; simp [Whole]
+  have hpw : Part rp.kind := by rw [hp3]; exact part_range
   have honly := h.only_whole_range ⟨hw1, hw2⟩ hw3 ⟨hp1, hp2⟩ hpw hpa hplo hphi
   rw [killTok_comm m hne]
   refine (h.ivl.killPart (fun r e => by rw [hp1] at e; cases e; exact hpw)).killWhole (r0 := rw)
@@ -723,7 +740,7 @@ theorem TokInv.ivl_whole_range {K : List Nat} {m : Mem} (h : TokInv K m) {tw tp 
 
 /-- A nonempty live part names a live allocation. -/
 theorem TokInv.part_live {K : List Nat} {m : Mem} (h : TokInv K m) {t : Nat} {r : TokR}
-    (hl : Live m.toks t r) (hk : ¬ Whole r.kind) (hlt : r.lo < r.hi) : isLive m r.aid = true := by
+    (hl : Live m.toks t r) (hk : Part r.kind) (hlt : r.lo < r.hi) : isLive m r.aid = true := by
   obtain ⟨w, rw, hlw, hwk, hwa, -⟩ := h.ivl.cover t r hl hk hlt
   rw [← hwa]; exact h.live w rw hlw.1 hlw.2 (by rw [hwk]; exact whole_atok)
 
@@ -738,18 +755,59 @@ theorem HeapCells.freeAlloc {K : List Nat} {m : Mem} (h : HeapCells K m) (aid : 
       cases hm : m.allocs b <;> simp [hm] at hl
     exact ⟨hb, by rw [freeAlloc_allocs]; simp [hne]⟩
 
-theorem HeapCells.newAlloc_uninit {K : List Nat} {m : Mem} (h : HeapCells K m) (n : Nat) :
-    HeapCells K (Sem.newAlloc m (List.replicate n .uninit)).1 := by
+theorem HeapCells.newAlloc_plain {K : List Nat} {m : Mem} (h : HeapCells K m) {cs : List Val}
+    (hcs : Plain cs) : HeapCells K (Sem.newAlloc m cs).1 := by
   intro aid hK hl al hal v hv
   rw [newAlloc_allocs] at hal
   split at hal
-  · cases hal; exact Or.inl (List.eq_of_mem_replicate hv)
+  · cases hal; exact hcs v hv
   · rename_i hne
     exact h aid hK (by simpa [isLive, newAlloc_allocs, hne] using hl) al hal v hv
 
+/-- No live handle names `aid`. -/
+def NC (m : Mem) (aid : Nat) : Prop := ∀ t r, Live m.toks t r → r.kind = .counted → r.aid ≠ aid
+
+theorem NC.killTok {m : Mem} {aid : Nat} (h : NC m aid) (t : Nat) : NC (Sem.killTok m t) aid :=
+  fun i r hl hk => h i r (live_killTok hl).1 hk
+
+theorem NC.newTok {m : Mem} {aid : Nat} (h : NC m aid) {k : TK} (hk : k ≠ .counted) (a lo hi : Nat) :
+    NC (Sem.newTok m k a lo hi).1 aid := by
+  intro i r hl hk'
+  rcases live_newTok hl with ⟨-, rfl⟩ | ⟨hl, -⟩
+  · exact absurd hk' hk
+  · exact h i r hl hk'
+
+theorem NC.next {K : List Nat} {m : Mem} (h : TokBase K m) : NC m m.nextA :=
+  fun t r hl _ => by have := (h.aid t r hl.1 hl.2).1; omega
+
+theorem Counts.killTok {m : Mem} (h : Counts m) (t : Nat) : Counts (Sem.killTok m t) :=
+  h.of (fun i r hl => ⟨r, (live_killTok hl).1, TokEqv.refl r⟩) fun _ _ _ _ => rfl
+
+/-- A new token that is no handle, on an allocation that is not counted. -/
+theorem Counts.newTok {m : Mem} (h : Counts m) {k : TK} (hk : k ≠ .counted) {aid : Nat} (hn : NC m aid)
+    {lo hi : Nat} : Counts (Sem.newTok m k aid lo hi).1 := by
+  intro t r hl hk'
+  rcases live_newTok hl with ⟨-, rfl⟩ | ⟨hl, -⟩
+  · exact absurd hk' hk
+  obtain ⟨h1, ts, n, x, h2, h3, h4⟩ := h t r hl hk'
+  refine ⟨h1, ts, n, x, fun t' r' hl' ha => ?_, h3, h4⟩
+  rcases live_newTok hl' with ⟨-, rfl⟩ | ⟨hl', -⟩
+  · exact absurd ha.symm (hn t r hl hk')
+  · exact h2 t' r' hl' ha
+
+theorem Counts.freeAlloc {m : Mem} (h : Counts m) {aid : Nat} (hn : NC m aid) :
+    Counts (Sem.freeAlloc m aid) :=
+  h.of (fun i r hl => ⟨r, hl, TokEqv.refl r⟩) fun t r hl hk => by
+    rw [freeAlloc_allocs]; simp [hn t r hl hk]
+
+theorem Counts.newAlloc {K : List Nat} {m : Mem} (h : Counts m) (hb : TokBase K m) (cs : List Val) :
+    Counts (Sem.newAlloc m cs).1 :=
+  h.of (fun i r hl => ⟨r, hl, TokEqv.refl r⟩) fun t r hl hk => by
+    rw [newAlloc_allocs]; simp [NC.next hb t r hl hk]
+
 /-- Two live parts on one allocation that hold one index are the same token. -/
 theorem Ivl.unique_at {tk : Toks} (h : Ivl tk) {t t' : Nat} {r r' : TokR} (h1 : Live tk t r)
-    (h2 : Live tk t' r') (w1 : ¬ Whole r.kind) (w2 : ¬ Whole r'.kind) (ha : r.aid = r'.aid) {c : Nat}
+    (h2 : Live tk t' r') (w1 : Part r.kind) (w2 : Part r'.kind) (ha : r.aid = r'.aid) {c : Nat}
     (c1 : r.lo ≤ c) (c2 : c < r.hi) (c3 : r'.lo ≤ c) (c4 : c < r'.hi) : t = t' := by
   apply Classical.byContradiction; intro hne
   have := h.disj t t' r r' h1 h2 hne w1 w2 ha
@@ -758,7 +816,7 @@ theorem Ivl.unique_at {tk : Toks} (h : Ivl tk) {t t' : Nat} {r r' : TokR} (h1 : 
 /-- The cells `[lo, hi)` of `aid` are free of every live part, and lie inside its live
 `AllocationToken` when nonempty: room for a new part there. -/
 def Room (tk : Toks) (aid lo hi : Nat) : Prop :=
-  (∀ i r, Live tk i r → ¬ Whole r.kind → r.aid = aid → r.hi ≤ lo ∨ hi ≤ r.lo ∨ r.hi ≤ r.lo ∨ hi ≤ lo) ∧
+  (∀ i r, Live tk i r → Part r.kind → r.aid = aid → r.hi ≤ lo ∨ hi ≤ r.lo ∨ r.hi ≤ r.lo ∨ hi ≤ lo) ∧
   (lo < hi → ∃ w rw, Live tk w rw ∧ rw.kind = .atok ∧ rw.aid = aid ∧ hi ≤ rw.hi)
 
 theorem Room.sub {tk : Toks} {aid lo hi : Nat} (h : Room tk aid lo hi) {lo' hi' : Nat} (h1 : lo ≤ lo')
@@ -789,14 +847,14 @@ theorem Room.newTok {K : List Nat} {m : Mem} (hb : TokBase K m) {aid lo hi : Nat
     exact ⟨w, rw, live_newTok' h4 (hb.live_lt h4), h5, h6, h7⟩
 
 /-- A new part in room. -/
-theorem Ivl.newPart' {K : List Nat} {m : Mem} (h : Ivl m.toks) (hb : TokBase K m) {k : TK} (hk : ¬ Whole k)
+theorem Ivl.newPart' {K : List Nat} {m : Mem} (h : Ivl m.toks) (hb : TokBase K m) {k : TK} (hk : Part k)
     {aid lo hi : Nat} (hle : lo ≤ hi) (hr : Room m.toks aid lo hi)
     (hpt : k = .pt → lo < hi := by intro h; cases h <;> omega) : Ivl (Sem.newTok m k aid lo hi).1.toks :=
   h.newPart hb hk hle hr.1 hr.2 hpt
 
 /-- A live part's cells are room once it and other tokens that are not `AllocationToken`s are gone. -/
 theorem TokInv.room {K : List Nat} {m : Mem} (h : TokInv K m) {tp : Nat} {rp : TokR} (hp : Live m.toks tp rp)
-    (hpw : ¬ Whole rp.kind) {tk : Toks} (hsub : ∀ i r, Live tk i r → Live m.toks i r ∧ i ≠ tp)
+    (hpw : Part rp.kind) {tk : Toks} (hsub : ∀ i r, Live tk i r → Live m.toks i r ∧ i ≠ tp)
     (hsup : ∀ w rw, Live m.toks w rw → rw.kind = .atok → Live tk w rw) : Room tk rp.aid rp.lo rp.hi := by
   refine ⟨fun i r hl hk ha => ?_, fun hlt => ?_⟩
   · obtain ⟨hl, hne⟩ := hsub i r hl
@@ -805,8 +863,8 @@ theorem TokInv.room {K : List Nat} {m : Mem} (h : TokInv K m) {tp : Nat} {rp : T
     exact ⟨w, rw, hsup w rw h4 h5, h5, h6, h7⟩
 
 theorem live_killTok_atok {m : Mem} {t w : Nat} {rw : TokR} (hl : Live m.toks w rw) (hk : rw.kind = .atok)
-    (ht : ∀ r, m.toks t = some r → ¬ Whole r.kind) : Live (Sem.killTok m t).toks w rw :=
-  live_killTok' hl fun he => ht rw (he ▸ hl.1) (by rw [hk]; exact whole_atok)
+    (ht : ∀ r, m.toks t = some r → Part r.kind) : Live (Sem.killTok m t).toks w rw :=
+  live_killTok' hl fun he => (ht rw (he ▸ hl.1)).not_whole (by rw [hk]; exact whole_atok)
 
 section
 variable {K : List Nat} {m : Mem} {vs : List Val} (h : TokInv K m) (hlt : ∀ a ∈ K, a < m.nextA)
@@ -820,12 +878,14 @@ theorem step_alloc (hargs : All2 (ArgOK m.toks) (builtinSig .alloc).params vs) :
   split
   · exact Safe.contract
   · have h1 := h.newAlloc hlt (List.replicate n.toNat .uninit)
-    have hs := (TokStep.newAlloc hlt n.toNat).trans
+    have hs := (TokStep.newAlloc hlt (Plain.uninits n.toNat)).trans
       (TokStep.newTok h1 .owner m.nextA 0 n.toNat)
     have hK : m.nextA ∉ K := fun hin => by have := hlt _ hin; omega
     refine ⟨hs, ⟨h1.newTok (by simp) hK fun _ => ⟨by simp [isLive, newAlloc_allocs], ?_⟩,
       Ivl.newWhole (m := (Sem.newAlloc m _).1) h.ivl h1 whole_owner _ _ _,
-      (h.heap.newAlloc_uninit n.toNat).toks_eq rfl⟩,
+      (h.heap.newAlloc_plain (Plain.uninits n.toNat)).toks_eq rfl,
+      (h.counts.newAlloc h.toTokBase _).newTok (k := .owner) (aid := m.nextA) (by simp)
+        (show NC (Sem.newAlloc m _).1 m.nextA from NC.next h.toTokBase)⟩,
       Flight.fresh h hs (by simp [Val.toks]) (by simp [Val.toks]), ResOK.tok (tokVal_new _ _ _ _ _)⟩
     intro i r hr ha' _ he
     have := (h.aid i r hr ha').1
@@ -841,7 +901,8 @@ theorem step_free (hargs : All2 (ArgOK m.toks) (builtinSig .free).params vs) :
   exact ⟨(TokStep.killTok (hfl.2 t (by simp [Val.toks]))).trans (TokStep.freeAlloc hK),
     ⟨(h.killTok t (hfl.2 t (by simp [Val.toks]))).freeAlloc hK (h.killTok_whole hr ha hw),
       h.ivl.killWhole hr (h.noPart_owner ⟨hr, ha⟩ hk),
-      (h.heap.toks_eq (m' := Sem.killTok m t) rfl).freeAlloc r.aid⟩, Flight.nil, ResOK.int 0⟩
+      (h.heap.toks_eq (m' := Sem.killTok m t) rfl).freeAlloc r.aid,
+      (h.counts.killTok t).freeAlloc (NC.killTok (h.counts.ne ⟨hr, ha⟩ (by rw [hk]; simp)) t)⟩, Flight.nil, ResOK.int 0⟩
 
 theorem step_intoParts (hargs : All2 (ArgOK m.toks) (builtinSig .intoParts).params vs) :
     Safe (builtinStep m .intoParts vs) (BPost K m (builtinSig .intoParts).result) := by
@@ -849,6 +910,7 @@ theorem step_intoParts (hargs : All2 (ArgOK m.toks) (builtinSig .intoParts).para
   have hw : Whole r.kind := by rw [hk]; exact whole_owner
   simp only [builtinStep, asTok, getTok_ok hr ha hk, res_bind_ok]
   obtain ⟨hA, hK⟩ := h.aid t r hr ha
+  have hnc : NC m r.aid := h.counts.ne ⟨hr, ha⟩ (by rw [hk]; simp)
   have h1 := h.killTok t (hfl.2 t (by simp [Val.toks]))
   have h2 := h1.newTok (k := .atok) (lo := 0) (hi := r.hi) hA hK fun _ => ⟨h.live t r hr ha hw, h.killTok_whole hr ha hw⟩
   have h3 := h2.newPart not_whole_range' hA hK 0 r.hi
@@ -857,15 +919,16 @@ theorem step_intoParts (hargs : All2 (ArgOK m.toks) (builtinSig .intoParts).para
   have hv1 := h.ivl.killWhole hr (h.noPart_owner ⟨hr, ha⟩ hk)
   have hv2 := hv1.newWhole h1 (k := .atok) whole_atok r.aid 0 r.hi
   have hv3 : Ivl (Sem.newTok (Sem.newTok (Sem.killTok m t) .atok r.aid 0 r.hi).1 .range r.aid 0 r.hi).1.toks := by
-    refine hv2.newPart h2 not_whole_range' (Nat.zero_le _) ?_ ?_ (fun h => by cases h)
+    refine hv2.newPart h2 part_range (Nat.zero_le _) ?_ ?_ (fun h => by cases h)
     · intro i r' hl hw' ha'
       rcases live_newTok hl with ⟨-, rfl⟩ | ⟨hl, -⟩
-      · exact absurd whole_atok hw'
+      · exact absurd whole_atok hw'.not_whole
       have := h.noPart_owner ⟨hr, ha⟩ hk i r' (live_killTok hl).1 hw' ha'
       omega
     · intro _
       exact ⟨_, _, ⟨newTok_new _ _ _ _ _, rfl⟩, rfl, rfl, Nat.le_refl _⟩
-  refine ⟨hs, ⟨h3, hv3, h.heap.toks_eq rfl⟩, Flight.fresh h hs (by simp [Val.toks]) (by simp [Val.toks]), ?_⟩
+  refine ⟨hs, ⟨h3, hv3, h.heap.toks_eq rfl,
+      ((h.counts.killTok t).newTok (by simp) (hnc.killTok t)).newTok (by simp) ((hnc.killTok t).newTok (by simp) _ _ _)⟩, Flight.fresh h hs (by simp [Val.toks]) (by simp [Val.toks]), ?_⟩
   refine ResOK.record (fields := [.base .raw, .base .atok, .base .range])
     (fun adts hb => by simp only [builtinAdtsOK, Bool.and_eq_true] at hb; exact hb.1.1) ?_
   exact .cons ⟨_, rfl, _, rfl⟩ (.cons ⟨_, rfl, (tokVal_new _ _ _ _ _).newTok (by simp) _ _ _⟩
@@ -891,7 +954,9 @@ theorem step_fromParts (hargs : All2 (ArgOK m.toks) (builtinSig .fromParts).para
     have hs := ((TokStep.killTok (hfl.2 tw (by simp [Val.toks]))).trans
       (TokStep.killTok (m := Sem.killTok m tw) (hfl.2 tp (by simp [Val.toks])))).trans
       (TokStep.newTok h1 .owner rw.aid 0 rw.hi)
-    exact ⟨hs, ⟨h2, hv1.newWhole h1 whole_owner _ _ _, h.heap.toks_eq rfl⟩, Flight.fresh h hs (by simp [Val.toks]) (by simp [Val.toks]),
+    exact ⟨hs, ⟨h2, hv1.newWhole h1 whole_owner _ _ _, h.heap.toks_eq rfl,
+      ((h.counts.killTok tw).killTok tp).newTok (by simp)
+        ((NC.killTok (h.counts.ne ⟨hw1, hw2⟩ (by rw [hw3]; simp)) tw).killTok tp)⟩, Flight.fresh h hs (by simp [Val.toks]) (by simp [Val.toks]),
       ResOK.tok (tokVal_new _ _ _ _ _)⟩
 
 theorem step_release (hargs : All2 (ArgOK m.toks) (builtinSig .release).params vs) :
@@ -917,7 +982,9 @@ theorem step_release (hargs : All2 (ArgOK m.toks) (builtinSig .release).params v
     have hfin : BPost K m (builtinSig .release).result
         (Sem.freeAlloc (Sem.killTok (Sem.killTok m tw) tp) rw.aid, .lf (.int 0)) :=
       ⟨hs, ⟨h1.freeAlloc hK hnw, hv1,
-        (h.heap.toks_eq (m' := Sem.killTok (Sem.killTok m tw) tp) rfl).freeAlloc rw.aid⟩, Flight.nil, ResOK.int 0⟩
+        (h.heap.toks_eq (m' := Sem.killTok (Sem.killTok m tw) tp) rfl).freeAlloc rw.aid,
+        ((h.counts.killTok tw).killTok tp).freeAlloc
+          ((NC.killTok (h.counts.ne ⟨hw1, hw2⟩ (by rw [hw3]; simp)) tw).killTok tp)⟩, Flight.nil, ResOK.int 0⟩
     split <;> (split <;> first | exact Safe.contract | exact hfin)
 
 theorem step_split (hargs : All2 (ArgOK m.toks) (builtinSig .split).params vs) :
@@ -929,21 +996,23 @@ theorem step_split (hargs : All2 (ArgOK m.toks) (builtinSig .split).params vs) :
   · rename_i hc
     have hmid : rp.lo + n.toNat ≤ rp.hi := by simp at hc; omega
     obtain ⟨hA, hK⟩ := h.aid tp rp hp1 hp2
-    have hpw : ¬ Whole rp.kind := by rw [hp3]; exact not_whole_range'
-    have hkp : ∀ r, m.toks tp = some r → ¬ Whole r.kind := fun r e => by rw [hp1] at e; cases e; exact hpw
+    have hnc : NC m rp.aid := h.counts.ne ⟨hp1, hp2⟩ (by rw [hp3]; simp)
+    have hpw : Part rp.kind := by rw [hp3]; exact part_range
+    have hkp : ∀ r, m.toks tp = some r → Part r.kind := fun r e => by rw [hp1] at e; cases e; exact hpw
     have h1 := h.killTok tp (hfl.2 tp (by simp [Val.toks]))
     have h2 := h1.newPart not_whole_range' hA hK rp.lo (rp.lo + n.toNat)
     have h3 := h2.newPart not_whole_range' hA hK (rp.lo + n.toNat) rp.hi
     have hr : Room (Sem.killTok m tp).toks rp.aid rp.lo rp.hi :=
       h.room ⟨hp1, hp2⟩ hpw (fun i r hl => live_killTok hl) fun w rw hl hk => live_killTok_atok hl hk hkp
-    have hv := (h.ivl.killPart hkp).newPart' h1 not_whole_range' (Nat.le_add_right _ _)
+    have hv := (h.ivl.killPart hkp).newPart' h1 part_range (Nat.le_add_right _ _)
       (hr.sub (Nat.le_refl _) (Nat.le_add_right _ _) hmid)
-    have hv' := hv.newPart' h2 not_whole_range' hmid
+    have hv' := hv.newPart' h2 part_range hmid
       ((hr.sub (Nat.le_add_right _ _) hmid (Nat.le_refl _)).newTok h1 fun _ => Or.inl (Nat.le_refl _))
     have hs := (TokStep.killTok (hfl.2 tp (by simp [Val.toks]))).trans
       ((TokStep.newTok h1 .range rp.aid rp.lo (rp.lo + n.toNat)).trans
         (TokStep.newTok h2 .range rp.aid (rp.lo + n.toNat) rp.hi))
-    refine ⟨hs, ⟨h3, hv', h.heap.toks_eq rfl⟩, Flight.fresh h hs (by simp [Val.toks]) (by simp [Val.toks]), ?_⟩
+    refine ⟨hs, ⟨h3, hv', h.heap.toks_eq rfl,
+      ((h.counts.killTok tp).newTok (by simp) (hnc.killTok tp)).newTok (by simp) ((hnc.killTok tp).newTok (by simp) _ _ _)⟩, Flight.fresh h hs (by simp [Val.toks]) (by simp [Val.toks]), ?_⟩
     refine ResOK.record (fields := [.base .range, .base .range])
       (fun adts hb => by simp only [builtinAdtsOK, Bool.and_eq_true] at hb; exact hb.1.2) ?_
     exact .cons ⟨_, rfl, (tokVal_new _ _ _ _ _).newTok (by simp) _ _ _⟩ (.cons ⟨_, rfl, tokVal_new _ _ _ _ _⟩ .nil)
@@ -959,11 +1028,11 @@ theorem step_join (hargs : All2 (ArgOK m.toks) (builtinSig .join).params vs) :
     simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.and_eq_true, beq_iff_eq] at hc
     obtain ⟨hac, hadj⟩ := hc
     obtain ⟨hA, hK⟩ := h.aid ta ra ha1 ha2
-    have haw : ¬ Whole ra.kind := by rw [ha3]; exact not_whole_range'
-    have hcw : ¬ Whole rc.kind := by rw [hc3]; exact not_whole_range'
-    have hka : ∀ r, m.toks ta = some r → ¬ Whole r.kind := fun r e => by rw [ha1] at e; cases e; exact haw
-    have hkc : ∀ r, m.toks tc = some r → ¬ Whole r.kind := fun r e => by rw [hc1] at e; cases e; exact hcw
-    have hkc' : ∀ r, (Sem.killTok m ta).toks tc = some r → ¬ Whole r.kind := fun r e => by
+    have haw : Part ra.kind := by rw [ha3]; exact part_range
+    have hcw : Part rc.kind := by rw [hc3]; exact part_range
+    have hka : ∀ r, m.toks ta = some r → Part r.kind := fun r e => by rw [ha1] at e; cases e; exact haw
+    have hkc : ∀ r, m.toks tc = some r → Part r.kind := fun r e => by rw [hc1] at e; cases e; exact hcw
+    have hkc' : ∀ r, (Sem.killTok m ta).toks tc = some r → Part r.kind := fun r e => by
       obtain ⟨r0, e0, hk0, -⟩ := killTok_some e; rw [hk0]; exact hkc r0 e0
     have hsub : ∀ i r, Live (Sem.killTok (Sem.killTok m ta) tc).toks i r → Live m.toks i r ∧ i ≠ ta ∧ i ≠ tc :=
       fun i r hl => ⟨(live_killTok (live_killTok hl).1).1, (live_killTok (live_killTok hl).1).2, (live_killTok hl).2⟩
@@ -974,13 +1043,15 @@ theorem step_join (hargs : All2 (ArgOK m.toks) (builtinSig .join).params vs) :
     have hla := h.ivl.le ta ra ⟨ha1, ha2⟩ haw
     have hlc := h.ivl.le tc rc ⟨hc1, hc2⟩ hcw
     rw [← hac, ← hadj] at hrc
-    have hv := ((h.ivl.killPart hka).killPart hkc').newPart' ((h.killTok ta (hfl.2 ta (by simp [Val.toks]))).killTok tc (hfl.2 tc (by simp [Val.toks]))) not_whole_range'
+    have hv := ((h.ivl.killPart hka).killPart hkc').newPart' ((h.killTok ta (hfl.2 ta (by simp [Val.toks]))).killTok tc (hfl.2 tc (by simp [Val.toks]))) part_range
       (k := .range) (by omega) (hra.join hrc hla (by omega))
     have h1 := (h.killTok ta (hfl.2 ta (by simp [Val.toks]))).killTok tc (hfl.2 tc (by simp [Val.toks]))
     have hs := ((TokStep.killTok (hfl.2 ta (by simp [Val.toks]))).trans
       (TokStep.killTok (m := Sem.killTok m ta) (hfl.2 tc (by simp [Val.toks])))).trans
       (TokStep.newTok h1 .range ra.aid ra.lo rc.hi)
-    exact ⟨hs, ⟨h1.newPart not_whole_range' hA hK _ _, hv, h.heap.toks_eq rfl⟩, Flight.fresh h hs (by simp [Val.toks]) (by simp [Val.toks]),
+    exact ⟨hs, ⟨h1.newPart not_whole_range' hA hK _ _, hv, h.heap.toks_eq rfl,
+      ((h.counts.killTok ta).killTok tc).newTok (by simp)
+        ((NC.killTok (h.counts.ne ⟨ha1, ha2⟩ (by rw [ha3]; simp)) ta).killTok tc)⟩, Flight.fresh h hs (by simp [Val.toks]) (by simp [Val.toks]),
       ResOK.tok (tokVal_new _ _ _ _ _)⟩
 
 theorem step_cell (hargs : All2 (ArgOK m.toks) (builtinSig .cell).params vs) :
@@ -992,27 +1063,31 @@ theorem step_cell (hargs : All2 (ArgOK m.toks) (builtinSig .cell).params vs) :
   · rename_i hc
     have hmid : rp.lo + n.toNat + 1 ≤ rp.hi := by simp at hc; omega
     obtain ⟨hA, hK⟩ := h.aid tp rp hp1 hp2
+    have hnc : NC m rp.aid := h.counts.ne ⟨hp1, hp2⟩ (by rw [hp3]; simp)
     have hpt : ¬ Whole .pt := by simp [Whole]
-    have hpw : ¬ Whole rp.kind := by rw [hp3]; exact not_whole_range'
-    have hkp : ∀ r, m.toks tp = some r → ¬ Whole r.kind := fun r e => by rw [hp1] at e; cases e; exact hpw
+    have hpw : Part rp.kind := by rw [hp3]; exact part_range
+    have hkp : ∀ r, m.toks tp = some r → Part r.kind := fun r e => by rw [hp1] at e; cases e; exact hpw
     have hr : Room (Sem.killTok m tp).toks rp.aid rp.lo rp.hi :=
       h.room ⟨hp1, hp2⟩ hpw (fun i r hl => live_killTok hl) fun w rw hl hk => live_killTok_atok hl hk hkp
     have h1 := h.killTok tp (hfl.2 tp (by simp [Val.toks]))
     have h2 := h1.newPart not_whole_range' hA hK rp.lo (rp.lo + n.toNat)
     have h3 := h2.newPart hpt hA hK (rp.lo + n.toNat) (rp.lo + n.toNat + 1)
     have h4 := h3.newPart not_whole_range' hA hK (rp.lo + n.toNat + 1) rp.hi
-    have hv1 := (h.ivl.killPart hkp).newPart' h1 not_whole_range' (Nat.le_add_right _ _)
+    have hv1 := (h.ivl.killPart hkp).newPart' h1 part_range (Nat.le_add_right _ _)
       (hr.sub (Nat.le_refl _) (Nat.le_add_right _ _) (Nat.le_trans (Nat.le_succ _) hmid))
-    have hv2 := hv1.newPart' h2 hpt (Nat.le_add_right _ _)
+    have hv2 := hv1.newPart' h2 part_pt (Nat.le_add_right _ _)
       ((hr.sub (Nat.le_add_right _ _) (Nat.le_add_right _ _) hmid).newTok h1 fun _ => Or.inl (Nat.le_refl _))
-    have hv3 := hv2.newPart' h3 not_whole_range' hmid
+    have hv3 := hv2.newPart' h3 part_range hmid
       (((hr.sub (by omega) hmid (Nat.le_refl _)).newTok h1 fun _ => Or.inl (by omega)).newTok h2
         fun _ => Or.inl (Nat.le_refl _))
     have hs := (TokStep.killTok (hfl.2 tp (by simp [Val.toks]))).trans
       ((TokStep.newTok h1 .range rp.aid rp.lo (rp.lo + n.toNat)).trans
         ((TokStep.newTok h2 .pt rp.aid (rp.lo + n.toNat) (rp.lo + n.toNat + 1)).trans
         (TokStep.newTok h3 .range rp.aid (rp.lo + n.toNat + 1) rp.hi)))
-    refine ⟨hs, ⟨h4, hv3, h.heap.toks_eq rfl⟩, Flight.fresh h hs (by simp [Val.toks]; omega) (by simp [Val.toks]; omega), ?_⟩
+    refine ⟨hs, ⟨h4, hv3, h.heap.toks_eq rfl,
+      (((h.counts.killTok tp).newTok (by simp) (hnc.killTok tp)).newTok (by simp)
+        ((hnc.killTok tp).newTok (by simp) _ _ _)).newTok (by simp)
+        (((hnc.killTok tp).newTok (by simp) _ _ _).newTok (by simp) _ _ _)⟩, Flight.fresh h hs (by simp [Val.toks]; omega) (by simp [Val.toks]; omega), ?_⟩
     refine ResOK.record (fields := [.base .range, .base .pt, .base .range])
       (fun adts hb => by simp only [builtinAdtsOK, Bool.and_eq_true] at hb; exact hb.2) ?_
     exact .cons ⟨_, rfl, ((tokVal_new _ _ _ _ _).newTok (by simp) _ _ _).newTok (by simp; omega) _ _ _⟩
@@ -1030,13 +1105,13 @@ theorem step_unsplit (hargs : All2 (ArgOK m.toks) (builtinSig .unsplit).params v
     simp only [Bool.not_eq_true', Bool.not_eq_false, Bool.and_eq_true, beq_iff_eq] at hcon
     obtain ⟨⟨⟨hlc, hch⟩, hadj1⟩, hadj2⟩ := hcon
     obtain ⟨hA, hK⟩ := h.aid tl rl hl1 hl2
-    have hlw : ¬ Whole rl.kind := by rw [hl3]; exact not_whole_range'
-    have hcw : ¬ Whole rc.kind := by rw [hc3]; exact not_whole_pt
-    have hhw : ¬ Whole rh.kind := by rw [hh3]; exact not_whole_range'
-    have hkl : ∀ r, m.toks tl = some r → ¬ Whole r.kind := fun r e => by rw [hl1] at e; cases e; exact hlw
-    have hkc : ∀ r, (Sem.killTok m tl).toks tc = some r → ¬ Whole r.kind := fun r e => by
+    have hlw : Part rl.kind := by rw [hl3]; exact part_range
+    have hcw : Part rc.kind := by rw [hc3]; exact part_pt
+    have hhw : Part rh.kind := by rw [hh3]; exact part_range
+    have hkl : ∀ r, m.toks tl = some r → Part r.kind := fun r e => by rw [hl1] at e; cases e; exact hlw
+    have hkc : ∀ r, (Sem.killTok m tl).toks tc = some r → Part r.kind := fun r e => by
       obtain ⟨r0, e0, hk0, -⟩ := killTok_some e; rw [hk0]; rw [hc1] at e0; cases e0; exact hcw
-    have hkh : ∀ r, (Sem.killTok (Sem.killTok m tl) tc).toks th = some r → ¬ Whole r.kind := fun r e => by
+    have hkh : ∀ r, (Sem.killTok (Sem.killTok m tl) tc).toks th = some r → Part r.kind := fun r e => by
       obtain ⟨r0, e0, hk0, -⟩ := killTok_some e
       obtain ⟨r1, e1, hk1, -⟩ := killTok_some e0
       rw [hk0, hk1]; rw [hh1] at e1; cases e1; exact hhw
@@ -1058,19 +1133,50 @@ theorem step_unsplit (hargs : All2 (ArgOK m.toks) (builtinSig .unsplit).params v
     rw [← hlc, ← hadj1] at hrc
     rw [← hch, ← hlc, ← hadj2] at hrh
     have hv := (((h.ivl.killPart hkl).killPart hkc).killPart hkh).newPart'
-      (((h.killTok tl (hfl.2 tl (by simp [Val.toks]))).killTok tc (hfl.2 tc (by simp [Val.toks]))).killTok th (hfl.2 th (by simp [Val.toks]))) not_whole_range' (k := .range) (by omega)
+      (((h.killTok tl (hfl.2 tl (by simp [Val.toks]))).killTok tc (hfl.2 tc (by simp [Val.toks]))).killTok th (hfl.2 th (by simp [Val.toks]))) part_range (k := .range) (by omega)
       ((hrl.join hrc e1 (by omega)).join hrh (by omega) (by omega))
     have h1 := ((h.killTok tl (hfl.2 tl (by simp [Val.toks]))).killTok tc (hfl.2 tc (by simp [Val.toks]))).killTok th (hfl.2 th (by simp [Val.toks]))
     have hs := (((TokStep.killTok (hfl.2 tl (by simp [Val.toks]))).trans
       (TokStep.killTok (m := Sem.killTok m tl) (hfl.2 tc (by simp [Val.toks])))).trans
       (TokStep.killTok (m := Sem.killTok (Sem.killTok m tl) tc) (hfl.2 th (by simp [Val.toks])))).trans
       (TokStep.newTok h1 .range rl.aid rl.lo rh.hi)
-    exact ⟨hs, ⟨h1.newPart not_whole_range' hA hK _ _, hv, h.heap.toks_eq rfl⟩, Flight.fresh h hs (by simp [Val.toks]) (by simp [Val.toks]),
+    exact ⟨hs, ⟨h1.newPart not_whole_range' hA hK _ _, hv, h.heap.toks_eq rfl,
+      (((h.counts.killTok tl).killTok tc).killTok th).newTok (by simp)
+        (((NC.killTok (h.counts.ne ⟨hl1, hl2⟩ (by rw [hl3]; simp)) tl).killTok tc).killTok th)⟩, Flight.fresh h hs (by simp [Val.toks]) (by simp [Val.toks]),
       ResOK.tok (tokVal_new _ _ _ _ _)⟩
+
+theorem step_counted (hargs : All2 (ArgOK m.toks) (builtinSig .counted).params vs) :
+    Safe (builtinStep m .counted vs) (BPost K m (builtinSig .counted).result) := by
+  obtain ⟨v, rfl, lv, rfl, x, rfl⟩ := All2_one hargs
+  simp only [builtinStep, asInt, res_bind_ok]
+  have hcs : Plain [.lf (.int 1), .lf (.int x)] := by
+    intro v hv; simp at hv; rcases hv with rfl | rfl <;> exact Or.inr ⟨_, rfl⟩
+  have h1 := h.newAlloc hlt [.lf (.int 1), .lf (.int x)]
+  have hs := (TokStep.newAlloc hlt hcs).trans (TokStep.newTok h1 .counted m.nextA 1 2)
+  have hK : m.nextA ∉ K := fun hin => by have := hlt _ hin; omega
+  have hnp : ¬ Part .counted := by simp [Part]
+  refine ⟨hs, ⟨h1.newTok (by simp) hK fun w => by simp [Whole] at w,
+    Ivl.newOther (m := (Sem.newAlloc m _).1) h.ivl h1 hnp _ _ _,
+    (h.heap.newAlloc_plain hcs).toks_eq rfl, ?_⟩,
+    Flight.fresh h hs (by simp [Val.toks]) (by simp [Val.toks]), ResOK.tok (tokVal_new _ _ _ _ _)⟩
+  have hold : ∀ t r, Live m.toks t r → r.aid ≠ m.nextA := fun t r hl => by
+    have := (h.aid t r hl.1 hl.2).1; omega
+  have hc := h.counts.newAlloc h.toTokBase [.lf (.int 1), .lf (.int x)]
+  intro t r hl hk
+  rcases live_newTok hl with ⟨rfl, rfl⟩ | ⟨hl, -⟩
+  · refine ⟨rfl, [m.nextT], 1, x, fun t' r' hl' ha => ?_, by simp, by simp [newAlloc_allocs]⟩
+    rcases live_newTok hl' with ⟨rfl, rfl⟩ | ⟨hl', -⟩
+    · exact ⟨rfl, by simp⟩
+    · exact absurd ha (hold t' r' hl')
+  · obtain ⟨e1, ts, n, y, e2, e3, e4⟩ := hc t r hl hk
+    refine ⟨e1, ts, n, y, fun t' r' hl' ha => ?_, e3, e4⟩
+    rcases live_newTok hl' with ⟨rfl, rfl⟩ | ⟨hl', -⟩
+    · exact absurd ha.symm (hold t r hl)
+    · exact e2 t' r' hl' ha
 
 /-- The token operations that do not reach a heap cell. -/
 def tokOp : Builtin → Bool
-  | .borrow | .borrowMut | .init | .take => false
+  | .borrow | .borrowMut | .init | .take | .share | .get | .finish => false
   | _ => true
 
 /-- A token operation that does not reach a heap cell, on arguments in flight, runs without a
@@ -1088,7 +1194,8 @@ theorem builtin_sound {b : Builtin} (hb : tokOp b = true)
   | join => exact step_join h hlt hfl hargs
   | cell => exact step_cell h hlt hfl hargs
   | unsplit => exact step_unsplit h hlt hfl hargs
-  | borrow | borrowMut | init | take => simp [tokOp] at hb
+  | counted => exact step_counted h hlt hfl hargs
+  | borrow | borrowMut | init | take | share | get | finish => simp [tokOp] at hb
 
 end
 

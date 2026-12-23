@@ -1334,6 +1334,7 @@ theorem write_deref_sound {P n after st st' m p o}
         Nat.lt_of_not_le fun h => by
           have := hM1.allocs_fresh _ h; simp [isLive, this] at hlive0
       have htok : TokInv (allLa fr stk) M3 := hI3.tok.setCell_heap hnK hfa hs (Or.inr ⟨n, rfl⟩)
+        (fun t r hl hk => hadr ▸ mut_uncounted hI2 h0 hk0 hch0 (by rw [hadr]; exact hnK) t r hl hk)
       have hhi : HeapInv M3 :=
         hI2.hinv.write_int (deact_revoke _ _ _ _) rfl rfl hI2.tok.heap hnK hfa hs
       obtain ⟨al, old, nv, hal3, hold, hM3, -⟩ := setCell_some hs

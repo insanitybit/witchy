@@ -52,6 +52,10 @@ generic code arrives monomorphised, and closures arrive as records with a call.
   `split`, `join`, `cell` (split one `PointsTo` out of a range), `unsplit`, `init`,
   `take`, `borrow` and `borrow_mut`. `borrow<'a>(raw, &'a pt) -> &'a int` lends the
   token: the reference it gives has the token's loan.
+- **Counted handles.** `counted` is one handle of an `Rc` of a number, an owner as the
+  tokens are. `(call counted n)` makes the first, `counted_share` makes another from a
+  loan of one, `counted_get` lends the value with the handle's loan, and `counted_end`
+  gives a handle up: the last frees the allocation and gives the value, another gives 0.
 
 Each local's type names its own lifetime variables, which stand for its loan sets. A
 function's signature names its lifetime parameters and `outlives` bounds.
@@ -215,12 +219,17 @@ running frame and one for each suspended frame:
   live allocation (`part_live`). A live allocation off the frames' storage (the heap)
   holds only numbers and uninitialized cells (`HeapCells`). Both are part of `TokInv`
   and hold across every token operation.
+- A live handle names the second cell of a live allocation of two numbers, the count and
+  the value. Every live token of that allocation is a handle, and there are no more of
+  them than the count (`Counts`). So the handle that finds the count at one is the last,
+  and nothing names what it frees. The proof needs only this side: that the count is never
+  too large, which would be a leak, is not proved. `Counted.lean` has the three operations.
 - A token in a frame's cell is alive (`HomeOK`), so `borrow`, `borrow_mut`, `init` and
   `take` find the token their reference names. A loan may have a child on another
   allocation (a heap edge, which `borrow` and `borrow_mut` take through the token's loan)
   when its own chain stays inside its parents (`Pure`), so a chain crosses at most one
-  heap edge. A valid heap edge's parent holds a live `PointsTo` naming the child's cell,
-  which holds a number (`HeapInv`), and the child is on no frame's storage (`HeapAid`).
+  heap edge. A valid heap edge's parent holds a live `PointsTo`, or for a shared
+  edge a counted handle (`EdgeTok`), naming the child's cell, which holds a number (`HeapInv`), and the child is on no frame's storage (`HeapAid`).
   A `&mut` loan with a valid heap edge below it has no other valid descendant on its own
   target (`LoanTree.heap`), and a held `&mut` loan has no heap edge below it
   (`RefInv.heap`): `borrow_mut` consumes the reference it takes its edge through.

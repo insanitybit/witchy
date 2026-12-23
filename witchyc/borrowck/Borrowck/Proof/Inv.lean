@@ -87,6 +87,7 @@ def BShape : Base → LV → Prop
   | .range, v => ∃ t, v = .tok t
   | .atok, v => ∃ t, v = .tok t
   | .alloc, v => ∃ t, v = .tok t
+  | .counted, v => ∃ t, v = .tok t
 
 /-- A field value of a pointee: a leaf of the field's base type, or a reference for a
 reference field. -/
@@ -222,6 +223,7 @@ def BaseVal (tk : Toks) : Base → LV → Prop
   | .range, v => TokVal tk .range v
   | .atok, v => TokVal tk .atok v
   | .alloc, v => TokVal tk .owner v
+  | .counted, v => TokVal tk .counted v
 
 theorem BaseVal.shape {tk : Toks} {b : Base} {v : LV} (h : BaseVal tk b v) : BShape b v := by
   cases b <;> simp only [BaseVal, TokVal] at h
@@ -555,6 +557,9 @@ def InCells (K : List Nat) (m : Mem) (t : Nat) : Prop :=
 /-- An owner or an `AllocationToken`: the permission for the allocation as a whole. -/
 def Whole (k : TK) : Prop := k = .owner ∨ k = .atok
 
+/-- A `PointsTo` or `PointsToRange` token: the permission for a run of cells. -/
+def Part (k : TK) : Prop := k = .pt ∨ k = .range
+
 /-- The token table against the storage `K` of every frame: a token in a cell of `K` is homed
 there (so two locals never hold one token); tokens beyond `nextT` are unused; a live token's
 allocation is not frame storage, and when the token is an owner or an `AllocationToken`, the
@@ -575,10 +580,10 @@ ordered, two on one allocation are disjoint or one is empty, and a nonempty one 
 the allocation's live `AllocationToken`. So a live owner excludes nonempty parts, and a
 nonempty part names a live allocation. -/
 structure Ivl (tk : Toks) : Prop where
-  le : ∀ t r, Live tk t r → ¬ Whole r.kind → r.lo ≤ r.hi
-  disj : ∀ t t' r r', Live tk t r → Live tk t' r' → t ≠ t' → ¬ Whole r.kind → ¬ Whole r'.kind →
+  le : ∀ t r, Live tk t r → Part r.kind → r.lo ≤ r.hi
+  disj : ∀ t t' r r', Live tk t r → Live tk t' r' → t ≠ t' → Part r.kind → Part r'.kind →
     r.aid = r'.aid → r.hi ≤ r'.lo ∨ r'.hi ≤ r.lo ∨ r.hi ≤ r.lo ∨ r'.hi ≤ r'.lo
-  cover : ∀ t r, Live tk t r → ¬ Whole r.kind → r.lo < r.hi →
+  cover : ∀ t r, Live tk t r → Part r.kind → r.lo < r.hi →
     ∃ w rw, Live tk w rw ∧ rw.kind = .atok ∧ rw.aid = r.aid ∧ r.hi ≤ rw.hi
   /-- A `PointsTo` token names one cell. -/
   pt : ∀ t r, Live tk t r → r.kind = .pt → r.lo < r.hi
@@ -589,21 +594,35 @@ def HeapCells (K : List Nat) (m : Mem) : Prop :=
   ∀ aid, aid ∉ K → isLive m aid = true → ∀ al, m.allocs aid = some al →
     ∀ v ∈ al.cells, v = .uninit ∨ ∃ n, v = .lf (.int n)
 
-/-- The token invariant: the table against the storage, the parts' intervals, and the heap's
-cells. -/
+/-- A live handle of a counted allocation names the second cell of a live allocation of two
+numbers, the count and the value. Every live token of that allocation is a handle, and they are
+no more than the count: so the allocation is not freed while one is left. The count is exact
+except inside an operation, but safety needs only this side. -/
+def Counts (m : Mem) : Prop :=
+  ∀ t r, Live m.toks t r → r.kind = .counted → r.lo = 1 ∧ ∃ (ts : List Nat) (n x : Int),
+    (∀ t' r', Live m.toks t' r' → r'.aid = r.aid → r'.kind = .counted ∧ t' ∈ ts) ∧
+    (ts.length : Int) ≤ n ∧ m.allocs r.aid = some { live := true, cells := [.lf (.int n), .lf (.int x)] }
+
+/-- The token invariant: the table against the storage, the parts' intervals, the heap's cells,
+and the counts. -/
 structure TokInv (K : List Nat) (m : Mem) : Prop extends TokBase K m where
   ivl : Ivl m.toks
   heap : HeapCells K m
+  counts : Counts m
 
 /-- Tokens in flight (in values being moved): distinct, and in no cell of `K`. -/
 def Flight (K : List Nat) (m : Mem) (ts : List Nat) : Prop := ts.Nodup ∧ ∀ t ∈ ts, ¬ InCells K m t
 
+/-- The tokens a heap edge of kind `k` is taken through: a `PointsTo`, or a counted handle when
+the edge is shared. -/
+def EdgeTok (tk : TK) (k : RK) : Prop := tk = .pt ∨ (tk = .counted ∧ k = .shr)
+
 /-- A valid heap edge whose parent's cell is live: the parent's cell holds a live `PointsTo`
-token, the child's target is the token's cell, and that cell holds a number. -/
+token or counted handle, the child's target is the token's cell, and that cell holds a number. -/
 def HeapInv (m : Mem) : Prop :=
   ∀ d rd p rp, m.loans d = some rd → rd.parent = some p → m.loans p = some rp →
     ¬ Within rd.addr rp.addr → validLoan m d = true → isLive m rp.addr.aid = true →
-    ∃ t tr, cellAt m rp.addr = some (.lf (.tok t)) ∧ Live m.toks t tr ∧ tr.kind = .pt ∧
+    ∃ t tr, cellAt m rp.addr = some (.lf (.tok t)) ∧ Live m.toks t tr ∧ EdgeTok tr.kind rd.kind ∧
       rd.addr = { aid := tr.aid, idx := tr.lo, fld := none } ∧ ∃ n, cellAt m rd.addr = some (.lf (.int n))
 
 /-- The meanings of the lifetime parameters respect the outlives bounds: a lifetime that

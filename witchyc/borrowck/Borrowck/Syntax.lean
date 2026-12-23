@@ -30,6 +30,7 @@ inductive Base where
   | range   -- `PointsToRange<Int>`: permission for a run of cells
   | atok    -- `AllocationToken<Int>`: the allocation as a whole
   | alloc   -- `Allocation<Int>`: the owner in owner mode
+  | counted -- `Rc<Int>`: one of the handles of a counted allocation
   deriving DecidableEq, Repr, Inhabited
 
 /-- What a reference points at. -/
@@ -83,6 +84,7 @@ inductive Builtin where
   | alloc | free | intoParts | fromParts | release
   | split | join | cell | unsplit
   | borrow | borrowMut | init | take
+  | counted | share | get | finish
   deriving DecidableEq, Repr, Inhabited
 
 inductive Callee where
@@ -204,15 +206,23 @@ def builtinSig : Builtin → Sig
                result := tInt }
   | .take => { nlts := 1, params := [tBase .raw, .leaf (.ref .mut (.v 0) (.base .pt))],
                result := tInt }
+  | .counted => { nlts := 0, params := [tInt], result := tBase .counted }
+  | .share => { nlts := 1, params := [.leaf (.ref .shr (.v 0) (.base .counted))],
+                result := tBase .counted }
+  | .get => { nlts := 1, params := [.leaf (.ref .shr (.v 0) (.base .counted))],
+              result := .leaf (.ref .shr (.v 0) (.base .int)) }
+  | .finish => { nlts := 0, params := [tBase .counted], result := tInt }
 
 def Builtin.name : Builtin → String
   | .alloc => "alloc" | .free => "free" | .intoParts => "into_parts"
   | .fromParts => "from_parts" | .release => "release" | .split => "split"
   | .join => "join" | .cell => "cell" | .unsplit => "unsplit" | .borrow => "borrow"
   | .borrowMut => "borrow_mut" | .init => "init" | .take => "take"
+  | .counted => "counted" | .share => "counted_share" | .get => "counted_get"
+  | .finish => "counted_end"
 
 def allBuiltins : List Builtin :=
   [.alloc, .free, .intoParts, .fromParts, .release, .split, .join, .cell, .unsplit,
-   .borrow, .borrowMut, .init, .take]
+   .borrow, .borrowMut, .init, .take, .counted, .share, .get, .finish]
 
 end Borrowck

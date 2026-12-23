@@ -11343,5 +11343,10 @@ separate obligations.
   generic `T`, and this one would only ever travel with its pointer.
 - **Leaks:** handles that hold each other are never freed. It is safe: `T` is `'static` and
   `Discard`. A channel sent its own receiver already did this.
+- **Proof:** the Lean model has the handle of an `Rc` of a number, and its soundness theorem covers
+  making, sharing, reading and ending one: no accepted program reads a freed value or frees twice.
+  It proves that the count is never below the number of handles. That the count is never too large,
+  a leak, is not proved. An `Rc` of anything else, and the two operations' lowering, are trusted as
+  a box's are.
 - **Private for now:** `counted` is `pub sealed fn` until channels use it and are measured. The
   fixtures that make an `Rc` wait in `tests/pending/counted`.
