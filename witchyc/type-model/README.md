@@ -1449,3 +1449,45 @@ The model keeps the immutable values and single method per trait of
 The comparison assumes the console operation by name. It supplies
 neither a proof of the Rust observer nor a proof of external code,
 mutable or borrowed method chains, general contracts or termination.
+
+## Inferring only determined impl inputs
+
+[HeaderInputs](HeaderInputs.lean) treats an already identified impl
+and its caller as separate scopes. Match the trait identity, decompose
+the receiver at shared constructors and align the complete argument
+lists. The `scopes` theorem connects satisfaction of these equations
+to equality of both application keys. The output and method body do
+not enter the equations.
+
+A bare slot can acquire the known value on the other side of an
+equation. A constructed term is readable when its components are
+known. This is a directed rule. A value for `Boxed<X>` alone does
+not cause a search for `X` in a trait input. The checker verifies
+every equation again after collecting answers.
+
+* `forced` shows that every satisfying assignment agrees with every
+  value collected. `reached` characterizes exactly which slots the
+  rules can fill in a given number of rounds. `unseeded` excludes
+  circular support.
+* `sound`, `complete` and `determines` give the meaning of a
+  successful answer. The requested term has the same value for
+  every solution. `reorder` permits a different order of equations,
+  repeated premises and a larger budget.
+* `refused` requires a checked fixed point. No further rounds can
+  turn such a refusal into a success. This includes a consistent
+  problem with an undetermined argument. Exhausting a budget alone
+  cannot establish that result.
+
+[HeaderInputsGrid](HeaderInputsGrid.lean) reads 1,200
+`header-inputs-v1` observations from [Rust](../src/compiler/input_tests/headers.rs).
+For each of six impl shapes, vary the receiver, source of the first
+input, annotation on the second, premise order and impl binder order.
+The 328 successful observations include both caller substitutions
+and the selected method's arguments in declaration order. The
+remaining 872 are refusals. Eleven mutations must fail.
+
+This fragment uses rigid constructor trees and direct inputs. It
+does not prove that Rust extracts these equations, that its work
+queue runs the same steps or that it finds every source typing.
+Visibility, coherence, bounds, lifetime origins, scalar normalization
+and the validity of the implementations are separate judgments.

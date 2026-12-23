@@ -1,6 +1,8 @@
 //! Offline observations of the actual substitutions in a generic caller.
 use super::logical_body::{Stmt, Ty, Value};
 
+mod headers;
+
 fn sample(shape: usize, key: usize, tag: usize, via: bool, reverse: bool, spare: bool) -> String {
     let mut terms = vec!["K: First<V>", "V"];
     if via { terms.extend(["G: Data<Item = K>", "T: Link<G>"]); }

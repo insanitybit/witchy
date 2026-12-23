@@ -11353,3 +11353,19 @@ availability are explicit hypotheses. The comparison observes two
 links through the Rust checker and instance builder, including a
 reversal of the second impl's binders. Source translation, stored
 loans, mutable inputs and host implementations need separate evidence.
+
+## Justify an answer inferred from a partial header
+
+A caller may know the map's value type before its query type. In
+another call a second bound can supply the missing input. Use a
+separate slot space for each declaration. Only a direct slot can
+take a value from the opposite side of an input equation. Check all
+occurrences again before accepting the application.
+
+The [offline rule](../type-model/README.md#inferring-only-determined-impl-inputs)
+shows that every solution agrees on a reported value. It classifies
+a refusal only after checking that additional propagation cannot
+help. The comparison records the inferred arguments in the caller
+and the arguments used by the selected method. Forming the equations
+from source and implementing propagation with a queue remain outside
+this proof.
