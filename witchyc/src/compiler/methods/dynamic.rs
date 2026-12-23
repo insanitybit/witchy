@@ -1,4 +1,8 @@
 //! Check the interface promise at its declaration, including unused methods.
+#[cfg(test)]
+mod evidence;
+mod owners;
+
 use super::{
     Diagnostic,
     a::{Declaration, Expr, Expression, Lifetimes, MatchArm, Program, Statement, Type},
@@ -26,6 +30,7 @@ fn mentions_self(ty: &Type, outputs: &[super::a::AssociatedType]) -> bool {
 
 pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
     let mut generated = Vec::new();
+    let mut owners = None;
     for declaration in &program.declarations {
         let Declaration::Trait {
             dynamic: true,
@@ -110,6 +115,13 @@ pub(super) fn prepare(program: &mut Program) -> Result<(), Diagnostic> {
                 || !params.is_empty()
                 || !lifetimes.names.is_empty()
             {
+                continue;
+            }
+            let index = match &mut owners {
+                Some(index) => index,
+                None => owners.insert(owners::Owners::new(program)?),
+            };
+            if index.excluded(target, span)? {
                 continue;
             }
             // Bind the implementation in exactly the same scopes as

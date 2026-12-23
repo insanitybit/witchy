@@ -1,0 +1,10 @@
+import console
+trait Mark:
+    fn mark(self: &Self) -> U64
+type Item<X>:
+    x: X
+trait Give
+type Bound<T: Mark> = Item<T>
+impl Give for Bound<Bool>
+fn main(out: Console<Write>):
+    out.print_int(1)

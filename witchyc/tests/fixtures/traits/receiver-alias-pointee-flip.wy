@@ -1,0 +1,18 @@
+import console
+type Pair<'a,'b>:
+    x: &'a U64
+    y: &'b U64
+trait Test:
+    fn first(self: &Self) -> U64
+type Flip<'u,'v> = Pair<'v,'u>
+impl<'a,'b> Test for &Flip<'a,'b>:
+    fn first(self: &&Flip<'a,'b>) -> U64:
+        return *self.x
+fn read<X: Any + Test>(x: &X) -> U64:
+    return x.first()
+fn main(out: Console<Write>):
+    let a: U64 = 42
+    let b: U64 = 3
+    let item = Pair(&a, &b)
+    let ptr = &item
+    out.print_int(read(&ptr))

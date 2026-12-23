@@ -1035,6 +1035,8 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     let named_opaque = opaque::lower(&mut program)?;
     defaults::data(&mut program)?;
     closed::prepare(&mut program)?;
+    let synonyms = synonyms::Synonyms::new(&program);
+    let mut receiver_aliases = synonyms.receivers(&mut program)?;
     program.key_roots = super::key_law::check(&program)?;
     if program.data_bounds.is_empty() && !program.declarations.iter().any(|d| matches!(d, a::Declaration::Impl { .. } | a::Declaration::Trait { .. })) {
         if named_opaque { opaque::prepare(&mut program, &Traits::default())?; }
@@ -1043,7 +1045,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
     }
     // Where each type is declared: an impl `derive` wrote there carries the declaration's place.
     let declared_at: std::collections::BTreeSet<usize> = program.declarations.iter().filter_map(|d| match d { a::Declaration::Record { span, .. } | a::Declaration::Sum { span, .. } => Some(span.start), _ => None }).collect();
-    let mut traits = Traits { declared: BTreeMap::new(), synonyms: synonyms::Synonyms::new(&program) };
+    let mut traits = Traits { declared: BTreeMap::new(), synonyms };
     for declaration in &mut program.declarations {
         let a::Declaration::Trait { dynamic: _, input_bounds, constraints, alias, name, type_defaults, generics, supers, outputs, methods, defaults, span } = declaration else { continue; };
         if !outputs.is_empty() {
@@ -1249,7 +1251,7 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
             provided.insert(f.name.clone(), uses.clone());
         }
     }
-    for (declaration, demand) in program.declarations.drain(..).zip(paths) {
+    for (index, (declaration, demand)) in program.declarations.drain(..).zip(paths).enumerate() {
         match declaration {
             a::Declaration::Trait { name: trait_name, generics, type_defaults, supers, mut outputs, methods, span, .. } => {
                 defaults::remember(&mut program.default_scopes, &generics, type_defaults, true, &span);
@@ -1418,15 +1420,20 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 }
             }
             a::Declaration::Impl { mut predicates, mut generics, lifetimes, mut any, mut bounds, nosuspend, implements, mut trait_arguments, target, mut outputs, mut output_lifetimes, mut methods, span } => {
+                let source = receiver_aliases.remove(&index);
                 // The selection key erases lifetimes. Reject a receiver
                 // restricted to a particular lifetime even if no method
                 // happens to mention the restriction.
                 if implements.is_some() {
                     let mut named = Vec::new();
                     target.lifetimes_written(&mut named);
-                    if named.iter().any(|l| l == "'static")
+                    // Erasure also loses equality between two otherwise
+                    // independent positions, including through an alias.
+                    let repeated = named.iter().enumerate().any(|(i, n)| named[..i].contains(n));
+                    if let Some(alias) = &source { alias.lifetimes_written(&mut named); }
+                    if repeated || named.iter().any(|l| l == "'static")
                         || lifetimes.outlives.iter().any(|(a, b)| a != b && named.contains(a)) {
-                        return Err(refuse(&span, "impl has stricter requirements than trait: a trait impl must cover every receiver lifetime. A fixed or restricted lifetime cannot select an impl"));
+                        return Err(refuse(&span, "impl has stricter requirements than trait: a trait impl must cover every receiver lifetime. A fixed, repeated or restricted lifetime cannot select an impl"));
                     }
                 }
                 if implements.is_none() && let Some((_, _, at)) = outputs.first() { return Err(refuse(at, "an associated type is given in an impl of a trait: `impl Trait for Type`")); }
@@ -1486,6 +1493,9 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                     for g in &generics {
                         if !determining.iter().chain(&trait_arguments).any(|t|
                             matches!(t, a::Type::Named(n, v) if n == g && v.is_empty())) {
+                            if borrowed.is_some() && source.is_some() {
+                                return Err(refused(&span, format!("a generic reference impl needs a named pointee that determines its parameters: the alias erases `{g}`")));
+                            }
                             return Err(refused(&span, format!("the impl header leaves `{g}` undetermined: use it as a direct input of the receiver or the trait")));
                         }
                     }
@@ -1506,6 +1516,10 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                 if implements.is_none() && !trait_arguments.is_empty() { return Err(refuse(&span, "an impl block names a declared type")); }
                 // Which of the type's impls of the trait this is, for a trait with type parameters.
                 let mut number = None;
+                let in_place = implements.as_deref() == Some("Discard") && matches!(&target, a::Type::Named(name, _) if program.immovable.iter().any(|(n, ..)| n == name));
+                // Selection uses the complete head. The written target
+                // must still prove its own bounds, even on a marker impl.
+                let target = source.unwrap_or(target);
                 let explicit_methods = methods.len();
                 let mut equations = BTreeMap::new();
                 if let Some(trait_name) = &implements {
@@ -1588,7 +1602,6 @@ pub(super) fn lift(mut program: a::Program) -> Result<a::Program, Diagnostic> {
                         .chain(outputs.iter().map(|(output, given, _)| (format!("Self.{output}"), equation(output, given)))).collect::<BTreeMap<_, _>>();
                     // A `!Move` record is disposed of in place: its `discard` takes it `&mut`
                     // (OWNERSHIP-DESIGN §8, case 3).
-                    let in_place = trait_name == "Discard" && matches!(&target, a::Type::Named(name, _) if program.immovable.iter().any(|(n, ..)| n == name));
                     if in_place {
                         for (method, at) in &methods {
                             let lent = matches!(method.parameters.as_slice(), [(_, a::Type::Borrow { mutable: true, inner, .. })] if **inner == target) && method.result == a::Type::Unit && method.name == "discard" && method.generics.is_empty();

@@ -1,0 +1,15 @@
+import console
+trait Show:
+    fn run(self: &Self) -> U64
+type Widget:
+    n: U64
+type Lens<'a> = &'a Widget
+impl<'a> Show for Lens<'a>:
+    fn run(self: &Lens<'a>) -> U64:
+        return self.n
+fn via<T: Show>(x: &T) -> U64:
+    return x.run()
+fn main(out: Console<Write>):
+    let x = Widget(42)
+    let y = &x
+    out.print_int(via(&y))

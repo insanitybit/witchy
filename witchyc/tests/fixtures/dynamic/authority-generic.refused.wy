@@ -1,0 +1,24 @@
+import console
+import "parts/rules.wy"
+
+type Test:
+    n: U64
+
+impl Rule for Test:
+    fn accepts(self: &Test, n: U64) -> Bool:
+        return n >= self.n
+
+type Logger:
+    out: Console<Write>
+
+impl Rule for Logger:
+    fn accepts(self: &Logger, n: U64) -> Bool:
+        self.out.print_int(n)
+        return true
+
+fn test<T: Any + Rule>(v: &T) -> Bool:
+    return v.accepts(42)
+
+fn main(console: Console<Write>):
+    let log = Logger(console)
+    let ok = test(&log)

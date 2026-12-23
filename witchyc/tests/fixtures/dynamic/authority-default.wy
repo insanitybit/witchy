@@ -1,0 +1,31 @@
+import console
+import "parts/rules.wy"
+
+type Named<T, P = T> = P
+type Skip<T = Console<Write>> = U64
+
+type Writer<T>:
+    prefix: T
+    out: Named<Console<Write>>
+
+type Log:
+    writer: Writer<U64>
+
+type Quiet:
+    number: Skip
+
+impl Rule for Log:
+    fn accepts(self: &Log, n: U64) -> Bool:
+        self.writer.out.print_int(n)
+        return n >= self.writer.prefix
+
+impl Rule for Quiet:
+    fn accepts(self: &Quiet, n: U64) -> Bool:
+        return n > self.number
+
+fn main(console: Console<Write>):
+    let rule = Quiet(39)
+    if valid(&rule):
+        let p: Writer<U64> = Writer(1, console)
+        let log = Log(p)
+        let ok = log.accepts(44)

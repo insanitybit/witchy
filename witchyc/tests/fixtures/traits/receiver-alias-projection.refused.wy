@@ -1,0 +1,11 @@
+trait Maker:
+    type Item
+type Thing:
+    x: U64
+impl Maker for Thing:
+    type Item = Bool
+trait Read
+type Alias = (Thing as Maker).Item
+impl Read for Alias
+fn main():
+    return

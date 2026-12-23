@@ -57,9 +57,11 @@ the instance they are used on (`one-instance-language.wy`), a derived `Eq` asks 
 for its own, and a map's key law is read of each instance apart (`one-instance-key.wy`,
 `one-instance-key.refused.wy`). `derive(Eq)` is for every instance, so an instance's own impl
 beside it overlaps (`one-instance-derived.refused.wy`). `Discard` is not for one instance: generic code
-ends a `Pair<T>` without knowing which it is (`one-instance-discard.refused.wy`). A capability
-implements no trait of the program's
-(`capabilities/trait-impl.refused.wy`).
+ends a `Pair<T>` without knowing which it is (`one-instance-discard.refused.wy`). A built-in capability such as
+`Console<Write>` cannot implement a user trait
+(`capabilities/trait-impl.refused.wy`). A [record holding a console](../tests/fixtures/dynamic/authority-unconverted.wy)
+can implement a method and call it directly. The receiver keeps its
+authority visible to the caller.
 
 ## How
 
@@ -74,6 +76,8 @@ A [borrowed dynamic view](wasm-generic-functions.md#borrowing-a-dynamic-interfac
 requires a `dyn trait` declaration. A call through the view chooses the
 implementation at runtime, including when a generic helper forwards it.
 The type of the view fixes the interface and its operations.
+The [static and dynamic calls](../tests/fixtures/dynamic/authority-separate.wy)
+can coexist even when only one receiver can form a borrowed view.
 
 ## Refusals
 
@@ -127,6 +131,21 @@ arguments), never the bounds, and no impl is chosen over another as more specifi
 `impl<T> Holds<T> for Pair<T>` and `impl<T> Holds<U64> for Pair<T>` overlap at `Pair<U64>`,
 and an impl for every type overlaps a type's own impl with arguments both can have. An alias
 is the type it names.
+
+A transparent receiver alias shares the impls of its target. For
+example, given `type Mirror<U, V> = Pair<V, U>`, an
+[impl for `&Mirror<T, U>`](../tests/fixtures/traits/receiver-alias-pointee.wy)
+applies to `&Pair<Bool, U64>` with `T = U64` and `U = Bool`.
+The [same impl under the other spelling](../tests/fixtures/traits/receiver-alias-pointee-overlap.refused.wy)
+overlaps it. This check includes [imported aliases](../tests/fixtures/traits/receiver-alias-downstream.wy).
+A receiver alias that expands to the impl's single type parameter
+declares a [blanket impl](../tests/fixtures/traits/receiver-alias-blanket.wy).
+
+Every receiver lifetime must be available independently. An alias
+may [swap two lifetimes](../tests/fixtures/traits/receiver-alias-pointee-flip.wy).
+It cannot [tie them together](../tests/fixtures/traits/receiver-alias-pointee-same.refused.wy)
+or [fix them to `'static`](../tests/fixtures/traits/receiver-alias-pointee-static.refused.wy).
+Lifetime choices cannot direct a call to a different impl.
 
 Repeated occurrences of a parameter have to agree. In the
 [routing example](../tests/fixtures/traits/header-groups.wy),

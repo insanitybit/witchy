@@ -2,6 +2,7 @@
 use super::logical_body::{Stmt, Ty, Value};
 
 mod headers;
+mod receivers;
 
 fn sample(shape: usize, key: usize, tag: usize, via: bool, reverse: bool, spare: bool) -> String {
     let mut terms = vec!["K: First<V>", "V"];

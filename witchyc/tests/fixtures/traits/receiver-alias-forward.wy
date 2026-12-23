@@ -1,0 +1,20 @@
+import console
+
+trait Check:
+    fn check(self: &Self) -> U64
+
+type Thing:
+    n: U64
+
+type Alias = Thing
+
+impl Check for Alias:
+    fn check(self: &Alias) -> U64:
+        return 2
+
+fn relay<T: Any + Check>(x: &T) -> U64:
+    return x.check()
+
+fn main(out: Console<Write>):
+    let thing = Thing(14)
+    out.print_int(relay(&thing))

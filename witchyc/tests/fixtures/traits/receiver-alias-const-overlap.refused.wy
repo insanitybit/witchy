@@ -1,0 +1,17 @@
+import console
+type Buffer<const N: U64>:
+    n: U64
+type Short = Buffer<4>
+trait Size:
+    fn size(self: &Self) -> U64
+impl Size for Short:
+    fn size(self: &Short) -> U64:
+        return 42
+impl Size for Buffer<4>:
+    fn size(self: &Buffer<4>) -> U64:
+        return 17
+fn call<S: Size>(thing: &S) -> U64:
+    return thing.size()
+fn main(out: Console<Write>):
+    let thing = Buffer<4>(12)
+    out.print_int(call(&thing))

@@ -221,6 +221,14 @@ in both orders. A [sum](../tests/fixtures/where/header-field-sum.wy)
 also keeps its payload. A [missing implementation](../tests/fixtures/where/header-field-absent.refused.wy)
 fails even if the program never constructs a packet.
 
+If the impl itself names a [bounded alias](../tests/fixtures/traits/receiver-alias-bounded.wy),
+write its required bounds on the impl. They must hold even on
+[arguments the alias discards](../tests/fixtures/traits/receiver-alias-phantom.refused.wy).
+Check the [expanded receiver and the trait inputs](wasm-traits.md#parameters-from-the-receiver-and-the-trait)
+for a position that determines each impl parameter. A name that
+[disappears during expansion](../tests/fixtures/traits/receiver-alias-pointee-erased.refused.wy)
+cannot supply such a position.
+
 ## A bound for every step
 
 ```witchy
@@ -582,6 +590,17 @@ An [array of views](../tests/fixtures/dynamic/list.wy) can hold rules
 provided by different modules. A closure can
 [borrow the array](../tests/fixtures/dynamic/list-capture.wy).
 The original rules stay lent until the last use of the borrowed views.
+
+A receiver must be eligible for the view. In [this example](../tests/fixtures/dynamic/authority-separate.wy),
+both `Test` and `Logger` implement `Rule`. Call `valid(&rule)` on a
+`Test` and `log.accepts(43)` directly on a `Logger`. Converting
+[the logger](../tests/fixtures/dynamic/authority-separate.refused.wy)
+would hide its console. The same restriction applies to a
+[stored grant](../tests/fixtures/dynamic/authority-grant.refused.wy),
+a scoped brand or a receiver declared `!Move`. Passing a view through
+a generic helper preserves these checks. If a [movable holder](../tests/fixtures/dynamic/immovable-box.wy)
+owns a box containing a self-borrowing node, borrow the holder.
+The node itself still [cannot supply the view](../tests/fixtures/dynamic/immovable-box.refused.wy).
 
 Use `&mut dyn Handler` for a unique view. A method declared
 `suspends` may pause even if today's implementation always completes

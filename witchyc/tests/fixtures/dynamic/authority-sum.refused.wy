@@ -1,0 +1,32 @@
+import console
+import "parts/rules.wy"
+
+type Test:
+    n: U64
+
+impl Rule for Test:
+    fn accepts(self: &Test, n: U64) -> Bool:
+        return n >= self.n
+
+type Writer:
+    Ignore
+    Send(Console<Write>)
+
+impl Rule for Writer:
+    fn accepts(self: &Writer, n: U64) -> Bool:
+        return true
+
+grantable capability Rate:
+    per_minute: U64
+
+type Threshold:
+    limit: Rate
+
+impl Rule for Threshold:
+    fn accepts(self: &Threshold, n: U64) -> Bool:
+        return n < self.limit.per_minute
+
+fn main(out: Console<Write>):
+    let rule: Writer = Ignore
+    if valid(&rule):
+        out.print_int(43)

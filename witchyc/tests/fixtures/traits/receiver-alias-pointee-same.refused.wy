@@ -1,0 +1,8 @@
+type Pair<'a,'b>:
+    x: &'a U64
+    y: &'b U64
+trait Test
+type Equal<'u> = Pair<'u,'u>
+impl<'a> Test for &Equal<'a>
+fn main():
+    return

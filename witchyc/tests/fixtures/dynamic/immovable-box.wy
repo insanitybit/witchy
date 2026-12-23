@@ -1,0 +1,43 @@
+import console
+import "parts/rules.wy"
+
+type Node:
+    value: U64
+    at: Option<&'self.value U64>
+
+impl !Move for Node
+
+impl Node:
+    fn tie(self: &mut Node):
+        self.at = Some(&self.value)
+
+impl Rule for Node:
+    fn accepts(self: &Node, n: U64) -> Bool:
+        match self.at:
+            Some(r):
+                return n >= *r
+            None:
+                return false
+
+type Holder:
+    node: Box<Node>
+
+impl Rule for Holder:
+    fn accepts(self: &Holder, n: U64) -> Bool:
+        let inner = memory.box_ref(&self.node)
+        return inner.accepts(n)
+
+fn main(console: Console<Write>, allocator: Allocator):
+    let made: Result<Box<Node>, ()> = memory.try_box_with(&allocator, fn() -> Node: Node(40, None))
+    match made:
+        Ok(held):
+            let mut boxed = held
+            let inside = memory.box_mut(&mut boxed)
+            inside.tie()
+            let ready = inside.accepts(42)
+            let holder = Holder(boxed)
+            if ready && valid(&holder):
+                console.print_int(42)
+            let Holder(finished) = holder
+        Err(none):
+            unreachable

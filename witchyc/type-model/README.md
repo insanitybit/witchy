@@ -1598,3 +1598,76 @@ trap ends the observation without a claim about subsequent cleanup.
 Compiler elaboration, live storage across a switch, scheduling,
 unbounded handlers and execution by either backend remain outside
 this proof.
+
+## Dynamic receiver eligibility
+
+[Payload](Payload.lean) starts with a finite graph of declarations,
+field storage, aliases and applications. A fact can mark a receiver as
+holding authority or requiring a fixed address. Two further marks track
+stored arguments and unchanged results. A field propagates authority.
+Only an identity path propagates an argument's fixed address. A cycle
+needs a finite derivation from a seed. `summary_iff` proves that closing
+the finite set of possible facts computes exactly these derivations.
+
+`retained` and `ordered` establish membership and order for one interface.
+`permit_iff` checks the selected position, entry, handle and authorization
+together. `permitted` recovers the live loan, heap entry, receiver mode
+and effect requirements. `independent` permits a new ineligible entry
+with fresh definitions when the old receivers are closed under their
+dependencies. Its addition leaves the existing decision unchanged.
+
+[PayloadGrid](PayloadGrid.lean) compares 16 receiver definitions in
+four declaration orders, with three call targets, shared and unique
+access, direct and generic calls. [The Rust test](../src/compiler/methods/dynamic/evidence.rs)
+reads the checked sum and its actual payload. Each line begins with
+`payload-v1`, the definition, order, call mode and target, all zero-based.
+Modes 0 and 1 call directly, 2 and 3 forward through a generic function.
+Odd modes require a unique loan. Success adds `accept`, the interface,
+the comma-separated owners, the arm index and the owner. Refusal adds
+`refuse hidden`. The reader compares the complete ordered file, so an
+omitted or extra observation also fails. Separate controls change
+13 evidence records and 12 transcripts.
+
+The graph, completed arguments, declaration identities, absence of
+forbidden brands, heap and method specifications are premises. The
+comparison observes the checked representation and tests instance
+preparation. Source elaboration, implementation satisfaction, the
+correspondence of the Rust work list to graph closure and target layout
+remain outside these proofs.
+
+## Receiver aliases
+
+[ReceiverAlias](ReceiverAlias.lean) gives a receiver two interpretations.
+`Forms` relates a written chain of scoped alias applications to a
+closed receiver. Each application supplies all of its arguments and
+satisfies the premises of that declaration. `expand` checks the arity
+and scope, discharges requirements against the impl's assumptions and
+substitutes into the next body. `same_value` relates the two on
+successful expansion. `one_expansion` makes the term independent of
+the successful fuel choice.
+
+`enter` requires every input to remain recoverable from the key.
+`matches_iff` preserves matching in both directions. `collision_refused`
+excludes a common key for competing prepared entries. `verified`
+recovers the source declaration, arguments, body and output of an
+accepted claim. `evidence_unique` makes the position, full substitution
+and result unique at that key. A separate judgment over lifetime
+positions proves that all assignments are possible exactly when each
+position is variable and no two share a variable (`general_iff`).
+
+[ReceiverGrid](ReceiverGrid.lean) and the
+[Rust test](../src/compiler/input_tests/receivers.rs) vary eight
+spellings, four competing impls, both declaration and binder orders
+and eight ground keys. Each of 1,024 lines starts with `receiver-v1`
+and the five indices in that order. Refusal adds `refuse overlap` or
+`refuse missing`. Acceptance adds `accept`, the trait, owner, zero-based
+declaration position, body label, comma-separated arguments (`-` for
+none) and output. The comparison reads the complete ordered transcript.
+Controls check eight invalid claims and twelve changed transcripts.
+
+The alias definitions, completed arguments, primitive identities and
+premise facts are inputs. The lifetime judgment describes coverage,
+without a translation from source lifetimes. The comparison exercises
+closed selections. It does not prove that parsing, filling defaults,
+forming the alias table, matching in Rust or executing the selected
+method preserves the model.

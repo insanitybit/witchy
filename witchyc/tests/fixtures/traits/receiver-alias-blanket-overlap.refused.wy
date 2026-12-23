@@ -1,0 +1,15 @@
+import console
+trait Check:
+    fn check(self: &Self) -> U64
+type TrueName<T> = T
+impl<T> Check for TrueName<T>:
+    fn check(self: &TrueName<T>) -> U64:
+        return 42
+impl Check for Bool:
+    fn check(self: &Bool) -> U64:
+        return 0
+fn run<T: Check>(x: &T) -> U64:
+    return x.check()
+fn main(out: Console<Write>):
+    let x = true
+    out.print_int(run(&x))

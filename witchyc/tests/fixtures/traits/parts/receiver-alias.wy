@@ -1,0 +1,14 @@
+pub trait Read:
+    type Item
+    fn read(self: &Self) -> Self.Item
+pub type Pair<X,Y>:
+    key: X
+    data: Y
+type Forward<A,B> = Pair<B,A>
+pub type Flipped<X,Y> = Forward<X,Y>
+impl<X,Y> Read for Flipped<X,Y>:
+    type Item = X
+    fn read(self: &Flipped<X,Y>) -> X:
+        return self.data
+pub fn through<Q: Read>(q: &Q) -> Q.Item:
+    return q.read()
