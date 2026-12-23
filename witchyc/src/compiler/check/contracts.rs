@@ -214,7 +214,7 @@ impl Checker<'_> {
                 _ => None,
             } { path.push(step); ty = Ty::U64; continue; }
             if *name == "#cell_value" {
-                if self.layouts.record_name(ty) != Some("Cell") || self.layouts.sealed_in(ty).is_none_or(|home| !self.reach.standard(home)) { return None; }
+                if !self.layouts.record_called(ty, "Cell") || self.layouts.sealed_in(ty).is_none_or(|home| !self.reach.standard(home)) { return None; }
                 path.push(0);
                 ty = self.layouts.get(ty)?.fields.first()?.ty;
                 continue;

@@ -1,0 +1,1 @@
+a `GhostCell<G, T>`'s value is reached with `cell.borrow(&token)`
