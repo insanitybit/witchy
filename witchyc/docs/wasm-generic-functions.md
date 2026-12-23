@@ -641,8 +641,11 @@ A generic helper can use both results in a static branch.
 
 A borrowed view can have up to 32 eligible implementations with
 the same inputs and outputs. Changing an alias spelling does not
-create a separate allowance. A larger group can still use static
-calls and other interfaces can still have borrowed views.
+create a separate allowance. The shared and exclusive views of
+that interface have the same set of owners. The shared view can
+only call methods that take a shared receiver. A larger group can
+still use static calls and other interfaces can still have borrowed
+views.
 
 The lowering covers concrete implementations of interfaces
 with borrowed receivers and fixed signatures. A view cannot expose

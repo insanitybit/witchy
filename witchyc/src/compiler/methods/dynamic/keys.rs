@@ -9,7 +9,9 @@ use super::super::{
 use super::{Diagnostic, Type, mentions_self};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub(super) type Names = BTreeMap<String, BTreeSet<String>>;
+/// Each completed key has an ordered set of spellings for each
+/// requested permission. The arm order depends only on the key.
+pub(super) type Names = BTreeMap<String, BTreeMap<bool, BTreeSet<String>>>;
 
 pub(super) fn key(aliases: &Synonyms, args: &[Type]) -> Option<String> {
     view_suffix(&aliases.fixed(args)?, &[]).ok()
@@ -28,6 +30,7 @@ pub(super) fn requested(
 ) -> Result<Names, Diagnostic> {
     let mut names = Names::new();
     for ViewUse {
+        mutable,
         spelling,
         mut arguments,
         span,
@@ -59,7 +62,7 @@ pub(super) fn requested(
             continue;
         };
         let alternate = full != spelling;
-        let requested = names.entry(full).or_default();
+        let requested = names.entry(full).or_default().entry(mutable).or_default();
         if alternate {
             requested.insert(spelling);
         }

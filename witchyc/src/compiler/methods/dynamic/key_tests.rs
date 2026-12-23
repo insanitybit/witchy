@@ -213,3 +213,128 @@ impl Fetch{args} for Key{i}:
         error.message
     );
 }
+
+#[test]
+fn keep_view_requirements_in_the_module_that_wrote_them() {
+    let library = "pub type Word = U64
+pub dyn trait Read<X>:
+    fn value(self: &Self) -> X
+pub type Small:
+    n: U64
+impl Read<U64> for Small:
+    fn value(self: &Small) -> U64:
+        return self.n
+pub fn one(v: &dyn Read<Word>) -> U64:
+    return v.value()
+pub fn two(v: &dyn Read<U64>) -> U64:
+    return v.value()
+pub fn three(v: &dyn Read<Word>) -> U64:
+    return one(v)
+";
+    let client = "import 0
+fn other(v: &dyn Read<Word>) -> U64:
+    return three(v)
+fn last(v: &dyn Read<Word>) -> U64:
+    return other(v)
+fn main():
+    return
+";
+    let text = format!("{library}{client}");
+    let ast = crate::parser::parse_modules(&text, &[0, library.len()]).unwrap();
+    assert_eq!(ast.view_uses.len(), 3);
+    let (first, last) = (&ast.view_uses[0], &ast.view_uses[2]);
+    assert_eq!(first.arguments, last.arguments);
+    assert_ne!(first.arguments, ast.view_uses[1].arguments);
+    assert_eq!(first.span.start, library.find("Read<Word>").unwrap());
+    assert_eq!(
+        last.span.start,
+        library.len() + client.find("Read<Word>").unwrap()
+    );
+    let lifted = crate::compiler::parse_modules(&text, &[0, library.len()]).unwrap();
+    let views: Vec<_> = lifted
+        .declarations
+        .iter()
+        .filter_map(|d| match d {
+            crate::ast::Declaration::Sum { name, .. } if name.starts_with("Dyn#") => Some(name),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(views.len(), 1);
+    assert!(views[0].starts_with("Dyn#false#Read#"));
+    check::program(&lifted).unwrap_or_else(|e| panic!("{}", e.message));
+
+    let shadow = text.replace("fn last(", "fn last<Word>(");
+    let error = crate::compiler::parse_modules(&shadow, &[0, library.len()])
+        .err()
+        .expect("a closed spelling hid an open type parameter");
+    assert!(error.message.contains("fixed types"), "{}", error.message);
+}
+
+#[test]
+fn build_only_the_requested_permissions_with_the_same_arm_order() {
+    let library = "type Word = U64
+dyn trait Read<X>:
+    fn value(self: &Self) -> X
+    fn write(self: &mut Self, n: X)
+type Small:
+    n: U64
+impl Read<U64> for Small:
+    fn value(self: &Small) -> U64:
+        return self.n
+    fn write(self: &mut Small, n: U64):
+        self.n = n
+type Large:
+    n: U64
+impl Read<Word> for Large:
+    fn value(self: &Large) -> U64:
+        return self.n
+    fn write(self: &mut Large, n: U64):
+        self.n = n
+";
+    let shared = "fn get(v: &dyn Read<Word>) -> U64:
+    return v.value()
+";
+    let unique = "fn set(v: &mut dyn Read<Word>):
+    v.write(42)
+";
+    for (get, set) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut text = library.to_owned();
+        if get {
+            text.push_str(shared);
+        }
+        if set {
+            text.push_str(unique);
+        }
+        text.push_str("fn main():\n    return\n");
+        let program = parse(&text).unwrap_or_else(|e| panic!("{}", e.message));
+        let mut seen = Vec::new();
+        for decl in &program.declarations {
+            if let crate::ast::Declaration::Sum { name, variants, .. } = decl
+                && name.starts_with("Dyn#")
+            {
+                let permission = if name.starts_with("Dyn#true#Read#") {
+                    true
+                } else {
+                    assert!(name.starts_with("Dyn#false#Read#"));
+                    false
+                };
+                seen.push(permission);
+                assert_eq!(variants.len(), 2);
+                for (i, (tag, payload)) in variants.iter().enumerate() {
+                    assert_eq!(tag, &format!("{name}#{i}"));
+                    let Some(crate::ast::Type::Borrow { mutable, inner, .. }) = payload else {
+                        panic!("missing receiver");
+                    };
+                    assert_eq!(*mutable, permission);
+                    assert_eq!(inner.render(), ["Small", "Large"][i]);
+                }
+            }
+        }
+        let requested: Vec<_> = [false, true]
+            .into_iter()
+            .filter(|&b| if b { set } else { get })
+            .collect();
+        assert_eq!(seen, requested);
+        check::program(&program).unwrap_or_else(|e| panic!("{}", e.message));
+    }
+}

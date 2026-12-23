@@ -1717,6 +1717,19 @@ the unfiltered lookup. `no_prefix` rules out truncation for any
 variant limit. A Rust test exercises 32 and 33 eligible implementations,
 including static calls and an unrelated dynamic call.
 
+[ViewDemand](ViewDemand.lean) checks every written request in its
+module before selecting entries for a permission. `exact_table`
+characterizes success. With honest ground premises, `accountable`
+recovers a naming judgment for every request and one for the
+selected permission and interface. `permissions` equates the ordered
+owners of two successful tables. Their receiver loans and callable
+methods can still differ. `reuse` preserves the outcome for lists with
+the same members. This includes rejection when a second module cannot
+justify a spelling accepted in the first. `cache_correct` proves this
+for an executable cache even if several spellings collide or the hint
+is out of range. It requires exact equality with a retained request.
+The module contexts and interpretation of source names are inputs.
+
 The [view machine](View.lean) checks a live borrow and a real body
 at the selected slot. `runs` proves the result shape and, for a quiet
 call, zero pauses in that machine. In `Example.use_direct` an alias

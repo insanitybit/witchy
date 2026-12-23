@@ -665,6 +665,7 @@ LEAN_PATH="$dir" "$lean_bin/lean" --run witchyc/type-model/ReceiverGrid.lean "$d
     "$dir/receiver-body" "$dir/receiver-args" "$dir/receiver-result" "$dir/receiver-direct" \
     "$dir/receiver-overlap" "$dir/receiver-equality" "$dir/receiver-short" "$dir/receiver-duplicate"
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/ViewKeys.olean" witchyc/type-model/ViewKeys.lean
+LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/ViewDemand.olean" witchyc/type-model/ViewDemand.lean
 LEAN_PATH="$dir" "$lean_bin/lean" -R witchyc/type-model -o "$dir/ViewKeyGrid.olean" witchyc/type-model/ViewKeyGrid.lean
 t/test rust --incremental --lib compiler::methods::dynamic::key_tests::grid -- --ignored --exact --nocapture >"$dir/keys-test" || { cat "$dir/keys-test"; exit 1; }
 grep '^view-keys-v1 ' "$dir/keys-test" >"$dir/keys-rust"

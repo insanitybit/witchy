@@ -259,7 +259,7 @@ pub(super) fn prepare(program: &mut Program, aliases: &Synonyms) -> Result<(), D
                     Some((_, Type::Borrow { mutable: true, .. }))
                 )
             });
-            for mutable in [false, true] {
+            for (&mutable, spellings) in &names[&suffix] {
                 // A shared loan can expose the read-only portion of a
                 // mixed interface. Give that view inherent forwarders.
                 // Claiming the full trait would promise mutable access
@@ -387,7 +387,7 @@ pub(super) fn prepare(program: &mut Program, aliases: &Synonyms) -> Result<(), D
                 }
                 // Share a single sum, receiver lifetime, arm order
                 // and set of forwarding bodies across all spellings.
-                for key in &names[&suffix] {
+                for key in spellings {
                     generated.push(Declaration::Alias {
                         name: format!("Dyn#{mutable}#{name}{key}"),
                         lifetimes: vec![loan.clone()],

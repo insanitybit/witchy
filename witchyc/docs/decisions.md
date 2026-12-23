@@ -11530,7 +11530,14 @@ Generate sums only for requested interfaces. Static uses, including
 other arguments of the same trait, need no such table. Reject a
 requested table over the 32-variant limit before emitting any code.
 All spellings lead to one sum per interface and borrow permission,
-with one lifetime parameter.
+with one lifetime parameter. Build only the permissions mentioned by
+the program. If both are used, the two tables must have identical
+owner order even when a shared view omits a method that writes.
+
+Check each use in its generic scope and keep the privacy check for
+each occurrence. Reuse an earlier formation request only within its
+own module and for identical written arguments and permission. The
+first occurrence supplies the diagnostic position for a repetition.
 The original loan, method effect and authority checks still apply.
 See [borrowed views](wasm-generic-functions.md#borrowing-a-dynamic-interface)
 and the [model and its limits](../type-model/README.md#closed-interfaces).

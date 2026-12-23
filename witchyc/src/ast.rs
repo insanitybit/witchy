@@ -677,6 +677,7 @@ pub(crate) struct DefaultScope {
 #[derive(Clone, Debug, PartialEq, Eq, witchy_library_image::Image)]
 pub(crate) struct ViewUse {
     pub name: String,
+    pub mutable: bool,
     pub spelling: String,
     pub arguments: Vec<Type>,
     pub span: Range<usize>,
