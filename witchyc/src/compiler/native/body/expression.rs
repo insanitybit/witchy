@@ -727,8 +727,9 @@ impl Body<'_, '_> {
                 }
             }
             #[cfg(not(witchy_native_aws_lc))]
-            Logical::Host(HostOp::MlDsa65Verify | HostOp::MlDsa87Verify, None, _) => {
-                return Err(error("native ML-DSA verification requires a compiler built with WITCHY_NATIVE_AWS_LC_ROOT"));
+            Logical::Host(op @ (HostOp::MlDsa65Verify | HostOp::MlDsa87Verify), None, _) => {
+                let suite = if *op == HostOp::MlDsa65Verify { 65 } else { 87 };
+                return Err(error(format!("native ML-DSA-{suite} verification requires a compiler built with WITCHY_NATIVE_AWS_LC_ROOT")));
             }
             #[cfg(witchy_native_aws_lc)]
             Logical::Host(op @ (crate::compiler::host::HostOp::MlDsa65Verify | crate::compiler::host::HostOp::MlDsa87Verify), None, operands) => {
