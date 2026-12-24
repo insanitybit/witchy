@@ -8,7 +8,7 @@ Let's be real. Witchy is AI generated. It is rapidly developed by agents in my f
 
 ## Secure
 
-"Secure" doesn't just mean memory safety or formal proofs, although it does mean those things. Witchy intends to be a secure language in the sense that it takes a much more severe threat model into account than most other languages. It assumes memory safety and proofs will fail and it assumes that dependencies are malicious.
+"Secure" doesn't just mean memory safety or formal proofs, although it does mean *at least* those things. Witchy intends to be a secure language in the sense that it takes a much more severe threat model into account than most other languages. It assumes memory safety and proofs will fail and it assumes that dependencies are malicious.
 
 Witchy's core security primitive is its capabilities model. The following program demonstrates how this works - the `main.grants.toml` declares at build time what grants the program will require, and those are provided to the program as arguments. These capabilities constrain the program.
 
@@ -40,7 +40,9 @@ Even if `third_party` is a malicious dependency it has no access to networking, 
 
 In fact, on Linux, Witchy programs will *automatically* sandbox themselves with `Landlock` and seccomp so that even if there were some sort of memory safety issue the program would remain constrained.
 
-The security premise of Witchy extends radically beyond this - the package manager, proof system, and future work are all designed with security in mind.
+When you develop a witchy binary you decide what amount of trust to delegate to a third party package. You know what that package is capable of. When someone runs your witchy binary they trust the binary developer, not every random dependency that was pulled in.
+
+The security premise of Witchy extends radically beyond this - the release management, proof system, review and package trust system, and future work are all designed with security in mind.
 
 ## Fast
 
@@ -94,7 +96,9 @@ Witchy has a daemonized compiler. The goal is to compile extremely fast. I'm hes
 
 Witchy also builds in testing harnesses that know when to run tests and when not to. If a changed line of code isn't covered by a given test, that test won't run.
 
-While early benchmarks are promising and do demonstrate the "orders of magnitude" wins, it's just too early to put real numbers anywhere or make concrete claims. I've seen exponential and quadratic compile time regressions in witchy's compiler that are hard to catch without larger and more varied projects.
+Witchy also builds more into its standard library than Rust does. While it does not impose requirements to use those modules, the goal is to have solid out of the box options.
+
+While early benchmarks are promising and do demonstrate the "orders of magnitude" wins, it's just too early to put real numbers anywhere or make concrete claims. I've seen exponential and quadratic compile time regressions in witchy's compiler that are hard to catch without larger and more varied projects. At the same time, witchy's compiler hasn't been directly optimized so there's tons of room left on the table.
 
 ## Editor support
 
