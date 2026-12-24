@@ -1,121 +1,101 @@
 # Witchy
 
-## Start a project
+Witchy is designed to be a *secure*, fast, productive programming language.
 
-Install native Grimoire to create, build, run, and test local Witchy projects.
-The native quickstart works without Python or Wasmtime. It includes a small
-program you can build, run, and test, then edit to see the compiler reject a
-broken proof. [Install and use native Grimoire](grimoire/native/README.md)
+#### Project State and AI Usage Disclosure
+
+Let's be real. Witchy is AI generated. It is rapidly developed by agents in my free time. It is not a production ready language. It is my fun time project to prove that a programming language can achieve the results that I think some language should strive for. I'm working to stabilize the language and to write the documentation by hand, and to write code using Witchy by hand, but I will likely never put meaningful effort into hand writing the underlying tooling myself.
+
+## Secure
+
+"Secure" doesn't just mean memory safety or formal proofs, although it does mean those things. Witchy intends to be a secure language in the sense that it takes a much more severe threat model into account than most other languages. It assumes memory safety and proofs will fail and it assumes that dependencies are malicious.
+
+Witchy's core security primitive is its capabilities model. The following program demonstrates how this works - the `main.grants.toml` declares at build time what grants the program will require, and those are provided to the program as arguments. These capabilities constrain the program.
+
+`main.wy`
+```python
+import third_party
+
+fn main(input: File<Read>,  allocator: Allocator) -> Result<(), U64>:
+    let Ok(text) = input.read_text(&allocator) else Err(_):
+        return Err(1)
+    third_party.handle_text(&text)
+    text.close()
+    return Ok(())
+```
+
+`main.grants.toml`
+```toml
+[launch]
+version = 1
+
+[flags]
+source = { type = "path" }
+
+[files]
+input = { from = "arg", name = "source" }
+```
+
+Even if `third_party` is a malicious dependency it has no access to networking, the file system, or even allocation. It can't do much of anything.
+
+In fact, on Linux, Witchy programs will *automatically* sandbox themselves with `Landlock` and seccomp so that even if there were some sort of memory safety issue the program would remain constrained.
+
+The security premise of Witchy extends radically beyond this - the package manager, proof system, and future work are all designed with security in mind.
+
+## Fast
+
+Witchy's performance is intended to compete with or exceed Rust. It does not today. It probably won't for a long time, that's just the reality of competing with a language backed by LLVM that's had a decade of development. But the memory model of Witchy is similar to Rust and Witchy has optimizations that are not easily available to Rust code. In theory, Witchy is the faster language. In practice, except to be faster than Go but slower than Rust.
+
+Witchy has a few optimizations that other languages don't typically have. 
+
+#### Proofs
+The first is integration of Lean, which we see a lot of these days with vibed languages.
+
+```python
+fn count_zeros(values: &[U64]) -> U64:
+    ensures result <= values.len()
+    proof:
+        auto
+    let mut count: U64 = 0
+    for i in 0..values.len():
+        invariant count <= i && i <= values.len()
+        if values[i] == 0:
+            count += 1
+    return count
+
+fn main(out: Console<Write>):
+    let values: [U64; 5] = [3, 0, 7, 0, 9]
+    out.print_int(count_zeros(&values))
+```
+
+Without the proof — ARM64
+```
+adds    x1, x1, x3
+b.hs    overflow_trap
+```
+With the proof — ARM64
+```
+add     x1, x1, w3, uxtb
+```
+
+#### Brands
+```python
+nopanic fn lookup<G: Brand>(d: &Distances<G>, n: Node<G>) -> U64:
+    return d.get(n)
+```
+
+The branded lookup guarantees that n is in bounds, eliminating the need for a runtime bounds check.
+
+There are a number of other optimizations like static effects, `nopanic`, etc.
+
+## Productive
+
+Witchy has a daemonized compiler. The goal is to compile extremely fast. I'm hesitant to say "N times faster than Y language" but the results are promising. It's *intended* to be orders of magnitude faster than languages that already compile quickly, like Go, especially for builds that aren't fully optimized.
+
+Witchy also builds in testing harnesses that know when to run tests and when not to. If a changed line of code isn't covered by a given test, that test won't run.
+
+While early benchmarks are promising and do demonstrate the "orders of magnitude" wins, it's just too early to put real numbers anywhere or make concrete claims. I've seen exponential and quadratic compile time regressions in witchy's compiler that are hard to catch without larger and more varied projects.
 
 ## Editor support
 
 [Use Witchy in Zed](editors/zed/README.md) for code completion and GitHub Copilot inline suggestions.
-
-## Develop Witchy
-
-- [`witchyc/`](witchyc/) contains the compiler, [standard library](witchyc/docs/standard-library.md), proof tooling, and target tests. Within `src/compiler/`, the [checker](witchyc/src/compiler/check/), [Wasm emitter](witchyc/src/compiler/emit/), and [scalar proof generator](witchyc/src/compiler/scalar_vc/) are organized by responsibility.
-- [`witchyc/runtime/`](witchyc/runtime/) holds the native guest runtime. The compiler builds it as a separate Rust archive and links it into native executables. Cranelift lowering lives in [`src/compiler/native/`](witchyc/src/compiler/native/). The [Wasmtime host](witchyc/tools/wasmtime-host/) is a separate executable.
-- [`grimoire/`](grimoire/) contains the project tool. Grimoire builds, reviews, runs, tests, and locks packages.
-- [`coven/`](coven/) contains the registry, its operator tools, and its web and deployment code. Both are written in Witchy.
-
-Install [mise](https://mise.jdx.dev/installing-mise.html), then run these
-commands from the checkout. The build also needs the platform's C/C++ toolchain
-and Perl.
-
-```sh
-t/bootstrap
-t/build
-t/test
-```
-
-Bootstrap installs the tools pinned in `mise.toml` to mise's cache. The native
-tests use uv to provision Python 3.15.3. The build uses MBX and puts both
-release binaries in this worktree's `witchyc/target/release`. The test command
-runs both Rust crates' suites through MBX, then the Witchy package tests and native
-command checks. The Rust suites share the available CPUs while testing. Set `RUST_TEST_THREADS`
-to run the two in sequence with that many test threads each.
-Run `t/test rust` or `t/test native` to select a suite. Pass Cargo test
-arguments after `t/test rust` for focused compiler tests. The full Rust
-suite includes bounded Loom tests for the native scheduler.
-
-Run `t/test multicore` for the [async and multicore](witchyc/docs/cores.md)
-regressions on native and Wasm. It needs the proof tools. Add
-`--repeat 100` to stress the native programs without rebuilding between runs.
-
-`t/test native` builds the compiler, installs Coven and Grimoire into a temporary
-prefix, and runs the Witchy package tests for Coven, Grimoire and
-[regex](witchyc/packages/regex/README.md#tests). It then runs the witnesses that
-drive the installed commands from outside. It needs the pinned Lean
-SDK (`t/bootstrap --proofs`), and a compiler built with AWS-LC
-([`WITCHY_NATIVE_AWS_LC_ROOT`](witchyc/docs/native-backend.md)) for the programs that sign. Select checks
-by name with `-k`. To reuse existing installations, pass
-`--with COVEN_PREFIX GRIMOIRE_PREFIX`.
-
-On Apple Silicon, native runtime tests reuse standalone programs under
-`witchyc/target/release/runtime-fixtures`. Each test still launches its own
-private executable. The tests check the compiler bytes, arguments, source, grants
-and image before reuse. For standalone Rust probes they check the source,
-flags, rustc version, test harness and runtime archive. Probes with external
-crypto dependencies, build tests, proof tests and sanitizer tests keep their own
-builds. Use `WITCHY_TEST_FRESH=1 t/test` to bypass reuse for one run.
-After changing the system linker or SDK, clear `runtime-fixtures` to
-refresh those programs on the next run.
-
-For a fresh checkout that needs both binaries, `t/build --parallel` overlaps the
-two release builds. The host and its dynamic libraries go under
-`witchyc/tools/wasmtime-host/target/release`. Use the default
-`t/build` when you want the compiler to finish first.
-
-If another trusted local worktree already built both tools, run
-`t/seed-build /path/to/built-worktree` from the fresh checkout. It asks MBX to
-restore Cargo build state into empty targets, then runs `t/build --parallel`
-so Cargo checks the restored state against this checkout's sources.
-
-For repeated compiler and embedded-library edits, use `t/build --incremental`
-or `t/test rust --incremental`. MBX manages incremental compilation and can
-restore a cached binary when you revert an edit. These commands write to
-`witchyc/target/compiler-edit` and leave the compiler crate unoptimized.
-Dependencies, including Cranelift, stay optimized. On macOS the edit binaries
-keep their symbols to skip a rewrite after linking. Incremental tests default
-to a 16 MiB thread stack for unoptimized compiler frames. Set `RUST_MIN_STACK`
-to override it. Use `t/build` to measure compiler performance.
-
-`t/build` packages the standard library inside the release compiler. It checks
-the shipped modules for Wasm and the host native target, then relinks the CLI.
-It skips this step when the compiler and library still match. Incremental and
-direct Cargo builds work from the embedded sources alone. You can copy the
-release compiler without carrying `witchyc/target/stdlib.bin` with it.
-
-The compiler loads matching syntax and checked function bodies on demand.
-It checks the application's declarations, ownership rules and proof obligations
-on each build. Changes to name resolution or type layouts can require checking
-the library from source. Specialization, inlining and code generation still run
-for the application. See [the packaging and fallback checks](witchyc/docs/development.md#precompiled-standard-library).
-
-On Apple Silicon, `t/bootstrap --proofs` installs the pinned Lean SDK and builds
-the reusable checker. Repeating bootstrap reuses the installed checker when
-its sources, SDK, and toolchain match. With the checker configured, `t/test` reuses
-proofs across worktrees in `$(t/dev-cache-dir)/proof-cache` unless you set
-`WITCHY_PROOF_CACHE`. Rust integration tests
-select the checker individually so tests that exercise missing-checker behavior
-still run in isolation.
-
-For direct native compiler builds on macOS arm64, Linux arm64, and Linux
-x86-64, run `t/bootstrap --native`. It uses the Rust, Cargo, and MBX versions
-pinned in `mise.toml` from your PATH, or provisions them with mise.
-It builds `witchyc` and prints the pinned Lean
-SDK's `bin` directory. Set `WITCHY_WASM_LEAN_ROOT` to that directory's parent
-for standalone proof checking and [native Grimoire installation](grimoire/native/README.md).
-The Grimoire installer records the SDK path for subsequent shells.
-This path needs the platform C toolchain. Bootstrap downloads the Lean SDK
-using curl and a tar command with Zstandard support, or uses the pinned
-installation at `WITCHY_LEAN_BIN`. It runs without Python, Wasmtime, or an
-installed Witchy package manager or registry.
-
-Set `WITCHY_WASM_TEST_READY_BINDING` to use an existing checker or
-`WITCHY_PROOF_CACHE` to use a different private cache directory. For a separate
-Lean installation without a reusable checker, set `WITCHY_WASM_TEST_LEAN_ROOT`.
-
-See [compiler development](witchyc/docs/development.md) for the proof checker setup and compiler test commands.
-
-Coven's approval and release workers use the capability-free [WebAuthn verification package](witchyc/packages/webauthn/README.md) through pinned `@webauthn` imports. Coven owns enrollment, challenge and origin checks, and the SQLite counter transaction.
