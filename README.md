@@ -14,9 +14,11 @@ Witchy's core security primitive is its capabilities model. The following progra
 
 `main.wy`
 ```python
+import fs
+import string
 import third_party
 
-fn main(input: File<Read>,  allocator: Allocator) -> Result<(), U64>:
+fn main(input: File<Read>, allocator: Allocator) -> Result<(), U64>:
     let Ok(text) = input.read_text(&allocator) else Err(_):
         return Err(1)
     third_party.handle_text(&text)
@@ -36,7 +38,7 @@ source = { type = "path" }
 input = { from = "arg", name = "source" }
 ```
 
-Even if `third_party` is a malicious dependency it has no access to networking, the file system, or even allocation. It can't do much of anything.
+Even if `third_party` is a malicious dependency it has no access to networking, the file system, or even allocation. It can read the text you handed it. That's about it.
 
 In fact, on Linux, Witchy programs will *automatically* sandbox themselves with `Landlock` and seccomp so that even if there were some sort of memory safety issue the program would remain constrained.
 
@@ -46,7 +48,7 @@ The security premise of Witchy extends radically beyond this - the release manag
 
 ## Fast
 
-Witchy's performance is intended to compete with or exceed Rust. It does not today. It probably won't for a long time, that's just the reality of competing with a language backed by LLVM that's had a decade of development. But the memory model of Witchy is similar to Rust and Witchy has optimizations that are not easily available to Rust code. In theory, Witchy is the faster language. In practice, except to be faster than Go but slower than Rust.
+Witchy's performance is intended to compete with or exceed Rust. It does not today. It probably won't for a long time, that's just the reality of competing with a language backed by LLVM that's had a decade of development. But the memory model of Witchy is similar to Rust and Witchy has optimizations that are not easily available to Rust code. I think there's a very real possibility that Witchy will eventually be the faster language. In practice, expect to be faster than Go but slower than Rust.
 
 Witchy has a few optimizations that other languages don't typically have. 
 
@@ -70,6 +72,8 @@ fn main(out: Console<Write>):
     out.print_int(count_zeros(&values))
 ```
 
+What's interesting here is that the proof is actually useful to the optimizer. We know that `count` can never be greater than the number of elements we've visited, so we know that incrementing it can never overflow. Witchy can just skip the overflow check entirely.
+
 Without the proof — ARM64
 ```
 adds    x1, x1, x3
@@ -86,9 +90,11 @@ nopanic fn lookup<G: Brand>(d: &Distances<G>, n: Node<G>) -> U64:
     return d.get(n)
 ```
 
-The branded lookup guarantees that n is in bounds, eliminating the need for a runtime bounds check.
+`G` tells us that `n` and `d` came from the same opening of the graph. The graph library guarantees that every node issued under that brand is a valid index into the distances table.
 
-There are a number of other optimizations like static effects, `nopanic`, etc.
+So we can skip the bounds check. The brand itself doesn't exist at runtime.
+
+There are a number of other interesting features that make optimizations possible, like static effects, `nopanic`, etc.
 
 ## Productive
 
