@@ -52,7 +52,7 @@ impl Waiting {
             // A constant is evaluated whether or not it is read, a `nopanic fn` is emitted to be
             // held to its promise, and a proof view is read by every type that uses it.
             if !standard.get(f.module as usize).copied().unwrap_or(false) || f.name.starts_with("#constant")
-                || f.nopanic.is_some() || views.contains(&definition) || opaque(declaration) { continue; }
+                || f.nopanic.is_some() || f.tailrec.is_some() || views.contains(&definition) || opaque(declaration) { continue; }
             waiting.slots[slot] = true;
             by_name.insert(f.name.as_str(), slot);
             if let Some(method) = method { waiting.methods.entry(method.to_owned()).or_default().push(slot); }
@@ -95,7 +95,7 @@ impl Waiting {
                 name: f.name.clone(), checked_nodes: 0, checks: 0, params: sig.params.clone(), result: sig.result,
                 locals: Vec::new(), local_names: BTreeMap::new(), body: Vec::new().into(), addressed: BTreeSet::new(), element_limits: Vec::new(), layout_arms: None,
                 steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
-                required: false, unchecked: true, nopanic: None, module: f.module, pure: f.pure, suspends: f.suspends,
+                required: false, unchecked: true, nopanic: None, tailrec: None, module: f.module, pure: f.pure, suspends: f.suspends,
             };
             let facts = Facts::of(f, &sig.predicates);
             Some((function, facts))

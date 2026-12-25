@@ -398,7 +398,7 @@ pub(super) fn prove_projections(layouts: &Types, functions: &mut [super::Functio
         Some((receiver, Contract {
             assumed: vec![clause(op, part.clone(), upper.clone())],
             ensures: vec![clause("=", Math::Result, part), clause(op, Math::Result, upper)],
-            requires: vec![], effects: vec![], elements: vec![], nodes: 9, record: None, memory: None,
+            requires: vec![], tail_invariants: vec![], effects: vec![], elements: vec![], nodes: 9, record: None, memory: None,
         }))
     }
 

@@ -290,9 +290,10 @@ fn compile_with(
     let secrets = std::mem::take(&mut logical.secret_slots);
     // Instance planning consumes the source call edges. Use them only to schedule
     // likely leaves first. The finished CLIF determines eligibility.
-    let source_leaves: Vec<_> = logical.functions.iter().map(|f| f.calls.is_empty()).collect();
+    let mut source_leaves: Vec<_> = logical.functions.iter().map(|f| f.calls.is_empty()).collect();
     let phase = Instant::now();
     let plan = instances::prepare(logical)?;
+    source_leaves.resize(plan.definitions.len(), false);
     if plan.test_streams && test.is_none() {
         return Err(error("only a package test can create or control a scripted stream"));
     }

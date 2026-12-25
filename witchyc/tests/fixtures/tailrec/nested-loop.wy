@@ -1,0 +1,16 @@
+// Tail call inside a nested `while` loop lowers using a jump flag to break out of
+// the inner loop and continue the outer tail-recursion loop.
+import console
+
+tailrec fn find_next(n: U64, target: U64) -> U64:
+    if n >= target:
+        return n
+    let mut i: U64 = 0
+    while i < 5:
+        if i == 3:
+            return find_next(n + 1, target)
+        i += 1
+    return 0
+
+fn main(out: Console<Write>):
+    out.print_int(find_next(0, 50000))

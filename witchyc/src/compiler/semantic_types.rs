@@ -1112,6 +1112,38 @@ impl Types {
             T::Anonymous(fields) => { let fields=fields.iter().map(|(n,t)| Ok((n.clone(),self.materialize(t,params)?))).collect::<Result<Vec<_>>>()?; self.anonymous(fields) },
         }
     }
+    /// Synthetic anonymous record for packing a mutual-`tailrec` SCC arm's non-unit parameters
+    /// in the dispatch loop's local state. Allows any movable parameter type (including capabilities).
+    pub fn tail_state_record(&mut self, field_tys: Vec<Ty>) -> Result<Ty> {
+        if let Some(&t) = field_tys.iter().find(|&&t| self.immovable_type(t)) {
+            return Err(error(format!("`{}` is `!Move` and cannot be passed across a mutually recursive `tailrec` dispatch loop", self.type_name(t).unwrap_or_default())));
+        }
+        let fields: Vec<(String, Ty)> = field_tys.into_iter().enumerate().map(|(i, ty)| (format!("p{i:04}"), ty)).collect();
+        let same = |a: &Aggregate| a.origin.is_none()
+            && matches!(&a.kind, Kind::Record(name) if name.is_empty())
+            && a.fields.len() == fields.len()
+            && a.fields.iter().zip(&fields).all(|(f, (n, t))| f.name == *n && f.ty == *t);
+        if let Some(id) = self.aggregates.iter().position(same) { return Ok(Ty::Aggregate(id as u32)); }
+        let properties = self.combine(fields.iter().map(|(_, t)| *t));
+        let concrete = fields.iter().all(|(_, t)| self.concrete(*t));
+        let fields = fields.into_iter().map(|(name, ty)| Field { name, ty }).collect();
+        let ty = Ty::Aggregate(self.aggregates.len() as u32);
+        self.aggregates.push(Aggregate { kind: Kind::Record(String::new()), fields, origin: None, concrete, properties, building: false, recursive: false });
+        self.walked_grow();
+        self.order.push(LayoutEntry::Value(ty));
+        Ok(ty)
+    }
+    /// Synthetic anonymous sum for a mutual-`tailrec` SCC dispatch loop (up to 255 states).
+    pub fn tail_state_sum(&mut self, arms: Vec<Ty>) -> Result<Ty> {
+        if arms.is_empty() || arms.len() > 255 {
+            return Err(error("a mutually recursive `tailrec` group has at most 255 functions"));
+        }
+        let names = (0..arms.len()).map(|k| format!("#TailArm{k}")).collect();
+        let ty = self.intern_sum(arms, names, None)?;
+        let Ty::Sum(id) = ty else { unreachable!() };
+        self.sums[id as usize].anonymous = true;
+        Ok(ty)
+    }
     /// The record with exactly these labelled fields. Label order does not matter and there is one per shape.
     pub fn anonymous(&mut self, mut fields: Vec<(String,Ty)>) -> Result<Ty> {
         if fields.first().is_some_and(|(n,_)| n=="#row") { self.splice_row(&mut fields,false)?; }

@@ -285,7 +285,7 @@ pub(super) fn resolve(f:&a::Function,scope:&BTreeMap<String,(u32,Ty)>,types:&Typ
             for e in invariants{r.post=false;assumes.push((module,r.predicate(e,0)?));if *mutable{r.post=true;maintains.push((module,r.predicate(e,0)?));}}
             r.base=None;}
     }
-    let nodes=r.nodes;let(borrow,mutable,borrowed)=scope.values().filter_map(|(id,t)|if let Ty::Borrow{mutable,pointee}=t{Some((*id,*mutable,pointee.ty()))}else{None}).max_by_key(|(_,mutable,_)|*mutable).ok_or_else(||error("memory contracts require one borrowed focus"))?;Ok(super::contract::Contract{requires:vec![],ensures:vec![],assumed:vec![],effects:vec![],elements:vec![],nodes,record:None,memory:Some(MemoryContract{requires,ensures,nodes,element,result,mutable,borrow,borrowed,assumes,maintains,module:f.module})})
+    let nodes=r.nodes;let(borrow,mutable,borrowed)=scope.values().filter_map(|(id,t)|if let Ty::Borrow{mutable,pointee}=t{Some((*id,*mutable,pointee.ty()))}else{None}).max_by_key(|(_,mutable,_)|*mutable).ok_or_else(||error("memory contracts require one borrowed focus"))?;Ok(super::contract::Contract{requires:vec![],tail_invariants:vec![],ensures:vec![],assumed:vec![],effects:vec![],elements:vec![],nodes,record:None,memory:Some(MemoryContract{requires,ensures,nodes,element,result,mutable,borrow,borrowed,assumes,maintains,module:f.module})})
 }
 
 /// Invariants resolve at the actual typed head scope, against function-entry old snapshots.

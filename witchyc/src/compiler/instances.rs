@@ -160,6 +160,7 @@ fn take_instance(source: &mut Function) -> Function {
         layout_arms: take(&mut source.layout_arms),
         required: source.required,
         nopanic: source.nopanic.clone(),
+        tailrec: source.tailrec.clone(),
         module: source.module,
         pure: source.pure,
         suspends: source.suspends,
@@ -885,7 +886,9 @@ fn plan(mut p:Program,quiet:super::effects::Quiet)->Result<Plan>{
         let required=format!("{}.",found.trait_name);
         for name in &trait_methods { if let Some(method)=name.strip_prefix(&required) { headers.insert(found.method(method),found.header.clone()); } }
     }
-    Ok(Plan{definitions,instances,types:b.types,main,constant_limits,unreached,headers,shared_streams,byte_input_only,sets_clock,test_directories,test_streams})
+    let mut plan = Plan{definitions,instances,types:b.types,main,constant_limits,unreached,headers,shared_streams,byte_input_only,sets_clock,test_directories,test_streams};
+    super::tailrec::lower_mutual(&mut plan)?;
+    Ok(plan)
 }
 
 #[cfg(test)]

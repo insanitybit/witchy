@@ -395,6 +395,9 @@ pub(super) struct InstanceCall {
     pub substitutions: Vec<Ty>,
     pub args: Vec<Expr>,
     pub result: Ty,
+    /// True if any argument borrows storage owned by the caller's own stack frame
+    /// (rather than an external borrow/view parameter). Used by `tailrec` checking.
+    pub borrows_frame: bool,
     /// Where the call is written: for a refusal's line only (instances.rs).
     #[image_location]
     pub at: (u32, u32),
@@ -469,6 +472,8 @@ pub(super) struct Function {
     pub unchecked: bool,
     /// `nopanic fn`: refused unless what is emitted for it cannot trap (traps.rs); the keyword's place.
     pub nopanic: Option<std::ops::Range<usize>>,
+    /// `tailrec fn`: checked and lowered to guarantee constant-stack recursion (tailrec.rs); the keyword's place.
+    pub tailrec: Option<std::ops::Range<usize>>,
     /// The file it was written in (an index into the bundle's files).
     pub module: u32,
     /// `pure fn`: for a trait's method, one a contract may read as a value of its receiver.

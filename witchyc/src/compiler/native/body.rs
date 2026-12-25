@@ -1009,6 +1009,16 @@ impl Body<'_, '_> {
         result
     }
 
+    fn infinite_loop(&mut self, statements: &[Stmt]) -> Result<()> {
+        let head = self.fb.create_block();
+        self.fb.ins().jump(head, &[]);
+        self.switch_to(head);
+        if self.block(statements, Some((head, head)))? {
+            self.fb.ins().jump(head, &[]);
+        }
+        Ok(())
+    }
+
     fn scalar_loop(&mut self, condition: &Expr, statements: &[Stmt]) -> Result<()> {
         let previous = self.prepared_index;
         if let Some(index) = self.prepare_index(condition, statements) {
@@ -1226,6 +1236,10 @@ impl Body<'_, '_> {
                     }
                 }
                 Stmt::While(condition, body, _) => {
+                    if matches!(condition.kind, Logical::Bool(true)) && !has_loop_break(body) {
+                        self.infinite_loop(body)?;
+                        return Ok(false);
+                    }
                     if self.loops.fusion
                         && let Some(next) = self.fuse_numeric(statements, pos)?
                     {
@@ -1344,6 +1358,17 @@ impl Body<'_, '_> {
         let value = self.fb.ins().icmp(comparison, left, right);
         self.fb.ins().uextend(I64, value)
     }
+}
+
+fn has_loop_break(statements: &[Stmt]) -> bool {
+    statements.iter().any(|stmt| match stmt {
+        Stmt::Break => true,
+        Stmt::If(_, yes, no) => has_loop_break(yes) || has_loop_break(no),
+        Stmt::Match { arms, .. } => arms.iter().any(|arm| has_loop_break(&arm.body)),
+        // Breaks inside an inner loop belong to that inner loop.
+        Stmt::While(..) => false,
+        _ => false,
+    })
 }
 
 // Follow a returned value backwards through consecutive local bindings.

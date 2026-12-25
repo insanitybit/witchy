@@ -1,0 +1,10 @@
+// Automatic self-tail-call elimination for straightforward unannotated functions.
+import console
+
+fn auto_sum(n: U64, acc: U64) -> U64:
+    if n == 0:
+        return acc
+    return auto_sum(n - 1, acc + n)
+
+fn main(out: Console<Write>):
+    out.print_int(auto_sum(100000, 0))

@@ -15,7 +15,7 @@ impl Checker<'_> {
                 Post::Match { value, arms } => mentions(value) || arms.iter().any(|arm| posts(&arm.clauses)),
             })
         }
-        if !self.contracted || !(f.requires.iter().any(mentions) || posts(&f.ensures)) { return Ok(None); }
+        if !self.contracted || !(f.requires.iter().any(mentions) || f.tail_invariants.iter().any(mentions) || posts(&f.ensures)) { return Ok(None); }
         let mut resolved = f.clone();
         let mut result = Ok(());
         resolved.clauses(&mut |clause, binder| clause.visit_mut(&mut |e| {

@@ -1,0 +1,11 @@
+// Refused: passing a reference to a current-frame local into a recursive tail call
+// would alias/invalidate the reference when the frame is reused.
+tailrec fn borrow_local(n: U64, r: &U64) -> U64:
+    if n == 0:
+        return *r
+    let next = n - 1
+    return borrow_local(next, &next)
+
+fn main():
+    let x: U64 = 3
+    let _ = borrow_local(3, &x)

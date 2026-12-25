@@ -1,0 +1,27 @@
+// Mutually recursive `tailrec` functions lowered into a shared dispatch loop:
+// 200,000 mutual calls execute in constant stack space on both Wasm and Native.
+import console
+
+tailrec fn is_even(n: U64) -> Bool:
+    if n == 0:
+        return true
+    return is_odd(n - 1)
+
+tailrec fn is_odd(n: U64) -> Bool:
+    if n == 0:
+        return false
+    return is_even(n - 1)
+
+fn main(out: Console<Write>):
+    if is_even(200000):
+        out.print_int(1)
+    else:
+        out.print_int(0)
+    if is_odd(199999):
+        out.print_int(1)
+    else:
+        out.print_int(0)
+    if is_even(199999):
+        out.print_int(1)
+    else:
+        out.print_int(0)

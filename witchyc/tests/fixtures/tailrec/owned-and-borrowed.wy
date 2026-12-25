@@ -1,0 +1,29 @@
+// `tailrec fn` forwarding external borrows (`&[U64]`, `&mut U64`, sub-slices) and
+// threading owned values (`Box<U64>`) across iterations.
+import console
+
+tailrec fn sum_slice(xs: &[U64], acc: U64) -> U64:
+    if xs.len() == 0:
+        return acc
+    return sum_slice(xs.part(1, xs.len()), acc + xs[0])
+
+tailrec fn bump_mut(counter: &mut U64, steps: U64) -> U64:
+    if steps == 0:
+        return *counter
+    *counter += 2
+    return bump_mut(counter, steps - 1)
+
+tailrec fn pass_box(n: U64, held: Box<U64>) -> Box<U64>:
+    if n == 0:
+        return held
+    return pass_box(n - 1, held)
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let values: [U64; 5] = [10, 20, 30, 40, 50]
+    out.print_int(sum_slice(values.slice(), 0))
+    let mut c: U64 = 1
+    out.print_int(bump_mut(&mut c, 5000))
+    let Ok(boxed) = memory.try_box(&allocator, 77) else Err(_):
+        return
+    let back = pass_box(10000, boxed)
+    out.print_int(memory.unbox(back))

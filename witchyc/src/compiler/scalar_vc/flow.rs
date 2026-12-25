@@ -91,7 +91,12 @@ impl Context<'_> {
             Stmt::Expire(_) => {}
             // A call's result waits in a local only along straight-line code.
             Stmt::If(condition, yes, no) => { let flow = self.branch(condition, yes, no)?; self.pending.clear(); return Ok(flow); }
-            Stmt::While(condition, body, invariants) => { self.pending.clear(); self.repeat(condition, body, invariants)?; self.pending.clear(); }
+            Stmt::While(condition, body, invariants) => {
+                self.pending.clear();
+                let flow = self.repeat(condition, body, invariants)?;
+                self.pending.clear();
+                if flow == Flow::Ends { return Ok(Flow::Ends); }
+            }
             Stmt::Match { value, arms } => { let flow = self.select(value, arms)?; self.pending.clear(); return Ok(flow); }
             // A pass that ends early still ends with the invariants: `continue` goes back to the
             // head, and `break` leaves a loop after which they are all that is known.
@@ -331,7 +336,7 @@ impl Context<'_> {
     /// A loop: the invariants hold on entry, each pass keeps them, and after the loop they hold
     /// with the condition false. Locals the body assigns are unknown at the head. A loop that
     /// `break` can leave is left with the invariants alone: the condition may still be true.
-    fn repeat(&mut self, condition: &Expr, body: &[Stmt], invariants: &Invariants) -> Result<()> {
+    fn repeat(&mut self, condition: &Expr, body: &[Stmt], invariants: &Invariants) -> Result<Flow> {
         let (mut assigned, jumps) = scan::loop_effects(condition, body);
         // A pool lent `&` changes when a cell is claimed or a range added (tokens.rs): any
         // loop may change one, so a local that holds or reaches one is unknown at the head.
@@ -374,8 +379,13 @@ impl Context<'_> {
             // through the invariants, which every way out of the loop has shown.
             self.state.retain(|(local, _), _| !assigned.contains(local));
             for clause in &invariants.scalar { let fact = self.invariant(clause)?; self.hypotheses.push(fact); }
-        } else { self.guard(not(&again)); }
-        Ok(())
+            Ok(Flow::Falls)
+        } else if matches!(condition.kind, Value::Bool(true)) {
+            Ok(Flow::Ends)
+        } else {
+            self.guard(not(&again));
+            Ok(Flow::Falls)
+        }
     }
     /// A match: each arm runs from the same state; afterwards one of the arms that continue was taken.
     pub(super) fn select(&mut self, value: &Expr, arms: &[Arm]) -> Result<Flow> {

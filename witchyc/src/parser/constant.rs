@@ -82,14 +82,14 @@ pub(super) fn lift(tokens: Vec<Token>, modules: &[usize], sites: Sites) -> Resul
         if start < through || (start > 0 && !matches!(tokens[start - 1].kind, Kind::Newline | Kind::Dedent)) {
             continue;
         }
-        if word(tokens.get(at), "const") && word(tokens.get(at + 1), "fn") {
+        if word(tokens.get(at), "const") && (word(tokens.get(at + 1), "fn") || (word(tokens.get(at + 1), "tailrec") && word(tokens.get(at + 2), "fn"))) {
             let here = file(tokens[at].span.start);
             let head = tokens[at..].iter().position(|t| t.kind == Kind::Newline).map(|i| i + at)
                 .ok_or_else(|| Diagnostic::new("W0100", tokens[at].span.clone(), "expected a const function body"))?;
             let end = super::static_if::block(&tokens, head + 1, &tokens[at])? + 1;
             // Preserve literal substitution for the original scalar subset (including
             // array lengths). All bodies still go through the ordinary parser and checker.
-            if word(tokens.get(head + 2), "return")
+            if word(tokens.get(at + 1), "fn") && word(tokens.get(head + 2), "return")
                 && let Ok((name, function)) = scalar_function(&tokens, at, end, modules, here, &functions)
             {
                 functions.insert((here, name), function);

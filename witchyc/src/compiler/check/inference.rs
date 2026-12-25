@@ -81,7 +81,7 @@ impl Checker<'_> {
             self.call_spans.push((expr.span.start, expr.span.end));
             return Ok(Expr { ty: expected, kind: Value::Call(InstanceCall {
                 definition, instance: None, contract_site, substitutions: vec![], args: vec![value],
-                result: expected, at: (expr.span.start as u32, expr.span.end as u32)
+                result: expected, borrows_frame: false, at: (expr.span.start as u32, expr.span.end as u32)
             }) });
         }
         if value.ty != original && super::core_emit::recording() {

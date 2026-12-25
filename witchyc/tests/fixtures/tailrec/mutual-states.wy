@@ -1,0 +1,31 @@
+// 3-state mutually recursive `tailrec` machine with differing parameter counts,
+// differing types (scalars, Bool, &[U64], owned Box<U64>), and a nested loop tail call.
+import console
+
+tailrec fn state_a(n: U64, acc: U64, held: Box<U64>) -> U64:
+    if n == 0:
+        return acc + memory.unbox(held)
+    return state_b(n - 1, acc + 1, true, held)
+
+tailrec fn state_b(n: U64, acc: U64, double: Bool, held: Box<U64>) -> U64:
+    if n == 0:
+        return acc + memory.unbox(held)
+    if double:
+        return state_c(n - 1, acc + 2, held)
+    return state_a(n - 1, acc, held)
+
+tailrec fn state_c(n: U64, acc: U64, held: Box<U64>) -> U64:
+    let mut k: U64 = 0
+    while k < 3:
+        if k == 2:
+            if n == 0:
+                return acc + memory.unbox(held)
+            return state_a(n - 1, acc + 3, held)
+        k += 1
+    return memory.unbox(held)
+
+fn main(out: Console<Write>, allocator: Allocator):
+    let Ok(boxed) = memory.try_box(&allocator, 100) else Err(_):
+        return
+    // 30000 steps = 10000 cycles of (a:+1, b:+2, c:+3) => 60000 + 100 = 60100
+    out.print_int(state_a(30000, 0, boxed))

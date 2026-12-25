@@ -18,7 +18,7 @@ fn scalar_math(m:&super::contract::Math,args:&[Symbol],result:Option<&str>)->Opt
         M::Binding(i)=>match args.get(*i as usize)?{Symbol::Nat(text)=>Some(text.clone()),_=>None},
         M::Result=>result.map(str::to_string),
         M::Add(a,b)=>pair(a,b,"+"),M::Sub(a,b)=>pair(a,b,"-"),M::Mul(a,b)=>pair(a,b,"*"),M::Div(a,b)=>pair(a,b,"/"),M::Mod(a,b)=>pair(a,b,"%"),
-        M::Const(_)|M::Int(_)|M::Cast(..)|M::Observe{..}|M::Field{..}=>None,
+        M::Const(_)|M::Int(_)|M::OldBinding(_)|M::Cast(..)|M::Observe{..}|M::Field{..}=>None,
     }
 }
 /// `truth` is the answer when the callee returns a Bool: a clause reads it only as `Truth(Result)`.

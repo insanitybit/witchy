@@ -241,7 +241,7 @@ fn prepare_suffix(suffix: &str, end: usize, modules: &[usize], target: Target) -
     // A second dependency may start directly with a declaration. Preserve
     // the top-level token boundary needed to replay the trailing dedents.
     if !matches!(&first.kind, Kind::Name(n) if n=="import" ||
-        (modules.last()!=Some(&end) && matches!(n.as_str(),"pub"|"fn"|"impl"|"type"|"trait"|"pure"|"nopanic")))
+        (modules.last()!=Some(&end) && matches!(n.as_str(),"pub"|"fn"|"impl"|"type"|"trait"|"pure"|"nopanic"|"tailrec")))
     {
         return None;
     }

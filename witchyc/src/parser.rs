@@ -1798,7 +1798,7 @@ impl Parser {
     }
 
     fn declaration_after(&mut self, public: bool) -> Result<Declaration, Diagnostic> {
-        if public && !matches!(&self.token().kind, Kind::Name(n) if matches!(n.as_str(), "fn" | "const" | "pure" | "nopanic" | "gen" | "type" | "sealed" | "dyn" | "trait" | "capability" | "grantable" | "predicate" | "trusted")) {
+        if public && !matches!(&self.token().kind, Kind::Name(n) if matches!(n.as_str(), "fn" | "const" | "pure" | "nopanic" | "tailrec" | "gen" | "type" | "sealed" | "dyn" | "trait" | "capability" | "grantable" | "predicate" | "trusted")) {
             return Err(self.error("`pub` goes before `fn`, `type`, `trait` or `capability`"));
         }
         // `grantable capability UiRoot:`: policy data `main` may take, granted by the run.
@@ -1920,13 +1920,17 @@ impl Parser {
         }
         let case = self.specialization()?;
         let const_fn = self.keyword("const");
-        if const_fn && !matches!(&self.token().kind, Kind::Name(n) if n == "fn") {
+        if const_fn && !matches!(&self.token().kind, Kind::Name(n) if matches!(n.as_str(), "fn" | "tailrec")) {
             return Err(self.error("expected a function after `const`"));
         }
         let pure = self.keyword("pure");
         let at = self.token().span.clone();
         let nopanic = self.keyword("nopanic").then_some(at);
-        if (pure || nopanic.is_some()) && !matches!(&self.token().kind, Kind::Name(n) if n == "fn") { return Err(self.error("`pure` and `nopanic` go before `fn`, in that order")); }
+        let tailrec_at = self.token().span.clone();
+        let tailrec = self.keyword("tailrec").then_some(tailrec_at);
+        if (pure || nopanic.is_some() || tailrec.is_some()) && !matches!(&self.token().kind, Kind::Name(n) if n == "fn") {
+            return Err(self.error("`pure`, `nopanic` and `tailrec` go before `fn`, in that order"));
+        }
         if self.keyword("fn") {
             let at = self.token().span.clone();
             let mut function = self.function()?;
@@ -1934,8 +1938,12 @@ impl Parser {
             function.const_fn = const_fn;
             function.pure = pure;
             function.nopanic = nopanic;
+            function.tailrec = tailrec;
             function.sealed = sealed_function;
             if function.required { return Err(Diagnostic::new("W0100", at, "a function needs a body")); }
+            if !function.tail_invariants.is_empty() && function.tailrec.is_none() {
+                return Err(Diagnostic::new("W0100", function.tail_invariants[0].span.clone(), "`invariant` in a function header requires `tailrec fn`"));
+            }
             return Ok(Declaration::Function(function));
         }
         let dynamic = self.keyword("dyn");
@@ -2062,6 +2070,9 @@ impl Parser {
                 // `pure fn len(self: &Self) -> U64`: every implementation is pure, so a contract
                 // may read it (`requires index < self.len()`).
                 let pure = self.keyword("pure");
+                if self.keyword("tailrec") {
+                    return Err(Diagnostic::new("W0100", method_span, "`tailrec` belongs on a function or method implementation, not a trait method signature"));
+                }
                 if !self.keyword("fn") { return Err(self.error("a trait lists method signatures: `fn name(self: &Self) -> Type`")); }
                 // A method with a body is a default: an impl that leaves it out has it.
                 let provided = self.default_method_ahead();
@@ -2196,10 +2207,12 @@ impl Parser {
                 let pure = self.keyword("pure");
                 let at = self.token().span.clone();
                 let nopanic = self.keyword("nopanic").then_some(at);
+                let tailrec_at = self.token().span.clone();
+                let tailrec = self.keyword("tailrec").then_some(tailrec_at);
                 // `gen fn` in an impl: a generator method. Its state type and `next` go beside
                 // the program's other declarations; the method itself makes the state.
                 if implements.is_none() && matches!(&self.token().kind, Kind::Name(n) if n == "gen") && matches!(self.peek_token(self.cursor + 1).map(|t| &t.kind), Some(Kind::Name(n)) if n == "fn") {
-                    if const_fn || pure || nopanic.is_some() { return Err(Diagnostic::new("W0100", method_span, "a generator method cannot be `const`, `pure` or `nopanic`")); }
+                    if const_fn || pure || nopanic.is_some() || tailrec.is_some() { return Err(Diagnostic::new("W0100", method_span, "a generator method cannot be `const`, `pure`, `nopanic` or `tailrec`")); }
                     let Type::Named(owner, _) = &target else { return Err(Diagnostic::new("W0100", method_span, "a generator method belongs to a named type")); };
                     let at = self.token().span.clone();
                     self.take();
@@ -2259,9 +2272,13 @@ impl Parser {
                 method.const_fn = const_fn;
                 method.pure = pure;
                 method.nopanic = nopanic;
+                method.tailrec = tailrec;
                 // A trait's methods are as visible as the trait.
                 method.public = public || implements.is_some();
                 if method.required { return Err(Diagnostic::new("W0100", method_span, "a method needs a body")); }
+                if !method.tail_invariants.is_empty() && method.tailrec.is_none() {
+                    return Err(Diagnostic::new("W0100", method.tail_invariants[0].span.clone(), "`invariant` in a function header requires `tailrec fn`"));
+                }
                 let call_trait = implements.as_deref().is_some_and(|t| ["WitchyFn", "WitchyOnce"].iter().any(|family| t.strip_prefix(family).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))));
                 if call_trait && matches!(method.name.as_str(), "call" | "call_once") { method.made = Some(crate::ast::Made::Call); }
                 methods.push((method, method_span));
@@ -2911,7 +2928,7 @@ impl Parser {
         if !self.keyword("specialize") { return Ok(None); }
         self.expect(Kind::Symbol("<"))?;
         let types = self.parameters(">", |parser| parser.ty().map(|ty| ty.render()))?;
-        if !matches!(&self.token().kind, Kind::Name(n) if matches!(n.as_str(), "fn" | "pure" | "nopanic")) {
+        if !matches!(&self.token().kind, Kind::Name(n) if matches!(n.as_str(), "fn" | "pure" | "nopanic" | "tailrec")) {
             return Err(self.error("a specialization needs a function body"));
         }
         Ok(Some(["$case$", &types.join(",")].concat()))
@@ -3044,13 +3061,13 @@ impl Parser {
         )? < trait_slots { trait_slots } else { 0 };
         if self.eat(&Kind::Newline) {
             self.quiet = outer_quiet;
-            return Ok(Function { predicates, const_fn: false, derived: false, name, generics, inherited, any, bounds, required: true, module, public: true, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, excludes, callback_effects, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
+            return Ok(Function { predicates, const_fn: false, derived: false, name, generics, inherited, any, bounds, required: true, module, public: true, sealed: false, pure: false, nopanic: None, tailrec: None, span: start.clone(), suspends, excludes, callback_effects, nosuspend, quiet: Vec::new(), parameters, defaults, result, body: Vec::new(), requires: Vec::new(), tail_invariants: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes, made: None });
         }
         let enclosing = self.generic_predicates.len();
         self.generic_predicates.extend_from_slice(&predicates);
-        let (requires, ensures, keeps, body) = self.nested(|parser| {
+        let (requires, tail_invariants, ensures, keeps, body) = self.nested(|parser| {
             parser.open_block()?;
-            let (mut requires, mut ensures, mut keeps) = (Vec::new(), Vec::new(), Vec::new());
+            let (mut requires, mut tail_invariants, mut ensures, mut keeps) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
             loop {
                 if parser.at(&Kind::Name("keeps".into())) && matches!(&parser.read_token(parser.cursor + 1).kind, Kind::Name(_)) {
                     // `keeps lent`: the first parameter, a `&mut`, keeps what these lend until it
@@ -3063,11 +3080,13 @@ impl Parser {
                     keeps.push(Keeps { from, span });
                 } else if parser.keyword("requires") {
                     requires.push(parser.spec_clause()?);
+                } else if parser.keyword("invariant") {
+                    tail_invariants.push(parser.spec_clause()?);
                 } else if parser.keyword("ensures") {
                     ensures.push(parser.postcondition()?);
                 } else { break }
             }
-            if !requires.is_empty() && ensures.is_empty() {
+            if (!requires.is_empty() || !tail_invariants.is_empty()) && ensures.is_empty() {
                 ensures.push(Postcondition::truth(start.clone()));
             }
             if parser.keyword("by") {
@@ -3078,13 +3097,13 @@ impl Parser {
             let mut body = Vec::new();
             while !parser.at(&Kind::Dedent) { parser.statement_into(&mut body)?; }
             parser.expect(Kind::Dedent)?;
-            Ok((requires, ensures, keeps, body))
+            Ok((requires, tail_invariants, ensures, keeps, body))
         })?;
         self.generic_predicates.truncate(enclosing);
         self.view = Vec::new();
         let quiet = std::mem::replace(&mut self.quiet, outer_quiet);
         let result = closure::returned(result, &body, &start, &self.closure_shapes, &self.closure_generics)?;
-        Ok(Function { predicates, const_fn: false, derived: false, name, generics, inherited, any, bounds, required: false, module, public: false, sealed: false, pure: false, nopanic: None, span: start.clone(), suspends, excludes, callback_effects, nosuspend, quiet, parameters, defaults, result, body, requires, ensures, keeps, projections: Vec::new(), lifetimes, made: None })
+        Ok(Function { predicates, const_fn: false, derived: false, name, generics, inherited, any, bounds, required: false, module, public: false, sealed: false, pure: false, nopanic: None, tailrec: None, span: start.clone(), suspends, excludes, callback_effects, nosuspend, quiet, parameters, defaults, result, body, requires, tail_invariants, ensures, keeps, projections: Vec::new(), lifetimes, made: None })
     }
     fn open_block(&mut self) -> Result<(), Diagnostic> {
         self.expect(Kind::Symbol(":"))?;
@@ -3922,7 +3941,7 @@ fn results(tokens: &[Token], modules: &[usize]) -> std::collections::BTreeMap<St
     let mut gen_fns = std::collections::BTreeSet::new();
     for at in 0..tokens.len() {
         if !matches!(&tokens[at].kind, Kind::Name(n) if n == "fn") { continue; }
-        if at > 0 && !matches!(tokens[at - 1].kind, Kind::Newline | Kind::Indent | Kind::Dedent) && !matches!(&tokens[at - 1].kind, Kind::Name(n) if matches!(n.as_str(), "pub" | "sealed" | "pure" | "nopanic" | "gen")) { continue; }
+        if at > 0 && !matches!(tokens[at - 1].kind, Kind::Newline | Kind::Indent | Kind::Dedent) && !matches!(&tokens[at - 1].kind, Kind::Name(n) if matches!(n.as_str(), "pub" | "sealed" | "pure" | "nopanic" | "tailrec" | "gen")) { continue; }
         let Some(Token { kind: Kind::Name(name), .. }) = tokens.get(at + 1) else { continue };
         // A generic function's result depends on the call: its name is known to be unknown, so a
         // plain function of the same name elsewhere does not lend it a type (red-team review).

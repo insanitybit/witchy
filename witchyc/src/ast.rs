@@ -375,6 +375,9 @@ pub struct Function {
     /// `nopanic fn`: checked, once its proofs are accepted, to have no way to trap in what is
     /// emitted, through what it calls too (src/compiler/traps.rs). The keyword's place.
     pub nopanic: Option<std::ops::Range<usize>>,
+    /// `tailrec fn`: checked and lowered to guarantee constant-stack recursion (src/compiler/tailrec.rs).
+    /// The keyword's place.
+    pub tailrec: Option<std::ops::Range<usize>>,
     /// Where its name is written: refusals of the function as a whole are placed there.
     pub span: std::ops::Range<usize>,
     /// `-> T suspends`: it may pause its task (docs/design-async.md). On a trait method, its
@@ -394,6 +397,8 @@ pub struct Function {
     pub result: Type,
     pub body: Vec<Statement>,
     pub requires: Vec<Expr>,
+    /// `invariant <expr>` clauses on a `tailrec fn` header: checked as loop invariants when lowered.
+    pub tail_invariants: Vec<Expr>,
     pub ensures: Vec<Postcondition>,
     /// `keeps lent`: the parameters whose loans the first parameter keeps.
     pub keeps: Vec<Keeps>,
@@ -434,13 +439,14 @@ impl Function {
             }
         }
         for clause in &mut self.requires { visit(clause, None); }
+        for clause in &mut self.tail_invariants { visit(clause, None); }
         posts(&mut self.ensures, None, visit);
     }
 
 /// A function the compiler writes, with no parameters and no result.
 pub(crate) fn generated(name: String, module: u32, span: &std::ops::Range<usize>, body: Vec<Statement>) -> Function {
-    Function { predicates: Vec::new(), const_fn: false, derived: false, name, generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module, public: true, sealed: false, pure: false, nopanic: None, span: span.clone(), suspends: false, excludes: 0, callback_effects: Vec::new(), nosuspend: Vec::new(), quiet: Vec::new(),
-        parameters: Vec::new(), defaults: Vec::new(), result: Type::Unit, body, requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes: Lifetimes::default(), made: None }
+    Function { predicates: Vec::new(), const_fn: false, derived: false, name, generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module, public: true, sealed: false, pure: false, nopanic: None, tailrec: None, span: span.clone(), suspends: false, excludes: 0, callback_effects: Vec::new(), nosuspend: Vec::new(), quiet: Vec::new(),
+        parameters: Vec::new(), defaults: Vec::new(), result: Type::Unit, body, requires: Vec::new(), tail_invariants: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(), lifetimes: Lifetimes::default(), made: None }
 }
 
 }
@@ -880,7 +886,7 @@ impl Program {
             }
             match (left, right) {
                 (Declaration::Function(left), Declaration::Function(right)) =>
-                    equal_fields_except!(left, right, Function, [body], const_fn, derived, name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, span, suspends, excludes, callback_effects, nosuspend, quiet, parameters, defaults, result, requires, ensures, keeps, predicates, projections, lifetimes, made),
+                    equal_fields_except!(left, right, Function, [body], const_fn, derived, name, generics, inherited, any, bounds, required, module, public, sealed, pure, nopanic, tailrec, span, suspends, excludes, callback_effects, nosuspend, quiet, parameters, defaults, result, requires, tail_invariants, ensures, keeps, predicates, projections, lifetimes, made),
                 _ => false,
             }
         })

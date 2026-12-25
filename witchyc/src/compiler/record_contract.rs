@@ -340,7 +340,7 @@ pub(super) fn resolve(f:&a::Function,scope:&BTreeMap<String,(u32,Ty)>,types:&Typ
         let mut found=vec![];sealed(types,Path{root:Root::Arm(arm),fields:vec![],ty,before:false},0,&mut found);
         for p in found{for(module,predicate)in stated(&mut r,p)?{maintains.push((selected,module,predicate));}}
     }
-    let nodes=r.nodes;Ok(super::contract::Contract{requires:vec![],ensures:vec![],assumed:vec![],effects:vec![],elements:vec![],nodes,record:Some(RecordContract{requires,ensures,nodes,element,assumes,maintains,module:f.module,mutable_owner}),memory:None})
+    let nodes=r.nodes;Ok(super::contract::Contract{requires:vec![],tail_invariants:vec![],ensures:vec![],assumed:vec![],effects:vec![],elements:vec![],nodes,record:Some(RecordContract{requires,ensures,nodes,element,assumes,maintains,module:f.module,mutable_owner}),memory:None})
 }
 
 /// Loop invariants of a record-model body: clauses over the current locals and `old` parameters.

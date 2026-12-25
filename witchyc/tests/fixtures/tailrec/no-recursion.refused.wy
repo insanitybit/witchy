@@ -1,0 +1,6 @@
+// Refused: `tailrec` requires at least one recursive call.
+tailrec fn not_recursive(x: U64) -> U64:
+    return x + 1
+
+fn main():
+    let _ = not_recursive(1)

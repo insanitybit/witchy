@@ -11674,3 +11674,36 @@ cases are refused. The [saved scalar](../tests/fixtures/flow/array-index-holder.
 case is accepted. These are translation tests against the existing
 loan model. Its handling of array selection still assumes the operation
 described above.
+
+## Guaranteed constant-stack tail recursion (`tailrec fn`)
+
+`tailrec fn` is a checked contextual modifier (`[pub [sealed]] [const] [pure] [nopanic] [tailrec] fn`)
+that guarantees constant stack depth on both Wasm and Native ARM64 without widening
+the Wasmtime host profile (`.wasm_tail_call(false)` remains closed).
+
+- **Shared logical-IR loop lowering:** Phase 1 self-`tailrec` functions (and straightforward
+  unannotated self-tail-recursive functions with parameters, excluding module constants and
+  proof views) are lowered in `compiler::tailrec` to a `While(Bool(true), ...)` loop with
+  mutable shadow locals (`cur_0..cur_n`). Entry parameters remain immutable so `old(param)`,
+  `ensures`, and loan roots keep their entry meanings. Tail calls nested inside an inner
+  `while` loop lower via an explicit jump flag and staging locals so `continue` cannot hit
+  the inner loop.
+- **Refusal rules:** Every recursive call in a `tailrec` SCC must be in strict tail position
+  (after `using` / late-disposal lowering, so pending destructors after the call are rejected
+  rather than reordered), must not pass references rooted in current-frame locals (which
+  shadow-local overwrite would alias or invalidate), and must stay within a closed `tailrec`
+  SCC. `tailrec` is refused on `main`, `suspends`, `gen fn`, bodyless trait methods, and
+  functions with no recursive tail call.
+- **Proof integration:** Optional `invariant` clauses in a `tailrec fn` header (supporting
+  `old(param)` for scalar/Bool parameters) become invariants of the synthesized `while true`
+  loop and are proved by the existing scalar VC / Lean pipeline (`tailrec/proved-nopanic.wy`).
+- **Mutual recursion (Phase 2):** Concrete mutually recursive `tailrec` SCCs (`|C| >= 2`) are
+  lowered in `instances::plan` into a synthetic tagged state sum (`TailState`), one shared
+  dispatch loop (`tailrec#dispatch#<k>`), and single-call forwarding stubs on each SCC member,
+  bounding stack depth to 2 frames across differing parameter shapes, owned values, borrows,
+  and generic instantiations.
+- **Formal verification (Phase 3):** The standalone Lean 4 package in `witchyc/tailrec/`
+  proves exact observable-outcome and destructor-trace equivalence (for all fuel bounds,
+  without requiring termination), constant stack bounds (`<= 1` self, `<= 2` mutual),
+  borrow safety, contract preservation, and soundness counterexamples for frame borrows and
+  pending drops under standard Lean axioms only (`design-tailrec.md`).

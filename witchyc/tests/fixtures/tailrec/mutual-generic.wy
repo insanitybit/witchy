@@ -1,0 +1,16 @@
+// Generic mutually recursive `tailrec` functions monomorphized and SCC-lowered.
+import console
+
+tailrec fn ping<T>(n: U64, a: T, b: T) -> T:
+    if n == 0:
+        return a
+    return pong<T>(n - 1, b, a)
+
+tailrec fn pong<T>(n: U64, a: T, b: T) -> T:
+    if n == 0:
+        return a
+    return ping<T>(n - 1, b, a)
+
+fn main(out: Console<Write>):
+    out.print_int(ping<U64>(50001, 10, 20))
+    out.print_int(ping<U64>(50000, 10, 20))

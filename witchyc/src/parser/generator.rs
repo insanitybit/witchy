@@ -1053,10 +1053,10 @@ pub(crate) fn desugar(mut f: Function, span: Range<usize>, record: String, resul
     let lends = may_lend(&element, &f.generics) && (!flat.lent_items.is_empty() || !flat.pins.direct.is_empty() || !owned.is_empty() || pointing || f.parameters.iter().any(|(_, ty)| unique(ty)));
     let made = Made::Step { lent: lends };
     let next = Function {
-        predicates: Vec::new(), const_fn: false, derived: false, name: "next".into(), generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, sealed: false, pure: false, nopanic: None, span: f.span.clone(),
+        predicates: Vec::new(), const_fn: false, derived: false, name: "next".into(), generics: Vec::new(), inherited: 0, any: Vec::new(), bounds: Vec::new(), required: false, module: f.module, public: f.public, sealed: false, pure: false, nopanic: None, tailrec: None, span: f.span.clone(),
         suspends: false, excludes: 0, callback_effects: Vec::new(), nosuspend: Vec::new(), quiet: Vec::new(), defaults: vec![None],
         parameters: vec![("self".into(), Type::borrow(true, this.clone()))],
-        result: Type::Named("Option".into(), vec![element.clone()]), body, requires: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(),
+        result: Type::Named("Option".into(), vec![element.clone()]), body, requires: Vec::new(), tail_invariants: Vec::new(), ensures: Vec::new(), keeps: Vec::new(), projections: Vec::new(),
         lifetimes: Lifetimes { inherited: lifetimes.names.len(), ..lifetimes.clone() }, made: Some(made),
     };
     // A record that keeps an owner beside what borrows its heap contents has no `Discard`: it is

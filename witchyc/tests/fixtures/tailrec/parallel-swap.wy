@@ -1,0 +1,17 @@
+// Parallel argument updates (`gcd` and 3-way parameter rotation) must evaluate all
+// recursive arguments before overwriting any loop parameter.
+import console
+
+tailrec fn gcd(a: U64, b: U64) -> U64:
+    if b == 0:
+        return a
+    return gcd(b, a % b)
+
+tailrec fn rotate(n: U64, a: U64, b: U64, c: U64) -> U64:
+    if n == 0:
+        return a * 100 + b * 10 + c
+    return rotate(n - 1, b, c, a)
+
+fn main(out: Console<Write>):
+    out.print_int(gcd(1071, 462))
+    out.print_int(rotate(100001, 1, 2, 3))

@@ -98,6 +98,14 @@ fn least(a: impl Before, b: impl Hash) -> U64
 ([wasm-functions.md](wasm-functions.md); `functions/defaults.wy`, `labels.wy`,
 `traits/impl-parameter.wy`.)
 
+Mark a tail-recursive function `tailrec fn` to require constant-stack compilation:
+all recursive calls within the function (or a closed mutually recursive `tailrec`
+SCC) must be in strict tail position with no pending cleanup and no borrows of
+current-frame locals. Optional `invariant` clauses in the header (with `old(param)`
+for scalar or `Bool` entry parameters) carry proof obligations across iterations,
+and straightforward unannotated self-tail-recursive functions are lowered to loops
+automatically ([tailrec design](design-tailrec.md), [fixtures](../tests/fixtures/tailrec/)).
+
 ## Records, sums and tuples
 
 ```
@@ -762,7 +770,7 @@ and the [Wasmtime host](wasm-production-build.md).
 | Tasks, suspension, and `nosuspend` | [Tasks](wasm-tasks.md), [task groups and the scheduler](wasm-task-groups.md), [channel](wasm-channel.md), [task exchange](wasm-task-exchange.md), [HTTP server](wasm-http-server.md), [HTTPS client](wasm-http-client.md), [tasks that borrow](wasm-borrowed-tasks.md), [shared cells](wasm-shared.md), [suspension rules](design-async.md) |
 | Parallel work, transfer and sharing | [Threads, scoped slices, worker queues, `!Send` and `!Sync`](parallel.md), [movable tasks and thread channels](cores.md) |
 | Contracts, `old`, loop invariants, `assert`, lemmas, named predicates, and guarded clauses | [Contracts](#contracts-and-proofs), [proof models](wasm-proofs.md), [named predicates](wasm-spec-predicates.md) |
-| `pure fn`, `nopanic fn`, `unreachable`, and defined runtime traps | [Function guarantees](#contracts-and-proofs), [trap diagnostics](wasm-traps.md) |
+| `pure fn`, `nopanic fn`, `tailrec fn`, `unreachable`, and defined runtime traps | [Function guarantees](#contracts-and-proofs), [tail recursion](design-tailrec.md), [tailrec fixtures](../tests/fixtures/tailrec/), [trap diagnostics](wasm-traps.md) |
 | Imports, privacy, package graph, and file policies | [Modules](wasm-modules.md), [packages](wasm-packages.md), [capability policy](wasm-capabilities.md) |
 | Capability wrappers, grantable policy data, and reviewed grant documents | [Capabilities](wasm-capabilities.md), [grant documents](wasm-capabilities.md#grant-documents) |
 | Console, files, network and HTTP, process execution, environment, arguments, time, randomness, crypto, and secrets | [Host grants](wasm-capabilities.md), [files](wasm-files.md), [HTTP](wasm-http.md) |

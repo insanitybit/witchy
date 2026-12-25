@@ -37,6 +37,7 @@ pub use native::worker::{enable as enable_native_worker, run as native_worker};
 mod instances;
 mod static_eval;
 mod call_graph;
+mod tailrec;
 mod contract;
 mod memory_contract;
 mod memory_model;
@@ -96,6 +97,8 @@ mod carry_tests;
 mod equation_tests;
 #[cfg(test)]
 mod invariant_tests;
+#[cfg(test)]
+mod tailrec_tests;
 mod record_contract;
 mod record_value;
 mod record_focus;

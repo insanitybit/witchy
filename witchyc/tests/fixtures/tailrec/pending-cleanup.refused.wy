@@ -1,0 +1,19 @@
+// Refused: `using` schedules `Discard` cleanup after the recursive call returns,
+// so constant-stack tail-call elimination would change destructor ordering.
+import console
+
+type Guard:
+    tag: U64
+
+impl Discard for Guard:
+    fn discard(self: Guard):
+        let _ = self.tag
+
+tailrec fn with_guard(n: U64) -> U64:
+    if n == 0:
+        return 0
+    using g = Guard(n):
+        return with_guard(n - 1)
+
+fn main(out: Console<Write>):
+    out.print_int(with_guard(5))

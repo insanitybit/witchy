@@ -1,0 +1,11 @@
+name = "witchy_tailrec"
+version = "0.1.0"
+defaultTargets = ["witchy-tailrec", "Tailrec"]
+moreLeanArgs = ["-DwarningAsError=true"]
+
+[[lean_lib]]
+name = "Tailrec"
+
+[[lean_exe]]
+name = "witchy-tailrec"
+root = "Main"

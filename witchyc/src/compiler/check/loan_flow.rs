@@ -618,6 +618,26 @@ impl Checker<'_> {
         if root & UNIQUE != 0 { self.layouts.lends_unique(ty) }
         else { self.layouts.lends(ty) && !matches!(ty, Ty::Borrow { mutable: true, .. }) }
     }
+    /// Whether `root` points into storage owned by the current stack frame rather than
+    /// external memory passed through an entry borrow/view parameter.
+    pub(super) fn tail_borrows_frame(&self, root: u32) -> bool {
+        let (id, path) = self.decode(root);
+        if path == [VIEW_ITSELF, 0] { return true; }
+        if let [_, .., VIEW_ITSELF] = path { return true; }
+        if path == [VIEW_ITSELF] {
+            return !(id < self.parameters && matches!(self.locals[id as usize].ty, Ty::Borrow { .. }));
+        }
+        if path.first() == Some(&THROUGH) { return id >= self.parameters; }
+        if let [step] = path && (PART..PART + 32).contains(step) { return id >= self.parameters; }
+        let whole = self.locals[id as usize].ty;
+        let by_value = !path.is_empty() && !matches!(whole, Ty::Borrow { .. });
+        let ty = if by_value {
+            match self.part_type(whole, path) { Some(part) => part, None => return true }
+        } else { whole };
+        if by_value && !self.layouts.lends(ty) { return true; }
+        if by_value && self.standing_path(whole, path) { return true; }
+        !self.layouts.lends(ty)
+    }
     /// The type of the part a loan path reaches in a value of type `ty`: field ordinals, and
     /// array elements at a literal index (`INDEX | k`). `None` when the path says no more than
     /// that (a marker, a reference on the way, a step this cannot follow).

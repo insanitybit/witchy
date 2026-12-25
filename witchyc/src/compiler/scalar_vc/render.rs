@@ -29,7 +29,7 @@ impl Context<'_> {
                 self.push(out, "(Int.toNat (")?; self.math(out, inner, true)?;
                 return self.push(out, " % 18446744073709551616))");
             }
-            Math::Binding(id) => {
+            Math::Binding(id) | Math::OldBinding(id) => {
                 if integer != self.signed.contains(id) { return Err(error("function contracts compare an I64 with an I64, and an unsigned number with an unsigned number")); }
                 let name = self.symbol(*id); return self.push(out, &name);
             }

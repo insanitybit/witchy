@@ -1,0 +1,8 @@
+// Refused: addition happens after the recursive call, so it is not in tail position.
+tailrec fn bad_sum(n: U64) -> U64:
+    if n == 0:
+        return 0
+    return n + bad_sum(n - 1)
+
+fn main():
+    let _ = bad_sum(5)

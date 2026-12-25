@@ -1,0 +1,17 @@
+// `nopanic tailrec fn` with `requires`, `invariant` using `old(...)`, `ensures`,
+// and Lean proof verification. Lowering to a loop proves precondition preservation,
+// arithmetic safety (removing overflow checks for `nopanic`), and the postcondition.
+import console
+
+nopanic tailrec fn add_down(n: U64, acc: U64) -> U64:
+    requires n + acc <= 200000
+    invariant n + acc == old(n) + old(acc)
+    ensures result == n + acc
+    proof:
+        auto
+    if n == 0:
+        return acc
+    return add_down(n - 1, acc + 1)
+
+fn main(out: Console<Write>):
+    out.print_int(add_down(50000, 12345))

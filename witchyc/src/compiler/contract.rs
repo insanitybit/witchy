@@ -11,7 +11,10 @@ pub(super) enum Math { Literal(u64),
     /// A scalar parameter of this signature, substituted at each call.
     Const(u32),
     /// A literal read as an integer: it stands beside I64 values.
-    Int(i64), Binding(u32), Result, Add(Box<Self>,Box<Self>), Sub(Box<Self>,Box<Self>), Mul(Box<Self>,Box<Self>), Div(Box<Self>,Box<Self>), Mod(Box<Self>,Box<Self>),
+    Int(i64), Binding(u32),
+    /// The entry value of a scalar parameter in a `tailrec fn` header `invariant` (`old(param)`).
+    /// Lowered to `Binding(entry_param)` during `tailrec` loop lowering before `scalar_vc` runs.
+    OldBinding(u32), Result, Add(Box<Self>,Box<Self>), Sub(Box<Self>,Box<Self>), Mul(Box<Self>,Box<Self>), Div(Box<Self>,Box<Self>), Mod(Box<Self>,Box<Self>),
     /// What a method that returns one field of its receiver would return for this local: now, or (`before`) on entry.
     Observe{root:u32,function:super::logical_body::FunctionId,before:bool},
     /// A number named directly: the field at `path` of this local, or of what it refers to; an empty path is `*name`.
@@ -31,7 +34,7 @@ pub(super) struct Clause {pub value:Prop,#[image_location] pub span:Range<usize>
     pub arm:Option<u8>}
 #[derive(Clone,Debug)]
 #[derive(witchy_library_image::Image)]
-pub(super) struct Contract {pub requires:Vec<Clause>,pub ensures:Vec<Clause>,
+pub(super) struct Contract {pub requires:Vec<Clause>,pub tail_invariants:Vec<Clause>,pub ensures:Vec<Clause>,
     /// Facts every value received already satisfies (a type's invariant: every place that makes or
     /// changes one proves it), assumed on entry and never shown by a caller.
     pub assumed:Vec<Clause>,
@@ -90,7 +93,9 @@ struct Resolve<'a>{
     /// The number at these field names of a local (`true`: written with `*`), if the clause may read it.
     field:Fields<'a>,
     /// `old(...)` is allowed: an `ensures` or a loop invariant.
-    old:bool}
+    old:bool,
+    /// `old(param)` is allowed on plain scalar/Bool parameters (in `tailrec fn` header `invariant`).
+    old_scalar:bool}
 /// The method, and whether it returns an I64.
 pub(super) type Observe<'a>=&'a dyn Fn(u32,&str)->Option<(super::logical_body::FunctionId,bool)>;
 pub(super) type Fields<'a>=&'a dyn Fn(u32,&[&str],bool)->Option<(Vec<u32>,super::logical_body::Ty)>;
@@ -235,7 +240,12 @@ impl Resolve<'_>{
         },
         a::Expression::Call(c,args) if matches!(&c.kind,a::Expression::Name(n) if n=="old")&&args.len()==1=>{
             if !self.old{return Err(error("function contracts old is for ensures and loop invariants"));}
-            match self.math(&args[0],depth+1)?{Math::Observe{root,function,before:false}=>Math::Observe{root,function,before:true},Math::Field{root,path,ty,before:false} if root!=RESULT=>Math::Field{root,path,ty,before:true},_=>return Err(error("function contracts old takes a method call on a parameter, as in `old(items.len())`"))}},
+            match self.math(&args[0],depth+1)?{
+                Math::Observe{root,function,before:false}=>Math::Observe{root,function,before:true},
+                Math::Field{root,path,ty,before:false} if root!=RESULT=>Math::Field{root,path,ty,before:true},
+                Math::Binding(id) if self.old_scalar=>Math::OldBinding(id),
+                _=>return Err(error("function contracts old takes a method call on a parameter, as in `old(items.len())`"))
+            }},
         a::Expression::Call(c,args) if args.is_empty()&&matches!(&c.kind,a::Expression::Field(v,_) if matches!(&v.kind,a::Expression::Name(_)))=>{
             let a::Expression::Field(v,method)=&c.kind else{unreachable!()};let a::Expression::Name(n)=&v.kind else{unreachable!()};
             // `result.len()` of a returned slice: its length (`SLICE_LENGTH` of the result).
@@ -295,13 +305,18 @@ impl Resolve<'_>{
         if let Some((i,"Bool")) = self.constant(e) { return Some(Math::Const(i)); }
         match &e.kind{
         _ if scalar_place(e)=>self.part(e).ok().filter(|m|matches!(m,Math::Field{ty:super::logical_body::Ty::Bool,..})),
-        a::Expression::Call(c,args) if self.old&&matches!(&c.kind,a::Expression::Name(n) if n=="old")&&args.len()==1=>match self.flag(&args[0])?{Math::Field{root,path,ty,before:false} if root!=RESULT=>Some(Math::Field{root,path,ty,before:true}),_=>None},
+        a::Expression::Call(c,args) if self.old&&matches!(&c.kind,a::Expression::Name(n) if n=="old")&&args.len()==1=>{
+            if self.old_scalar && let a::Expression::Name(n) = &args[0].kind && let Some(&id) = self.scope.get(n) && self.bools.contains(&id) {
+                return Some(Math::OldBinding(id));
+            }
+            match self.flag(&args[0])?{Math::Field{root,path,ty,before:false} if root!=RESULT=>Some(Math::Field{root,path,ty,before:true}),_=>None}
+        },
         _=>None}}
     /// Whether a value is an integer (`Some(true)`), a natural number, or a literal that is either.
     /// The two kinds do not meet, and an integer is not divided: `/` rounds toward zero at run time.
     fn kind(&self,m:&Math)->Result<Option<bool>>{Ok(match m{
         Math::Const(_)=>Some(false),Math::Literal(_)=>None,Math::Int(_)=>Some(true),Math::Cast(integer,_)=>Some(*integer),
-        Math::Binding(id)=>Some(self.integers.contains(id)),Math::Result=>Some(self.integer_result),
+        Math::Binding(id)|Math::OldBinding(id)=>Some(self.integers.contains(id)),Math::Result=>Some(self.integer_result),
         Math::Field{ty,..}=>Some(*ty==super::logical_body::Ty::I64),Math::Observe{function,..}=>Some(self.observed.contains(function)),
         Math::Add(a,b)|Math::Sub(a,b)|Math::Mul(a,b)=>self.same(a,b)?,
         Math::Div(a,b)|Math::Mod(a,b)=>self.same(a,b)?,
@@ -383,7 +398,7 @@ impl Resolve<'_>{
 /// Loop invariants of a scalar function: clauses over the locals in scope at the loop.
 pub(super) fn resolve_loop(expressions:&[a::Expr],generics:&[String],bounds:&[Vec<String>],scope:&BTreeMap<String,u32>,bools:&BTreeSet<u32>,scalars:&BTreeSet<u32>,integers:&BTreeSet<u32>,observe:Observe,field:Fields)->Result<Vec<Prop>>{
     if expressions.len()>32{return Err(error("function contracts allow at most 32 invariants on a loop"));}
-    let mut r=Resolve{generics,bounds,projections:&[],scope,result:false,ensures:false,nodes:0,observed:Vec::new(),bools,bool_result:false,scalars,integers,integer_result:false,observe,field,old:true,arm:None};
+    let mut r=Resolve{generics,bounds,projections:&[],scope,result:false,ensures:false,nodes:0,observed:Vec::new(),bools,bool_result:false,scalars,integers,integer_result:false,observe,field,old:true,old_scalar:false,arm:None};
     expressions.iter().map(|e|r.prop(e,0)).collect()
 }
 /// `result`: whether the function returns a number or Bool (`Some(true)` for Bool); any other result cannot be named.
@@ -392,9 +407,11 @@ pub(super) fn resolve(f:&a::Function,parameters:&BTreeMap<String,u32>,bools:&BTr
     // Which of the two: no `ensures`, or past the limit (the message starts as it always did).
     if f.ensures.is_empty(){return Err(error("function contracts require ensures and at most 32 combined clauses/parameters: this contract has no `ensures`; a function that promises nothing about its result says `ensures true`"));}
     if f.requires.len()+f.ensures.len()>32||parameters.len()>32{return Err(error(format!("function contracts require ensures and at most 32 combined clauses/parameters: this one has {} clauses and {} parameters",f.requires.len()+f.ensures.len(),parameters.len())));}
-    let mut r=Resolve{generics:&f.generics,bounds:&f.bounds,projections:&f.projections,scope:parameters,result:false,ensures:false,nodes:0,observed:Vec::new(),bools,bool_result:result==Some(true),scalars,integers,integer_result,observe,field,old:false,arm:None};
+    let mut r=Resolve{generics:&f.generics,bounds:&f.bounds,projections:&f.projections,scope:parameters,result:false,ensures:false,nodes:0,observed:Vec::new(),bools,bool_result:result==Some(true),scalars,integers,integer_result,observe,field,old:false,old_scalar:false,arm:None};
     let requires=f.requires.iter().map(|e|Ok(Clause{value:r.prop(e,0)?,span:e.span.clone(),arm:None})).collect::<Result<_>>()?;
-    r.result=result.is_some();r.old=true;r.ensures=true;
+    r.old=true;r.old_scalar=true;
+    let tail_invariants: Vec<Clause> = f.tail_invariants.iter().map(|e|Ok(Clause{value:r.prop(e,0)?,span:e.span.clone(),arm:None})).collect::<Result<_>>()?;
+    r.old_scalar=false;r.result=result.is_some();r.ensures=true;
     let mut ensures=Vec::new();let mut effects=Vec::new();
     for e in &f.ensures{match &e.kind{
         a::PostconditionKind::Predicate(p)=>match r.element(p,None)?{Some(effect)=>effects.push(effect),None=>ensures.push(Clause{value:r.prop(p,0)?,span:p.span.clone(),arm:None})},
@@ -417,8 +434,8 @@ pub(super) fn resolve(f:&a::Function,parameters:&BTreeMap<String,u32>,bools:&BTr
         }
     }}
     // Clauses inside arms count like any other.
-    if f.requires.len()+ensures.len()>32{return Err(error("function contracts require ensures and at most 32 combined clauses/parameters"));}
-    Ok(Contract{requires,ensures,assumed:vec![],effects,elements:vec![],nodes:r.nodes,record:None,memory:None})
+    if f.requires.len()+tail_invariants.len()+ensures.len()>32{return Err(error("function contracts require ensures and at most 32 combined clauses/parameters"));}
+    Ok(Contract{requires,tail_invariants,ensures,assumed:vec![],effects,elements:vec![],nodes:r.nodes,record:None,memory:None})
 }
 impl Math{
     /// Every name, `result` and method call replaced by what `leaf` gives for it.
@@ -429,7 +446,7 @@ impl Math{
             Self::Add(a,b)=>{let(a,b)=pair(a,b)?;Self::Add(a,b)},Self::Sub(a,b)=>{let(a,b)=pair(a,b)?;Self::Sub(a,b)},Self::Mul(a,b)=>{let(a,b)=pair(a,b)?;Self::Mul(a,b)},
             Self::Div(a,b)=>{let(a,b)=pair(a,b)?;Self::Div(a,b)},Self::Mod(a,b)=>{let(a,b)=pair(a,b)?;Self::Mod(a,b)},
             Self::Cast(to,inner)=>Self::Cast(*to,Box::new(inner.rewrite(leaf)?)),
-            Self::Const(_)|Self::Binding(_)|Self::Result|Self::Observe{..}|Self::Field{..}=>return leaf(self),
+            Self::Const(_)|Self::Binding(_)|Self::OldBinding(_)|Self::Result|Self::Observe{..}|Self::Field{..}=>return leaf(self),
         })
     }
 }
@@ -442,7 +459,7 @@ impl Prop{
     pub fn observes(&self,out:&mut Vec<Math>){let _=self.rewrite(&mut |m|{if matches!(m,Math::Observe{..}|Math::Field{..}){out.push(m.clone());}Ok(m.clone())});}
 }
 impl Math{
-    pub fn variables(&self,out:&mut Vec<u32>){match self{Self::Binding(id)=>out.push(*id),Self::Cast(_,inner)=>inner.variables(out),Self::Add(a,b)|Self::Sub(a,b)|Self::Mul(a,b)|Self::Div(a,b)|Self::Mod(a,b)=>{a.variables(out);b.variables(out);},_=>{}}}
+    pub fn variables(&self,out:&mut Vec<u32>){match self{Self::Binding(id)|Self::OldBinding(id)=>out.push(*id),Self::Cast(_,inner)=>inner.variables(out),Self::Add(a,b)|Self::Sub(a,b)|Self::Mul(a,b)|Self::Div(a,b)|Self::Mod(a,b)=>{a.variables(out);b.variables(out);},_=>{}}}
 }
 impl Prop{
     pub fn variables(&self,out:&mut Vec<u32>){match self{Self::Truth(m)=>m.variables(out),Self::Compare(_,a,b)=>{a.variables(out);b.variables(out);},Self::Not(v)=>v.variables(out),Self::Binary(_,a,b)=>{a.variables(out);b.variables(out);},_=>{}}}

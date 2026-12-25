@@ -284,7 +284,7 @@ pub(super) fn module_declaring_type(name: &str) -> Option<String> {
 
 /// A declaration without the words that may stand before its `fn`.
 fn unmarked(mut rest: &str) -> &str {
-    for word in ["const ", "pure ", "nopanic "] { rest = rest.strip_prefix(word).unwrap_or(rest); }
+    for word in ["const ", "pure ", "nopanic ", "tailrec "] { rest = rest.strip_prefix(word).unwrap_or(rest); }
     rest
 }
 

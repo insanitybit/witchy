@@ -1,0 +1,13 @@
+// Refused: mutual recursion through a non-`tailrec` peer breaks the closed SCC guarantee.
+tailrec fn even(n: U64) -> Bool:
+    if n == 0:
+        return true
+    return odd(n - 1)
+
+fn odd(n: U64) -> Bool:
+    if n == 0:
+        return false
+    return even(n - 1)
+
+fn main():
+    let _ = even(4)

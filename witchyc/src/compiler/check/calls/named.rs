@@ -124,7 +124,7 @@ impl Checker<'_> {
                 return Err(Diagnostic::new("W0401", call_span.clone(), "expected an associated scalar in this clause"));
             }
             return Ok((result, Value::Call(InstanceCall { definition: sig.definition, instance: None,
-                contract_site: None, substitutions, args: Vec::new(), result,
+                contract_site: None, substitutions, args: Vec::new(), result, borrows_frame: false,
                 at: (call_span.start as u32, call_span.end as u32) })));
         }
         // Only a substitution satisfying the callee's premises justifies
@@ -329,9 +329,10 @@ impl Checker<'_> {
             if reading.by_variant { self.split = Some((call_span.clone(), sig.definition, Held { loans: kept, variants: Some(parts), positions: None, through: None, fields: None })); }
             else { self.parted = Some((call_span.clone(), Held { loans: kept, variants: None, positions: Some(parts), through: None, fields: None })); }
         }
+        let borrows_frame = borrowed.iter().flatten().any(|&root| self.tail_borrows_frame(root));
         drop(loan_time);
         let contract_site=if sig.contracted {let site=self.contract_sites;self.contract_sites+=1;self.call_spans.push((call_span.start,call_span.end));Some(site)}else{None};
-        Ok((result, Value::Call(InstanceCall { definition:sig.definition, instance:None, contract_site, substitutions, args, result, at: (call_span.start as u32, call_span.end as u32) })))
+        Ok((result, Value::Call(InstanceCall { definition:sig.definition, instance:None, contract_site, substitutions, args, result, borrows_frame, at: (call_span.start as u32, call_span.end as u32) })))
     }
 }
 

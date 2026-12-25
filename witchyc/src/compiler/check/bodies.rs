@@ -1008,7 +1008,7 @@ fn check_bodies(
                     definition: sig.definition,
                     type_parameters: reached::type_parameters(sig), outputs: reached::outputs(sig), scalar_premises: sizes::premises(sig),
                     calls: Vec::new(), contract, name: f.name.clone(), checked_nodes: 0, params: sig.params.clone(), result: sig.result,
-                    locals: std::mem::take(&mut checker.locals), local_names: BTreeMap::new(), body: Default::default(), addressed: BTreeSet::new(), checks: 0, element_limits: Vec::new(), layout_arms: None, required: true, unchecked: false, nopanic: None, module: f.module, pure: f.pure, suspends: f.suspends, steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
+                    locals: std::mem::take(&mut checker.locals), local_names: BTreeMap::new(), body: Default::default(), addressed: BTreeSet::new(), checks: 0, element_limits: Vec::new(), layout_arms: None, required: true, unchecked: false, nopanic: None, tailrec: None, module: f.module, pure: f.pure, suspends: f.suspends, steps: BTreeSet::new(), overwrites: BTreeSet::new(), call_spans: Vec::new(), span: (f.span.start, f.span.end),
                 });
                 return Ok(());
             }
@@ -1261,6 +1261,7 @@ fn check_bodies(
                 required: false,
                 unchecked: false,
                 nopanic: f.nopanic.clone(),
+                tailrec: f.tailrec.clone(),
                 module: f.module,
                 pure: f.pure,
                 suspends: f.suspends,
@@ -1376,7 +1377,7 @@ fn check_bodies(
             BODY_CHECKPOINT.with_borrow_mut(|saved| *saved = Some(pending));
         }
     }
-    Ok(Program { assertion_sites, constants: Default::default(),
+    let mut checked = Program { assertion_sites, constants: Default::default(),
         functions,
         main,
         types: layouts,
@@ -1384,7 +1385,9 @@ fn check_bodies(
         impls,
         secret_slots,
         main_parameters: crate::compiler::caps::main_grant(program),
-    })
+    };
+    crate::compiler::tailrec::check_and_lower_self(&mut checked, &program.proof_views)?;
+    Ok(checked)
 }
 
 /// The first `return` in these statements whose value is not a literal of `record` (a `!Move`

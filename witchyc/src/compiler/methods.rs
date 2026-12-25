@@ -1868,6 +1868,7 @@ fn check_cases(declarations: &mut [a::Declaration]) -> Result<(), Diagnostic> {
             || base.made.is_some() || base.const_fn || case.const_fn
             || !case.requires.is_empty() || base.pure != case.pure
             || base.nopanic.is_some() != case.nopanic.is_some()
+            || base.tailrec.is_some() != case.tailrec.is_some()
         {
             return Err(refuse(&case.span, "a specialization must preserve a synchronous runtime signature and its guarantees"));
         }

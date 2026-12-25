@@ -1,0 +1,11 @@
+// Self-recursive `tailrec fn`: 200,000 recursive steps run in constant stack space
+// on both WebAssembly and native ARM64 without exhausting the 1 MiB Wasm stack.
+import console
+
+tailrec fn sum(n: U64, acc: U64) -> U64:
+    if n == 0:
+        return acc
+    return sum(n - 1, acc + n)
+
+fn main(out: Console<Write>):
+    out.print_int(sum(200000, 0))
